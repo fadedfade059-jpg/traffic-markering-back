@@ -157,7 +157,7 @@ class EarningsServiceImplTest {
         assertThatThrownBy(() -> service.requestPayout(
                 PayoutCreateRequestDTO.builder().amountKopecks(9_99L).tronAddress(TRON).build()))
                 .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("Минимальная сумма вывода — 10 $")
+                .hasMessageContaining("Минимальная сумма вывода — 10\u00A0$")
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(wallet.balance()).isEqualTo(7_000_00L);
