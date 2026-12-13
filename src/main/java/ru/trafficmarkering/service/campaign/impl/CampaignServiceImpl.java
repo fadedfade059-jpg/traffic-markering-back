@@ -295,6 +295,7 @@ class CampaignServiceImpl implements CampaignService {
         campaign.setViewRegion(request.getViewRegion() != null ? request.getViewRegion() : ViewRegion.WORLD);
         campaign.setMinVideoSeconds(request.getMinVideoSeconds());
         campaign.setMinPaidViews(request.getMinPaidViews());
+        campaign.setMaxPaidViews(requireMaxNotBelowMin(request.getMinPaidViews(), request.getMaxPaidViews()));
         campaign.setMaxVideosPerCreator(request.getMaxVideosPerCreator());
         campaign.setStartsAt(request.getStartsAt());
         campaign.setEndsAt(requireEndAfterStart(request.getStartsAt(), request.getEndsAt()));
@@ -468,6 +469,14 @@ class CampaignServiceImpl implements CampaignService {
 
     private long budgetOf(Campaign campaign) {
         return campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
+    }
+
+    private Long requireMaxNotBelowMin(Long minPaidViews, Long maxPaidViews) {
+        if (minPaidViews != null && maxPaidViews != null && maxPaidViews < minPaidViews) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Потолок оплачиваемых просмотров меньше порога оплаты");
+        }
+        return maxPaidViews;
     }
 
     private Instant requireEndAfterStart(Instant startsAt, Instant endsAt) {
