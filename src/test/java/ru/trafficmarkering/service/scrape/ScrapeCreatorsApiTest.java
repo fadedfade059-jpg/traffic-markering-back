@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.scrape;
 import org.junit.jupiter.api.Test;
 import ru.trafficmarkering.model.application.Platform;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -70,12 +71,13 @@ class ScrapeCreatorsApiTest {
                         "create_time", 1750214725,
                         "statistics", Map.of("play_count", 589745, "digg_count", 62522, "comment_count", 618,
                                 "share_count", 3585, "collect_count", 1633),
-                        "author", Map.of("uid", "6659752019493208069", "unique_id", "stoolpresidente"))));
+                        "author", Map.of("uid", "6659752019493208069", "unique_id", "stoolpresidente"),
+                        "video", Map.of("duration", 21_160))));
 
         ScrapeVideo video = api.video(Platform.TIKTOK, url);
 
         assertThat(video).isEqualTo(new ScrapeVideo("6659752019493208069", "stoolpresidente",
-                589745L, 62522L, 618L, 3585L, 1633L, Instant.ofEpochSecond(1750214725)));
+                589745L, 62522L, 618L, 3585L, 1633L, Instant.ofEpochSecond(1750214725), Duration.ofMillis(21_160)));
     }
 
     @Test
@@ -94,7 +96,7 @@ class ScrapeCreatorsApiTest {
                         "owner", Map.of("id", "21393171", "username", "jane"),
                         "edge_media_preview_like", Map.of("count", 22926),
                         "edge_media_to_parent_comment", Map.of("count", 299),
-                        "taken_at_timestamp", 1750272151))));
+                        "taken_at_timestamp", 1750272151, "video_duration", 14.966))));
 
         ScrapeProfile profile = api.profile(Platform.INSTAGRAM, new ProfileRef(ProfileRef.Kind.HANDLE, "adrianhorning"));
         ScrapeVideo video = api.video(Platform.INSTAGRAM, url);
@@ -104,7 +106,7 @@ class ScrapeCreatorsApiTest {
         assertThat(profile.avatarUrl()).isEqualTo("https://cdn/hd.jpg");
         assertThat(profile.privacy()).isEqualTo(ScrapeProfile.Privacy.PRIVATE);
         assertThat(video).isEqualTo(new ScrapeVideo("21393171", "jane", 425901L, 22926L, 299L, null, null,
-                Instant.ofEpochSecond(1750272151)));
+                Instant.ofEpochSecond(1750272151), Duration.ofMillis(14_966)));
     }
 
     @Test
@@ -125,7 +127,7 @@ class ScrapeCreatorsApiTest {
                 "success", true,
                 "id", "Y2Ah_DFr8cw",
                 "publishDate", "2019-02-22T03:19:54-08:00",
-                "viewCountInt", 372864, "likeCountInt", 4043, "commentCountInt", 358,
+                "viewCountInt", 372864, "likeCountInt", 4043, "commentCountInt", 358, "durationMs", 58_000,
                 "channel", Map.of("id", "UCWH3hing1Qb4LnkRfQdxsxQ", "handle", "afroballer8906")));
 
         ScrapeProfile channel = api.profile(Platform.YOUTUBE_SHORTS,
@@ -135,7 +137,7 @@ class ScrapeCreatorsApiTest {
         assertThat(channel).isEqualTo(new ScrapeProfile("UCxcTeAKWJca6XyJ37_ZoKIQ", "ThePatMcAfeeShow",
                 "The Pat McAfee Show", "https://yt3/large", 2750000L, "Код OFFER-7KQ2PX", ScrapeProfile.Privacy.PUBLIC));
         assertThat(video).isEqualTo(new ScrapeVideo("UCWH3hing1Qb4LnkRfQdxsxQ", "afroballer8906",
-                372864L, 4043L, 358L, null, null, Instant.parse("2019-02-22T11:19:54Z")));
+                372864L, 4043L, 358L, null, null, Instant.parse("2019-02-22T11:19:54Z"), Duration.ofSeconds(58)));
     }
 
     /** Свой ScrapeCreators не отдаёт is_private, когда embed профиля пуст: закрыт профиль или нет — неизвестно. */

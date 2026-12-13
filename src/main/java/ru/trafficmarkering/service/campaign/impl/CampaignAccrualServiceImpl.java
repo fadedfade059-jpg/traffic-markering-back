@@ -52,7 +52,8 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
             if (application.submittedBySnapshot()) {
                 // «Ссылка и промокод»: просмотры и ставки зафиксированы при подаче, надбавки без отказа занимают бюджет
                 if (application.isAccruable() && campaign.paysViews(application.billingViewsValue())) {
-                    long reward = SnapshotPayout.reward(application.billingViewsValue(), application.reservedRate(),
+                    long reward = SnapshotPayout.reward(campaign.capPaidViews(application.billingViewsValue()),
+                            application.reservedRate(),
                             campaign.getMaxRewardPerVideoKopecks());
                     accrued = Math.min(reward, Math.max(0L, budget - spent));
                     spent += accrued;
@@ -62,7 +63,8 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
                         trust.getOrDefault(application.getCreator().getId(), TrustLevel.NEW));
                 // isAccruable учитывает и статус отклика, и вердикт антифрода: за накрутку не платим
                 if (application.isAccruable() && campaign.paysViews(views)) {
-                    accrued = PayoutCalculator.accrual(views, application.rateFor(campaign), budget - spent);
+                    accrued = PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign),
+                            budget - spent);
                     spent += accrued;
                 }
             }

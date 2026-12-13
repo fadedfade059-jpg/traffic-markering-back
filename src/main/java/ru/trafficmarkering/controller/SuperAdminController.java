@@ -82,7 +82,7 @@ public class SuperAdminController {
         return ResponseEntity.status(HttpStatus.CREATED).body(adminCreditService.credit(userId, request));
     }
 
-    /** Передать объявление с нулевым бюджетом другому заказчику */
+    /** Передать объявление заказчику: бюджет вернуть прежнему владельцу и, если указан, сразу выделить из кошелька нового */
     @PostMapping("/campaigns/{id}/transfer")
     public ResponseEntity<CampaignDTO> transferCampaign(@PathVariable("id") UUID id,
                                                         @Valid @RequestBody CampaignTransferRequestDTO request) {

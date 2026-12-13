@@ -270,7 +270,7 @@ class EarningsServiceImpl implements EarningsService {
             return 0L;
         }
         long maturedAccrual = Math.min(application.accrued(),
-                PayoutCalculator.accrual(views, application.rateFor(campaign), Long.MAX_VALUE));
+                PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign), Long.MAX_VALUE));
         return maturedAccrual - credited;
     }
 
@@ -299,7 +299,8 @@ class EarningsServiceImpl implements EarningsService {
             return 0L;
         }
         long matured = Math.min(application.accrued(),
-                SnapshotPayout.reward(views, application.creditableRate(), campaign.getMaxRewardPerVideoKopecks()));
+                SnapshotPayout.reward(campaign.capPaidViews(views), application.creditableRate(),
+                        campaign.getMaxRewardPerVideoKopecks()));
         return matured - credited;
     }
 

@@ -29,6 +29,8 @@ import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterViewSnapshot;
 import ru.trafficmarkering.repository.SaverApplication;
+import ru.trafficmarkering.service.application.video.CheckedVideo;
+import ru.trafficmarkering.service.application.video.VideoValidator;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
@@ -46,9 +48,10 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -64,7 +67,7 @@ class PlacementServiceImplTest {
     private final GetterViewSnapshot getterViewSnapshot = mock(GetterViewSnapshot.class);
     private final CurrentUserService currentUserService = mock(CurrentUserService.class);
     private final CreatorTrustService creatorTrustService = mock(CreatorTrustService.class);
-    private final VideoChecks videoChecks = mock(VideoChecks.class);
+    private final VideoValidator videoValidator = mock(VideoValidator.class);
     private final ProfileLinkChecker profileLinkChecker = mock(ProfileLinkChecker.class);
     private final ViewsSyncService viewsSyncService = mock(ViewsSyncService.class);
     private final CampaignAccrualService campaignAccrualService = mock(CampaignAccrualService.class);
@@ -73,7 +76,7 @@ class PlacementServiceImplTest {
 
     private final PlacementServiceImpl service = new PlacementServiceImpl(getterApplication, saverApplication,
             getterCreatorProfile, getterViewSnapshot, currentUserService, creatorTrustService, new FraudProperties(),
-            new CommissionProperties(), videoChecks, profileLinkChecker, new PlacementDtos(mock(FileStorage.class)),
+            new CommissionProperties(), videoValidator, profileLinkChecker, new PlacementDtos(mock(FileStorage.class)),
             viewsSyncService, campaignAccrualService, notifications, placementFinalizer);
 
     private final User customer = User.builder().id(1L).name("Заказчик").role(Role.CUSTOMER).build();
@@ -115,13 +118,8 @@ class PlacementServiceImplTest {
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.TRUSTED);
         when(getterCreatorProfile.getByUserId(any())).thenReturn(Optional.empty());
-        doAnswer(invocation -> {
-            Application application = invocation.getArgument(0);
-            application.setPlatform(Platform.YOUTUBE_SHORTS);
-            application.setVideoUrl(VIDEO);
-            application.setVideoKey("YOUTUBE_SHORTS:dQw4w9WgXcQ");
-            return null;
-        }).when(videoChecks).attach(any(), any(), any(), any());
+        when(videoValidator.check(any()))
+                .thenReturn(new CheckedVideo(Platform.YOUTUBE_SHORTS, VIDEO, "YOUTUBE_SHORTS:dQw4w9WgXcQ"));
     }
 
     @Test
@@ -142,6 +140,39 @@ class PlacementServiceImplTest {
         assertEquals(936_00L, quote.netKopecks());
         assertEquals("FOUND", quote.linkCheckState());
         assertEquals(ApplicationStatus.IN_PROGRESS, work.getStatus());
+    }
+
+    @Test
+    void quote_paysNoMoreThanMaxPaidViewsAndExplainsCut() {
+        // Оплачиваемых 10 400, потолок объявления 4 000: сумма считается от 4 000, креатор видит, что срезано
+        campaign.setMaxPaidViews(4_000L);
+        capture(10_480L, Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+
+        SnapshotQuoteDTO quote = service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+
+        assertEquals(10_400L, quote.billableViews());
+        assertEquals(4_000L, quote.maxPaidViews());
+        assertEquals(4_000L, quote.paidViews());
+        assertTrue(quote.cappedByMaxPaidViews());
+        assertEquals(200_00L, quote.baseKopecks());
+        assertEquals(120_00L, quote.linkKopecks());
+        assertEquals(80_00L, quote.promoKopecks());
+        assertEquals(400_00L, quote.totalKopecks());
+        assertEquals(200_00L, quote.baseOnlyKopecks());
+    }
+
+    @Test
+    void quote_belowMaxPaidViewsIsNotCapped() {
+        campaign.setMaxPaidViews(50_000L);
+        capture(10_480L, Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+
+        SnapshotQuoteDTO quote = service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+
+        assertEquals(10_400L, quote.paidViews());
+        assertFalse(quote.cappedByMaxPaidViews());
+        assertEquals(1_040_00L, quote.totalKopecks());
     }
 
     @Test

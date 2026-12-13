@@ -574,6 +574,48 @@ class EarningsServiceImplTest {
         assertThat(wallet.balance()).isEqualTo(7_000_00L);
     }
 
+    @Test
+    void creditAccruedCapsMaturedViewsByCampaignMaxPaidViews() {
+        // Созрело 20 000 просмотров, потолок кампании 5 000 за ролик — в кошелёк 500 $ при ставке 100 $
+        ReflectionTestUtils.setField(service, "holdDays", 7);
+        Campaign campaign = campaign(100_00L);
+        campaign.setRatePerThousandKopecks(100_00L);
+        campaign.setMaxPaidViews(5_000L);
+        Application application = application(campaign, 500_00L, 0L);
+        Instant now = Instant.now();
+        when(getterViewSnapshot.getByApplicationId(application.getId())).thenReturn(List.of(
+                snapshot(application, now.minus(Duration.ofHours(1)), 40_000L),
+                snapshot(application, now.minus(Duration.ofDays(8)), 20_000L)));
+        when(getterApplication.getCreditable()).thenReturn(List.of(application));
+        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(application));
+
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 500_00L);
+        assertThat(application.getCreditedKopecks()).isEqualTo(500_00L);
+    }
+
+    @Test
+    void creditAccruedSnapshotWorkCappedByCampaignMaxPaidViews() {
+        // «Ссылка и промокод»: при подаче 10 000 просмотров, потолок 4 000 — база 50 $ за тысячу даёт 200 $
+        ReflectionTestUtils.setField(service, "holdDays", 7);
+        Campaign campaign = campaign(100_00L);
+        campaign.setPaymentModel(PaymentModel.SNAPSHOT);
+        campaign.setMaxPaidViews(4_000L);
+        Application application = application(campaign, 400_00L, 0L);
+        Instant now = Instant.now();
+        ApplicationViewSnapshot billing = snapshot(application, now.minus(Duration.ofDays(8)), 10_000L);
+        submitted(application, billing, 10_000L);
+        application.link().setState(PlacementState.VERIFIED);
+        application.promo().setState(PlacementState.PENDING);
+        when(getterViewSnapshot.getByApplicationId(application.getId())).thenReturn(List.of(
+                snapshot(application, now.minus(Duration.ofHours(1)), 30_000L), billing));
+        when(getterApplication.getCreditable()).thenReturn(List.of(application));
+        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(application));
+
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 200_00L);
+    }
+
     private static void submitted(Application application, ApplicationViewSnapshot billing, long billingViews) {
         application.setBaseRateKopecks(50_00L);
         application.setLinkBonusKopecks(30_00L);

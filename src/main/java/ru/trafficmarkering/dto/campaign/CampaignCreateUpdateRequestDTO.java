@@ -82,6 +82,11 @@ public class CampaignCreateUpdateRequestDTO {
             + "ниже порога начислений нет, null — оплачиваются все просмотры", example = "1000")
     private Long minPaidViews;
 
+    @Positive(message = "Потолок оплачиваемых просмотров должен быть больше нуля")
+    @Schema(description = "Сколько просмотров одного ролика оплачивается максимум; "
+            + "сверх потолка начислений нет, null — без потолка", example = "1000000")
+    private Long maxPaidViews;
+
     @Positive(message = "Лимит роликов от одного креатора должен быть больше нуля")
     @Schema(description = "Сколько роликов может подать один креатор; null — без ограничения", example = "3")
     private Integer maxVideosPerCreator;

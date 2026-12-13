@@ -1,5 +1,7 @@
 package ru.trafficmarkering.service.application.impl;
 
+import ru.trafficmarkering.service.application.video.VideoSubmission;
+import ru.trafficmarkering.service.application.video.VideoValidator;
 import ru.trafficmarkering.service.notify.ApplicationNotifications;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -80,7 +82,7 @@ class ApplicationServiceImpl implements ApplicationService {
     private final SaverViewSnapshot saverViewSnapshot;
     private final CreatorTrustService creatorTrustService;
     private final FraudCheckService fraudCheckService;
-    private final VideoChecks videoChecks;
+    private final VideoValidator videoValidator;
     private final ApplicationNotifications notifications;
     private final PlacementDtos placementDtos;
     private final ViewsSyncService viewsSyncService;
@@ -89,7 +91,9 @@ class ApplicationServiceImpl implements ApplicationService {
     @Transactional
     public ApplicationDTO apply(ApplicationCreateRequestDTO request) {
         User creator = currentUserService.require(Role.CREATOR);
-        Campaign campaign = getterCampaign.getById(request.getCampaignId())
+        // FOR SHARE: отклики идут параллельно друг с другом, но не с передачей объявления (FOR UPDATE) —
+        // передача увидит этот отклик или он увидит объявление уже у нового владельца
+        Campaign campaign = getterCampaign.getByIdForShare(request.getCampaignId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Объявление не найдено: " + request.getCampaignId()));
 
@@ -364,12 +368,12 @@ class ApplicationServiceImpl implements ApplicationService {
         return normalized;
     }
 
-    /** Ролик к обычному отклику: все проверки в {@link VideoChecks}, после них отклик ждёт решения заказчика. */
+    /** Ролик к обычному отклику: все проверки в {@link VideoValidator}, после них отклик ждёт решения заказчика. */
     private void submitVideo(Application application, Campaign campaign, User creator, String rawVideoUrl,
                              String contentTopic) {
         // Тематику проверяем до ролика: ошибку выбора креатор увидит сразу, без похода на площадку
         ContentTopics.choose(application, campaign, contentTopic);
-        videoChecks.attach(application, campaign, creator, rawVideoUrl);
+        videoValidator.check(new VideoSubmission(campaign, creator, application, rawVideoUrl)).applyTo(application);
         application.setStatus(ApplicationStatus.PENDING);
     }
 

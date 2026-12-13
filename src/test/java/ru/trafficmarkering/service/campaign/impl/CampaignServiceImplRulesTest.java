@@ -333,4 +333,52 @@ class CampaignServiceImplRulesTest {
         assertThat(service.update(continuous.getId(), draft().title("Новое название").build()).title())
                 .isEqualTo("Новое название");
     }
+
+    @Test
+    @DisplayName("Потолок оплачиваемых просмотров меньше порога оплаты — 400, равный или больше — сохраняется")
+    void maxPaidViewsNotBelowMin() {
+        when(getterCampaign.getByCustomerId(1L)).thenReturn(List.of());
+
+        assertRejected(() -> service.create(draft().minPaidViews(5_000L).maxPaidViews(4_999L).build()),
+                HttpStatus.BAD_REQUEST, "Потолок оплачиваемых просмотров меньше порога оплаты");
+
+        CampaignDTO equal = service.create(draft().minPaidViews(5_000L).maxPaidViews(5_000L).build());
+        assertThat(equal.minPaidViews()).isEqualTo(5_000L);
+        assertThat(equal.maxPaidViews()).isEqualTo(5_000L);
+
+        CampaignDTO withoutMin = service.create(draft().maxPaidViews(100L).build());
+        assertThat(withoutMin.maxPaidViews()).isEqualTo(100L);
+    }
+
+    @Test
+    @DisplayName("После откликов потолок просмотров можно только поднять или снять")
+    void maxPaidViewsOnlyRaisedOnceTaken() {
+        String reason = "По объявлению уже есть отклики — потолок оплачиваемых просмотров можно только поднять или снять";
+        Campaign capped = campaign(customer, CampaignStatus.DRAFT);
+        capped.setMaxPaidViews(10_000L);
+        when(getterApplication.countByCampaignId(capped.getId())).thenReturn(1L);
+
+        assertRejected(() -> service.update(capped.getId(), draft().maxPaidViews(9_999L).build()),
+                HttpStatus.CONFLICT, reason);
+        assertThat(capped.getMaxPaidViews()).isEqualTo(10_000L);
+
+        assertThat(service.update(capped.getId(), draft().maxPaidViews(10_000L).build()).maxPaidViews())
+                .isEqualTo(10_000L);
+        assertThat(service.update(capped.getId(), draft().maxPaidViews(20_000L).build()).maxPaidViews())
+                .isEqualTo(20_000L);
+        assertThat(service.update(capped.getId(), draft().build()).maxPaidViews()).isNull();
+
+        // Без потолка поставить его после откликов — тоже срезать задним числом
+        Campaign uncapped = campaign(customer, CampaignStatus.DRAFT);
+        when(getterApplication.countByCampaignId(uncapped.getId())).thenReturn(3L);
+        assertRejected(() -> service.update(uncapped.getId(), draft().maxPaidViews(1_000_000L).build()),
+                HttpStatus.CONFLICT, reason);
+
+        // До первого отклика потолок меняется свободно
+        Campaign fresh = campaign(customer, CampaignStatus.DRAFT);
+        fresh.setMaxPaidViews(10_000L);
+        when(getterApplication.countByCampaignId(fresh.getId())).thenReturn(0L);
+        assertThat(service.update(fresh.getId(), draft().maxPaidViews(1_000L).build()).maxPaidViews())
+                .isEqualTo(1_000L);
+    }
 }

@@ -1,39 +1,25 @@
 package ru.trafficmarkering.service.notify;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
-import ru.trafficmarkering.dto.notify.NotificationPayload;
 import ru.trafficmarkering.model.User;
-import ru.trafficmarkering.repository.StudioProfileRepository;
-import ru.trafficmarkering.service.task.TaskAdder;
 
 /**
- * Уведомление человеку о событии на площадке. Привязан Telegram — пишет бот, нет — письмо на почту.
- * Отправка — таской NOTIFICATION: ставится в той же транзакции, что и само событие, и уходит в фоне.
+ * Уведомление человеку о событии на площадке — издатель. Ничего не пишет и не отправляет сам: публикует
+ * {@link UserNotificationEvent}, а {@link UserNotificationListener} ставит таску NOTIFICATION уже после коммита
+ * бизнес-транзакции. Так откат события не оставляет уведомления, а сбой уведомления не откатывает событие
  */
 @Service
 @RequiredArgsConstructor
 public class UserNotifier {
 
-    private final StudioProfileRepository profiles;
-    private final TaskAdder tasks;
+    private final ApplicationEventPublisher events;
 
     public void notify(User user, String title, String text, String buttonText, String path) {
         if (user == null || user.getId() == null) {
             return;
         }
-        Long chatId = profiles.findById(user.getId()).map(p -> p.getTelegramId()).orElse(null);
-        String email = BroadcastService.emailOf(user.getUsername());
-        if (chatId == null && email == null) {
-            return;
-        }
-        tasks.addTask(NotificationPayload.builder()
-                .chatId(chatId)
-                .email(chatId == null ? email : null)
-                .title(title)
-                .text(text)
-                .buttonText(buttonText)
-                .buttonUrl(path)
-                .build());
+        events.publishEvent(new UserNotificationEvent(user.getId(), user.getUsername(), title, text, buttonText, path));
     }
 }

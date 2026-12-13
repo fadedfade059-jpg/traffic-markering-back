@@ -1,86 +1,128 @@
 name: claude-release-pr
 
-# Релизный PR dev → main с описанием от Claude.
-# После пуша в dev: если открытого PR ещё нет, а в dev есть новые коммиты — workflow запускает сам себя
-# через workflow_dispatch (action не работает на событии push), и Claude создаёт PR; на открытие PR
-# запускается ревью. Если PR уже открыт — ничего не делает, токены не тратятся.
-# Обновить описание открытого PR — кнопка «Run workflow» у этого workflow во вкладке Actions.
-# PR создаёт приложение Claude, а не GITHUB_TOKEN: иначе на нём не запустились бы тесты и ревью.
-# Нужно то же, что и для claude-review.yml: приложение Claude и секрет ANTHROPIC_API_KEY
-# (или CLAUDE_CODE_OAUTH_TOKEN от подписки).
+# Описание релизного PR dev → main пишет независимый агент (Claude Code, `claude -p`).
+# Он не видит переписку разработчиков и задачи — только код и историю: что изменилось между main и dev.
+# Пишет коротко и по фактам: по одному предложению на изменение («Поправили проверку роликов: …»).
+# Запускается, когда PR dev → main открыт, и на каждый новый пуш в dev, пока PR открыт:
+# обновляет свой блок в описании (между метками release-notes) и заголовок PR.
+# Текст, который человек дописал вне блока, не трогается; отметки [x] в чек-листе агент сохраняет.
+# Сам агент ничего не публикует: пишет файлы, а описание обновляет шаг workflow через GITHUB_TOKEN.
+# Нужно: секрет ANTHROPIC_API_KEY или CLAUDE_CODE_OAUTH_TOKEN. Модель — переменная CLAUDE_REVIEW_MODEL.
 on:
-  push:
-    branches: [dev]
-  workflow_dispatch:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [main]
 
 concurrency:
-  # Пуш не должен отменять идущий запуск Claude: у них разные группы
-  group: claude-release-pr-${{ github.event_name }}
+  # Новый пуш отменяет описание по устаревшему коду
+  group: claude-release-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  release-pr:
+  release-notes:
+    if: github.event.pull_request.head.ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: write
-      issues: write
-      id-token: write
-      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - name: Нужен ли Claude
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ahead=$(gh api "repos/${{ github.repository }}/compare/main...dev" -q .ahead_by)
-          open=$(gh pr list -R ${{ github.repository }} --base main --head dev --state open --json number -q length)
-          echo "В dev коммитов, которых нет в main: $ahead; открытых PR dev → main: $open"
-          run=false
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
-            [ "$ahead" -gt 0 ] && run=true
-          elif [ "$ahead" -gt 0 ] && [ "$open" -eq 0 ]; then
-            echo "PR нет — запускаем Claude отдельным запуском workflow_dispatch"
-            gh workflow run claude-release-pr.yml -R ${{ github.repository }} --ref dev
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-
       - uses: actions/checkout@v4
-        if: steps.check.outputs.run == 'true'
         with:
-          ref: dev
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
-      - uses: anthropics/claude-code-action@v1
-        if: steps.check.outputs.run == 'true'
-        with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          prompt: |
-            REPO: ${{ github.repository }}
+      - name: Текущее описание PR
+        run: |
+          gh pr view "$PR" -R ${{ github.repository }} --json body -q .body > "$RUNNER_TEMP/current-body.md"
+          # Агенту — только его прошлый блок: из него берутся отметки [x]
+          python3 - "$RUNNER_TEMP/current-body.md" > previous-notes.md <<'EOF'
+          import re, sys
+          body = open(sys.argv[1], encoding="utf-8").read()
+          m = re.search(r"<!-- release-notes:start -->(.*?)<!-- release-notes:end -->", body, re.S)
+          print(m.group(1).strip() if m else "")
+          EOF
 
-            Подготовь релизный PR из dev в main.
-            1. `git log --oneline origin/main..origin/dev`. Если коммитов нет — ничего не делай и закончи.
-            2. Найди открытый PR: `gh pr list --base main --head dev --state open --json number,title,body`.
-            3. Разберись, что едет в прод: коммиты, `git diff --stat origin/main...origin/dev`, сам код
-               изменений (тесты можно смотреть бегло). Прочитай .github/claude-review.md — там правила
-               проекта, по ним видно, что опасно при выкатке.
-            4. Напиши описание по-русски для человека, который решает, выкатывать ли:
-               - заголовок: «Релиз в прод: » + 2–4 главных изменения через запятую;
-               - «## Что едет в прод» — по абзацу на изменение: что меняется для пользователя и зачем,
-                 без имён классов, если без них понятно;
-               - «## Перед выкаткой» — чек-лист: новые миграции и что они делают с данными, нужен ли
-                 бэкап, новые и переименованные переменные окружения, порядок выкатки бэка и фронта,
-                 что проверить после;
-               - если PR уже есть и в его описании есть отмеченные пункты чек-листа ([x]) или текст,
-                 явно дописанный человеком, сохрани их.
-               Запиши описание в release-pr-body.md.
-            5. Нет PR — `gh pr create --base main --head dev --title "<заголовок>" --body-file release-pr-body.md`.
-               Есть — `gh pr edit <номер> --title "<заголовок>" --body-file release-pr-body.md`.
-            Код не меняй, ничего не коммить и не мержи.
-          claude_args: |
-            --model ${{ vars.CLAUDE_REVIEW_MODEL || 'claude-opus-5-5' }}
-            --max-turns 60
-            --permission-mode default
-            --allowedTools "Read,Glob,Grep,Write,Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh pr create:*),Bash(gh pr edit:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
+      - name: Установить Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Агент описывает релиз
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          MODEL: ${{ vars.CLAUDE_REVIEW_MODEL || 'claude-opus-5-5' }}
+          PROMPT: |
+            Ты — независимый аналитик релиза бэкенда платформы. Ты не знаешь, что задумывали разработчики,
+            и не веришь сообщениям коммитов на слово: что вошло в релиз, решаешь по коду.
+            Релиз — всё, что есть в ${{ env.HEAD_SHA }} (ветка dev) и чего нет в ${{ env.BASE_SHA }} (main).
+
+            1. Посмотри изменения: `git log --oneline ${{ env.BASE_SHA }}..${{ env.HEAD_SHA }}`,
+               `git diff --stat ${{ env.BASE_SHA }}...${{ env.HEAD_SHA }}`, затем сам код изменений:
+               контроллеры и DTO (что видно снаружи), сервисы (правила), миграции, настройки.
+               Тесты читай, чтобы понять задуманное поведение. Правила проекта — в .github/claude-review.md.
+            2. Опиши релиз по фактам из кода, очень коротко. Каждое утверждение должно подтверждаться кодом;
+               не выдумывай причин и не пересказывай то, чего в коде нет.
+            3. Запиши в release-notes.md ровно такой блок (по-русски, Markdown):
+
+               ## Что вошло в релиз
+               Плоский список, без подзаголовков и вложенных пунктов. Одно изменение — один пункт,
+               ровно одно предложение: глагол в прошедшем времени («Добавили», «Поправили», «Убрали»,
+               «Ускорили»), что и как, с ключевой цифрой или правилом, если оно есть. Без имён классов
+               и методов. Пример: `- Поправили проверку роликов: теперь длину и минимум просмотров берём из объявления.`
+               Сначала то, что видят пользователи, затем внутреннее; тесты и рефакторинг без смены
+               поведения не упоминай.
+
+               ## Перед выкаткой
+               Только то, что действительно надо сделать или учесть: миграции (что меняют в данных),
+               новые переменные окружения, выкатка вместе с фронтом. Чек-лист `- [ ]`, по одному
+               короткому предложению на пункт. Ничего не нужно — одна строка «Особых действий не нужно».
+
+               Вошедшие PR: номера из merge-коммитов через запятую (`#44, #45`), если они есть.
+            4. В release-title.txt — одну строку: «Релиз в прод: » и 2–4 главных изменения через запятую,
+               понятных бизнесу.
+            5. В previous-notes.md — прошлая версия твоего блока (может быть пустой). Если пункт чек-листа
+               в ней отмечен `[x]` и по-прежнему актуален, оставь его отмеченным с тем же текстом.
+            Больше ничего не создавай и не меняй.
+        run: |
+          [ -n "$ANTHROPIC_API_KEY" ] || unset ANTHROPIC_API_KEY
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || unset CLAUDE_CODE_OAUTH_TOKEN
+          set +e
+          claude -p "$PROMPT" --model "$MODEL" --max-turns 60 --permission-mode default --output-format json \
+            --allowedTools "Read,Glob,Grep,Write,Bash(git log:*),Bash(git diff:*),Bash(git show:*)" \
+            > "$RUNNER_TEMP/claude.json"
+          code=$?
+          # Репозиторий публичный: в лог — только итог, текст ответа — лишь при ошибке
+          jq '{is_error, subtype, num_turns, total_cost_usd, duration_ms}' "$RUNNER_TEMP/claude.json" || cat "$RUNNER_TEMP/claude.json"
+          if [ $code -ne 0 ] || [ "$(jq -r .is_error "$RUNNER_TEMP/claude.json")" != false ]; then
+            jq -r '.result // empty' "$RUNNER_TEMP/claude.json" | head -c 2000
+            exit 1
+          fi
+          test -s release-notes.md && test -s release-title.txt
+
+      - name: Обновить описание и заголовок PR
+        run: |
+          python3 - "$RUNNER_TEMP/current-body.md" release-notes.md "$HEAD_SHA" > "$RUNNER_TEMP/new-body.md" <<'EOF'
+          import re, sys
+          body = open(sys.argv[1], encoding="utf-8").read().strip()
+          notes = open(sys.argv[2], encoding="utf-8").read().strip()
+          sha = sys.argv[3]
+          block = (
+              "<!-- release-notes:start -->\n"
+              f"{notes}\n\n"
+              f"<sub>Описание собрал агент по коду dev @ {sha[:7]} и обновит его при следующем пуше. "
+              "Свой текст пишите вне этого блока — он сохранится.</sub>\n"
+              "<!-- release-notes:end -->"
+          )
+          pattern = re.compile(r"<!-- release-notes:start -->.*?<!-- release-notes:end -->", re.S)
+          if pattern.search(body):
+              body = pattern.sub(lambda _: block, body)
+          else:
+              body = block + ("\n\n" + body if body else "")
+          print(body)
+          EOF
+          gh pr edit "$PR" -R ${{ github.repository }} --title "$(head -n1 release-title.txt)" --body-file "$RUNNER_TEMP/new-body.md"

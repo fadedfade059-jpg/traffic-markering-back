@@ -81,6 +81,8 @@ class RepositoryManagersTest {
         CampaignManager campaigns = withBrokenDatabase(CampaignManager.class);
         assertThat(campaigns.getByPublicId(null)).isEmpty();
         assertThat(campaigns.getByPublicId("  ")).isEmpty();
+        assertThat(campaigns.getByIdForUpdate(null)).isEmpty();
+        assertThat(campaigns.getByIdForShare(null)).isEmpty();
 
         CampaignTopicManager topics = withBrokenDatabase(CampaignTopicManager.class);
         assertThat(topics.getAverageRates(null, "X")).isEmpty();
@@ -148,7 +150,7 @@ class RepositoryManagersTest {
         when(repo.segmentStats(anyString(), anyString(), anyLong(), anyLong())).thenReturn(empty);
         when(repo.medianRatePerThousandKopecks()).thenReturn(null);
         when(repo.medianBudgetKopecks()).thenReturn(1_000_000.6);
-        CampaignManager campaigns = new CampaignManager(repo);
+        CampaignManager campaigns = new CampaignManager(repo, mock(EntityManager.class));
 
         assertThat(campaigns.getSegmentStats("TOPIC", "ME", 100L, 200L))
                 .isEqualTo(new CampaignSegmentStats(0L, null, null, 0L, 0L));

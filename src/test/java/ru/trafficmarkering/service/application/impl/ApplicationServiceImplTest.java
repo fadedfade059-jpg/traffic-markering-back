@@ -29,7 +29,9 @@ import ru.trafficmarkering.model.fraud.TrustLevel;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.fraud.FraudCheckService;
 import ru.trafficmarkering.service.http.ShortLinkResolver;
-import ru.trafficmarkering.service.social.SocialVideoOwnership;
+import ru.trafficmarkering.service.application.video.VideoValidationChain;
+import ru.trafficmarkering.service.scrape.ScrapeCreatorsApi;
+import ru.trafficmarkering.service.social.SocialIntegration;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -66,7 +68,7 @@ class ApplicationServiceImplTest {
     private final ShortLinkResolver shortLinkResolver = new ShortLinkResolver();
     private final CreatorTrustService creatorTrustService = mock(CreatorTrustService.class);
     private final FraudCheckService fraudCheckService = mock(FraudCheckService.class);
-    private final SocialVideoOwnership socialVideoOwnership = mock(SocialVideoOwnership.class);
+    private final ScrapeCreatorsApi scrapeCreatorsApi = mock(ScrapeCreatorsApi.class);
     private final ru.trafficmarkering.service.notify.ApplicationNotifications notifications =
             mock(ru.trafficmarkering.service.notify.ApplicationNotifications.class);
 
@@ -77,7 +79,8 @@ class ApplicationServiceImplTest {
             getterApplication, saverApplication, applicationDeleter, getterCampaign, getterCreatorProfile,
             currentUserService, campaignAccrualService, getterViewSnapshot,
             saverViewSnapshot, creatorTrustService, fraudCheckService,
-            new VideoChecks(getterApplication, getterSocialAccount, shortLinkResolver, socialVideoOwnership),
+            new VideoValidationChain(getterApplication, getterSocialAccount, shortLinkResolver, scrapeCreatorsApi,
+                    new SocialIntegration(false)),
             notifications, new PlacementDtos(mock(ru.trafficmarkering.service.storage.FileStorage.class)),
             viewsSyncService);
 
@@ -90,6 +93,7 @@ class ApplicationServiceImplTest {
         Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
         when(creatorTrustService.levelOf(creator.getId())).thenReturn(TrustLevel.BLOCKED);
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
@@ -108,6 +112,7 @@ class ApplicationServiceImplTest {
         Campaign campaign = activeCampaign(EnumSet.of(Platform.TIKTOK, Platform.INSTAGRAM));
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
                 () -> service.apply(request(campaign, YOUTUBE_URL)));
@@ -124,6 +129,7 @@ class ApplicationServiceImplTest {
         Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
         when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
                 .thenReturn(Optional.of(new SocialAccount()));
         when(getterApplication.getActiveByVideoKey(anyString())).thenReturn(Optional.empty());
@@ -144,6 +150,7 @@ class ApplicationServiceImplTest {
         campaign.setStartsAt(Instant.now().plus(1, ChronoUnit.DAYS));
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
                 () -> service.apply(request(campaign, YOUTUBE_URL)));
@@ -159,6 +166,7 @@ class ApplicationServiceImplTest {
         campaign.setEndsAt(Instant.now().minus(1, ChronoUnit.HOURS));
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
                 () -> service.apply(request(campaign, YOUTUBE_URL)));
@@ -174,6 +182,7 @@ class ApplicationServiceImplTest {
         campaign.setMaxVideosPerCreator(2);
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
         when(getterApplication.countActiveByCampaignIdAndCreatorId(campaign.getId(), creator.getId())).thenReturn(2L);
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
@@ -192,6 +201,7 @@ class ApplicationServiceImplTest {
         campaign.setMaxVideosPerCreator(2);
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
         when(getterApplication.countActiveByCampaignIdAndCreatorId(campaign.getId(), creator.getId())).thenReturn(1L);
         when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
                 .thenReturn(Optional.of(new SocialAccount()));
@@ -211,6 +221,7 @@ class ApplicationServiceImplTest {
         Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
         when(getterApplication.getInProgress(campaign.getId(), creator.getId())).thenReturn(Optional.empty());
         when(getterApplication.existsByPublicId(anyString())).thenReturn(false);
         when(getterCreatorProfile.getByUserId(creator.getId())).thenReturn(Optional.empty());
@@ -230,6 +241,7 @@ class ApplicationServiceImplTest {
         Application existing = inProgress(campaign);
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
         when(getterApplication.getInProgress(campaign.getId(), creator.getId())).thenReturn(Optional.of(existing));
         when(getterCreatorProfile.getByUserId(creator.getId())).thenReturn(Optional.empty());
 

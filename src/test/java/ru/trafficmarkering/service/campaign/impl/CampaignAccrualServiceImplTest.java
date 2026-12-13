@@ -312,6 +312,57 @@ class CampaignAccrualServiceImplTest {
         assertEquals(1_200_00L, campaign.getSpentKopecks().longValue());
     }
 
+    @Test
+    void recalculate_paysNoMoreThanMaxPaidViewsPerVideo() {
+        // Потолок 3 000 просмотров за ролик: вирусный ролик оплачивается по потолку, остальные — целиком
+        Campaign campaign = campaign(350_00, 100_000_00);
+        campaign.setMaxPaidViews(3_000L);
+        Application viral = application(ApplicationStatus.APPROVED, 1_000_000, 0);
+        Application atCap = application(ApplicationStatus.APPROVED, 3_000, 0);
+        Application small = application(ApplicationStatus.APPROVED, 1_000, 0);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
+                .thenReturn(List.of(viral, atCap, small));
+
+        service.recalculate(campaign);
+
+        assertEquals(1_050_00L, viral.getAccruedKopecks().longValue());
+        assertEquals(1_050_00L, atCap.getAccruedKopecks().longValue());
+        assertEquals(350_00L, small.getAccruedKopecks().longValue());
+        assertEquals(2_450_00L, campaign.getSpentKopecks().longValue());
+    }
+
+    @Test
+    void recalculate_minThresholdCheckedOnRealViewsBeforeCap() {
+        // Порог оплаты сравнивается с настоящими просмотрами, потолок срезает только оплату
+        Campaign campaign = campaign(350_00, 100_000_00);
+        campaign.setMinPaidViews(2_000L);
+        campaign.setMaxPaidViews(2_000L);
+        Application below = application(ApplicationStatus.APPROVED, 1_999, 0);
+        Application above = application(ApplicationStatus.APPROVED, 50_000, 0);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(below, above));
+
+        service.recalculate(campaign);
+
+        assertEquals(0L, below.getAccruedKopecks().longValue());
+        assertEquals(700_00L, above.getAccruedKopecks().longValue());
+    }
+
+    @Test
+    void recalculate_snapshotWorkCappedByMaxPaidViews() {
+        // «Ссылка и промокод»: 10 000 просмотров при подаче, потолок 4 000 — полная ставка 100 $ за тысячу от 4 000
+        Campaign campaign = snapshotCampaign(100_000_00);
+        campaign.setMaxPaidViews(4_000L);
+        Application work = snapshotWork(ApplicationStatus.APPROVED, 10_000);
+        work.link().setState(PlacementState.EARNED);
+        work.promo().setState(PlacementState.EARNED);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(work));
+
+        service.recalculate(campaign);
+
+        assertEquals(400_00L, work.getAccruedKopecks().longValue());
+        assertEquals(400_00L, campaign.getSpentKopecks().longValue());
+    }
+
     private Campaign snapshotCampaign(long budgetKopecks) {
         Campaign campaign = campaign(50_00, budgetKopecks);
         campaign.setPaymentModel(PaymentModel.SNAPSHOT);
