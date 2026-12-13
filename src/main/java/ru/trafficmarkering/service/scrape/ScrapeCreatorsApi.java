@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.service.http.JsonNode;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -116,7 +117,8 @@ public class ScrapeCreatorsApi {
                 JsonNode.number(statistics, "comment_count"),
                 JsonNode.number(statistics, "share_count"),
                 JsonNode.number(statistics, "collect_count"),
-                epochSeconds(JsonNode.number(video, "create_time")));
+                epochSeconds(JsonNode.number(video, "create_time")),
+                millis(JsonNode.object(video, "video").get("duration")));
     }
 
     private ScrapeProfile instagramProfile(ProfileRef ref) {
@@ -161,7 +163,8 @@ public class ScrapeCreatorsApi {
                 firstCount(media, "edge_media_to_parent_comment", "edge_media_to_comment", "edge_media_preview_comment"),
                 null,
                 null,
-                epochSeconds(JsonNode.number(media, "taken_at_timestamp")));
+                epochSeconds(JsonNode.number(media, "taken_at_timestamp")),
+                seconds(media.get("video_duration")));
     }
 
     private ScrapeProfile youtubeChannel(ProfileRef ref) {
@@ -209,7 +212,8 @@ public class ScrapeCreatorsApi {
                 JsonNode.number(response, "commentCountInt"),
                 null,
                 null,
-                parseOffset(JsonNode.text(response, "publishDate")));
+                parseOffset(JsonNode.text(response, "publishDate")),
+                millis(response.get("durationMs")));
     }
 
     /** TikTok: ссылка в профиле лежит в user.bioLink.link; нет bioLink в ответе — источник ссылок не знает. */
@@ -333,6 +337,32 @@ public class ScrapeCreatorsApi {
         }
         if ("false".equals(value) || Integer.valueOf(0).equals(value)) {
             return false;
+        }
+        return null;
+    }
+
+    /** TikTok (video.duration) и YouTube (durationMs) отдают длину в миллисекундах. */
+    private static Duration millis(Object value) {
+        Double number = decimal(value);
+        return number != null && number > 0 ? Duration.ofMillis(Math.round(number)) : null;
+    }
+
+    /** Instagram (video_duration) отдаёт длину в секундах с дробной частью: 14.966. */
+    private static Duration seconds(Object value) {
+        Double number = decimal(value);
+        return number != null && number > 0 ? Duration.ofMillis(Math.round(number * 1000)) : null;
+    }
+
+    private static Double decimal(Object value) {
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        if (value instanceof String text) {
+            try {
+                return Double.valueOf(text.trim());
+            } catch (NumberFormatException e) {
+                return null;
+            }
         }
         return null;
     }

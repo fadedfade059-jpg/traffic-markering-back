@@ -34,6 +34,8 @@ import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterViewSnapshot;
 import ru.trafficmarkering.repository.SaverApplication;
 import ru.trafficmarkering.service.application.PlacementService;
+import ru.trafficmarkering.service.application.video.VideoSubmission;
+import ru.trafficmarkering.service.application.video.VideoValidator;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
@@ -78,7 +80,7 @@ class PlacementServiceImpl implements PlacementService {
     private final CreatorTrustService creatorTrustService;
     private final FraudProperties fraudProperties;
     private final CommissionProperties commissionProperties;
-    private final VideoChecks videoChecks;
+    private final VideoValidator videoValidator;
     private final ProfileLinkChecker profileLinkChecker;
     private final PlacementDtos placementDtos;
     private final ViewsSyncService viewsSyncService;
@@ -111,7 +113,8 @@ class PlacementServiceImpl implements PlacementService {
         // Тематика ролика задаёт базовую ставку: выбор можно менять, пока работа не подана
         ContentTopics.choose(application, campaign, request.getContentTopic());
         String previousKey = application.getVideoKey();
-        videoChecks.attach(application, campaign, creator, request.getVideoUrl().trim());
+        videoValidator.check(new VideoSubmission(campaign, creator, application, request.getVideoUrl().trim()))
+                .applyTo(application);
         if (!Objects.equals(previousKey, application.getVideoKey())) {
             // Другой ролик — счётчики и дата прежнего к нему не относятся
             application.setViews(0L);

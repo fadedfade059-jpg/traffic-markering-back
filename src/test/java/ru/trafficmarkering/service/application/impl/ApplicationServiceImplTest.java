@@ -29,7 +29,9 @@ import ru.trafficmarkering.model.fraud.TrustLevel;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.fraud.FraudCheckService;
 import ru.trafficmarkering.service.http.ShortLinkResolver;
-import ru.trafficmarkering.service.social.SocialVideoOwnership;
+import ru.trafficmarkering.service.application.video.VideoValidationChain;
+import ru.trafficmarkering.service.scrape.ScrapeCreatorsApi;
+import ru.trafficmarkering.service.social.SocialIntegration;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -66,7 +68,7 @@ class ApplicationServiceImplTest {
     private final ShortLinkResolver shortLinkResolver = new ShortLinkResolver();
     private final CreatorTrustService creatorTrustService = mock(CreatorTrustService.class);
     private final FraudCheckService fraudCheckService = mock(FraudCheckService.class);
-    private final SocialVideoOwnership socialVideoOwnership = mock(SocialVideoOwnership.class);
+    private final ScrapeCreatorsApi scrapeCreatorsApi = mock(ScrapeCreatorsApi.class);
     private final ru.trafficmarkering.service.notify.ApplicationNotifications notifications =
             mock(ru.trafficmarkering.service.notify.ApplicationNotifications.class);
 
@@ -77,7 +79,8 @@ class ApplicationServiceImplTest {
             getterApplication, saverApplication, applicationDeleter, getterCampaign, getterCreatorProfile,
             currentUserService, campaignAccrualService, getterViewSnapshot,
             saverViewSnapshot, creatorTrustService, fraudCheckService,
-            new VideoChecks(getterApplication, getterSocialAccount, shortLinkResolver, socialVideoOwnership),
+            new VideoValidationChain(getterApplication, getterSocialAccount, shortLinkResolver, scrapeCreatorsApi,
+                    new SocialIntegration(false)),
             notifications, new PlacementDtos(mock(ru.trafficmarkering.service.storage.FileStorage.class)),
             viewsSyncService);
 
