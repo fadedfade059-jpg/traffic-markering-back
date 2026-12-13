@@ -190,7 +190,9 @@ class CampaignServiceImpl implements CampaignService {
     @Transactional
     public CampaignDTO transfer(UUID id, CampaignTransferRequestDTO request) {
         currentUserService.require(Role.SUPER_ADMIN);
-        Campaign campaign = getterCampaign.getById(id)
+        // FOR UPDATE: ждём идущие отклики (FOR SHARE) и не пускаем новые до коммита — иначе проверка «нет
+        // откликов» ниже пропустит отклик, закоммиченный параллельно, и у переданного объявления он окажется
+        Campaign campaign = getterCampaign.getByIdForUpdate(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Объявление не найдено: " + id));
         User recipient = userRepository.findById(request.userId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
@@ -210,16 +212,31 @@ class CampaignServiceImpl implements CampaignService {
                     "По объявлению уже есть отклики — начисления креаторам идут из кошелька нынешнего владельца, "
                             + "поэтому передать его нельзя");
         }
-        // Передаём только пустое объявление: так каждый доллар в бюджете проходит через кошелёк его владельца
-        // (ALLOCATION/RELEASE), и история денег у обоих сходится. Обнулённый бюджет вернётся прежнему владельцу
+        long budget = request.budgetKopecks() != null ? request.budgetKopecks() : 0L;
+        if (budget > 0 && campaign.getStatus() == CampaignStatus.COMPLETED) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Объявление завершено — передайте его без бюджета");
+        }
+        // Всё в одной транзакции: бюджет возвращается в кошелёк прежнего владельца (RELEASE), объявление
+        // переходит получателю, и бюджет резервируется уже из его кошелька (ALLOCATION). Не хватит денег у
+        // получателя или объявление не готово к запуску — откатывается всё, объявление остаётся как было.
+        // Так бюджет объявления всегда = ALLOCATION − RELEASE в кошельке нынешнего владельца
         if (budgetOf(campaign) > 0) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Сначала обнулите бюджет объявления — "
-                            + MoneyUtil.formatRubles(budgetOf(campaign)) + " вернутся в кошелёк нынешнего владельца. "
-                            + "Новый владелец выставит бюджет из своего кошелька");
+            walletService.reallocate(campaign, budgetOf(campaign), 0L);
+            campaign.setBudgetKopecks(0L);
         }
         campaign.setCustomer(recipient);
+        if (budget > 0) {
+            campaign.setBudgetKopecks(budget);
+            campaign.setStatus(CampaignStatus.ACTIVE);
+            requireFilledOutsideDraft(campaign);
+        } else {
+            campaign.setStatus(byBudget(campaign, campaign.getStatus()));
+        }
         Campaign saved = saverCampaign.save(campaign);
+        if (budget > 0) {
+            walletService.reallocate(saved, 0L, budget);
+        }
         userNotifier.notify(recipient, "Вам передали кампанию",
                 "Кампания «" + saved.displayTitle() + "» теперь ваша. " + transferNote(saved),
                 "Открыть кампанию", "/app/campaigns/" + saved.getId());
@@ -227,6 +244,10 @@ class CampaignServiceImpl implements CampaignService {
     }
 
     private String transferNote(Campaign campaign) {
+        if (budgetOf(campaign) > 0) {
+            return "Она запущена: под неё зарезервировано " + MoneyUtil.formatRubles(budgetOf(campaign))
+                    + " из вашего кошелька.";
+        }
         if (campaign.getStatus() == CampaignStatus.DRAFT) {
             return "Её можно дозаполнить и запустить из вашего кабинета.";
         }

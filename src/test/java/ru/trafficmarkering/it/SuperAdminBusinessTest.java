@@ -263,24 +263,28 @@ class SuperAdminBusinessTest extends CustomerMoneySupport {
     }
 
     @Test
-    void emptyCampaignIsHandedOverToAnotherCustomer() {
+    void campaignIsHandedOverToAnotherCustomer() {
         String boss = superAdmin();
-        String owner = fundedCustomer(MIN_BUDGET);
+        String owner = fundedCustomer(2 * MIN_BUDGET);
         String recipient = customer();
         long recipientId = meId(recipient);
         long ownerId = meId(owner);
 
         String id = activeCampaign(owner, "Передаю бренду", MIN_BUDGET).get("id").asText();
+        String second = activeCampaign(owner, "Передаю без бюджета", MIN_BUDGET).get("id").asText();
         String draft = postAs(owner, null, "/api/campaigns/drafts").andExpect(status().isOk()).json().get("id").asText();
+        assertThat(balance(owner)).isZero();
 
-        // С деньгами в бюджете не передать: сначала бюджет возвращается владельцу
-        postAs(boss, Map.of("userId", recipientId), "/api/superadmin/campaigns/{id}/transfer", id)
+        // У получателя нет денег на бюджет — откатывается всё: объявление и резерв остаются у владельца
+        postAs(boss, Map.of("userId", recipientId, "budgetKopecks", MIN_BUDGET),
+                "/api/superadmin/campaigns/{id}/transfer", id)
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.message", containsString("Сначала обнулите бюджет")));
-        putAs(owner, campaign("Передаю бренду", 0L), "/api/campaigns/{id}", id)
+                .andExpect(jsonPath("$.message", containsString("Свободных средств не хватает")));
+        getAs(owner, "/api/campaigns/{id}", id)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("PAUSED"));
-        assertThat(balance(owner)).isEqualTo(MIN_BUDGET);
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.budgetKopecks").value(MIN_BUDGET));
+        assertThat(balance(owner)).isZero();
 
         postAs(boss, Map.of("userId", ownerId), "/api/superadmin/campaigns/{id}/transfer", id)
                 .andExpect(status().isBadRequest())
@@ -296,25 +300,74 @@ class SuperAdminBusinessTest extends CustomerMoneySupport {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value("Не указан получатель"));
 
-        postAs(boss, Map.of("userId", recipientId), "/api/superadmin/campaigns/{id}/transfer", id)
+        // Одной операцией: бюджет вернулся владельцу, объявление у получателя и запущено на его деньги
+        credit(recipientId, MIN_BUDGET);
+        postAs(boss, Map.of("userId", recipientId, "budgetKopecks", MIN_BUDGET),
+                "/api/superadmin/campaigns/{id}/transfer", id)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.customerId").value(recipientId))
-                .andExpect(jsonPath("$.status").value("PAUSED"));
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.budgetKopecks").value(MIN_BUDGET));
+        assertThat(balance(owner)).isEqualTo(MIN_BUDGET);
+        assertThat(balance(recipient)).isZero();
+
+        // Без бюджета: резерв возвращается владельцу, оффер ждёт денег нового на паузе
+        postAs(boss, Map.of("userId", recipientId), "/api/superadmin/campaigns/{id}/transfer", second)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAUSED"))
+                .andExpect(jsonPath("$.budgetKopecks").value(0));
+        assertThat(balance(owner)).isEqualTo(2 * MIN_BUDGET);
         postAs(boss, Map.of("userId", recipientId), "/api/superadmin/campaigns/{id}/transfer", draft)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("DRAFT"));
 
         getAs(owner, "/api/campaigns/{id}", id).andExpect(status().isForbidden());
         getAs(owner, "/api/campaigns").andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(0)));
-        getAs(recipient, "/api/campaigns").andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(2)));
+        getAs(recipient, "/api/campaigns").andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(3)));
 
         // Новый владелец выделяет бюджет из своего кошелька — объявление запускается само
         credit(recipientId, MIN_BUDGET);
-        putAs(recipient, campaign("Передаю бренду", MIN_BUDGET), "/api/campaigns/{id}", id)
+        putAs(recipient, campaign("Передаю без бюджета", MIN_BUDGET), "/api/campaigns/{id}", second)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ACTIVE"));
         assertThat(balance(recipient)).isZero();
-        assertThat(balance(owner)).isEqualTo(MIN_BUDGET);
+        assertThat(balance(owner)).isEqualTo(2 * MIN_BUDGET);
+    }
+
+    @Test
+    void transferAndCreatorResponseNeverBothWin() throws Exception {
+        // Передача держит FOR UPDATE, отклик — FOR SHARE: либо отклик успел и передача видит его (409),
+        // либо передача успела и отклик видит объявление на паузе у нового владельца (400). Обоих сразу не бывает
+        int rounds = 5;
+        String boss = superAdmin();
+        String owner = fundedCustomer(rounds * MIN_BUDGET);
+        long recipientId = meId(customer());
+        String creator = creator();
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < rounds; round++) {
+                String id = activeCampaign(owner, "Гонка " + round, MIN_BUDGET).get("id").asText();
+                CountDownLatch start = new CountDownLatch(1);
+                Future<Integer> transfer = pool.submit(() -> {
+                    start.await();
+                    return postAs(boss, Map.of("userId", recipientId), "/api/superadmin/campaigns/{id}/transfer", id)
+                            .status();
+                });
+                Future<Integer> response = pool.submit(() -> {
+                    start.await();
+                    return postAs(creator, Map.of("campaignId", id), "/api/applications").status();
+                });
+                start.countDown();
+                int transferStatus = transfer.get(30, TimeUnit.SECONDS);
+                int responseStatus = response.get(30, TimeUnit.SECONDS);
+
+                assertThat(List.of(transferStatus, responseStatus)).as("раунд %d", round)
+                        .isIn(List.of(200, 400), List.of(409, 201));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
