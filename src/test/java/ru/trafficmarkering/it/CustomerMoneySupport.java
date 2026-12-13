@@ -64,7 +64,6 @@ abstract class CustomerMoneySupport extends BusinessTest {
         body.put("topic", "GAMES_CS_DOTA");
         body.put("ratePerThousandKopecks", 150_00L);
         body.put("budgetKopecks", budgetKopecks);
-        body.put("minPayoutKopecks", MIN_BUDGET / 10);
         body.put("platforms", List.of("TIKTOK", "YOUTUBE_SHORTS"));
         return body;
     }

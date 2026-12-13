@@ -28,7 +28,6 @@ public record CampaignDTO(
         @Schema(description = "Выделенный бюджет, в центах") Long budgetKopecks,
         @Schema(description = "Уже начислено креаторам, в центах") Long spentKopecks,
         @Schema(description = "Остаток бюджета, в центах") Long remainingKopecks,
-        @Schema(description = "С какой накопленной по объявлению суммы креатор может выводить заработанное, в центах") Long minPayoutKopecks,
         @Schema(description = "Статус: DRAFT, ACTIVE, PAUSED, COMPLETED") String status,
         @Schema(description = "Человекочитаемый статус; пауза без бюджета — «На паузе — ждёт бюджета»", example = "Активно") String statusDescription,
         @Schema(description = "Площадки, с которых принимаются ролики: INSTAGRAM, TIKTOK, YOUTUBE_SHORTS") List<String> platforms,
@@ -91,7 +90,6 @@ public record CampaignDTO(
                 campaign.getBudgetKopecks(),
                 campaign.getSpentKopecks(),
                 campaign.remainingKopecks(),
-                campaign.getMinPayoutKopecks(),
                 campaign.getStatus() != null ? campaign.getStatus().name() : null,
                 statusDescription(campaign),
                 campaign.getPlatforms().stream().sorted().map(Platform::name).toList(),
@@ -130,7 +128,7 @@ public record CampaignDTO(
     public CampaignDTO withoutPromoMaterials() {
         return new CampaignDTO(id, publicId, title, description, photoUrl, photoKey, topic, topicDescription,
                 topicAverageRatePerThousandKopecks, ratePerThousandKopecks, contentRates, budgetKopecks, spentKopecks,
-                remainingKopecks, minPayoutKopecks, status, statusDescription, platforms, viewRegion,
+                remainingKopecks, status, statusDescription, platforms, viewRegion,
                 viewRegionDescription, minVideoSeconds, minPaidViews, maxPaidViews, maxVideosPerCreator, startsAt, endsAt,
                 acceptingApplications, materials, paymentModel, paymentModelDescription, null, null, promoBenefit,
                 linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, offersLink, offersPromo,
@@ -148,7 +146,7 @@ public record CampaignDTO(
                 : materials.stream().map(CampaignMaterialDTO::withoutAccess).toList();
         return new CampaignDTO(id, publicId, title, description, photoUrl, null, topic, topicDescription,
                 topicAverageRatePerThousandKopecks, ratePerThousandKopecks, contentRates, null, null,
-                remainingKopecks, minPayoutKopecks, status, statusDescription, platforms, viewRegion,
+                remainingKopecks, status, statusDescription, platforms, viewRegion,
                 viewRegionDescription, minVideoSeconds, minPaidViews, maxPaidViews, maxVideosPerCreator, startsAt, endsAt,
                 acceptingApplications, guestMaterials, paymentModel, paymentModelDescription, null, null, promoBenefit,
                 linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, offersLink, offersPromo,

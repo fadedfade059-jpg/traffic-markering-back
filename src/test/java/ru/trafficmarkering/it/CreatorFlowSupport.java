@@ -29,8 +29,6 @@ abstract class CreatorFlowSupport extends BusinessTest {
     static final long FUNDS = 10_000_000L;
     /** Ставка по умолчанию: 100 $ за 1000 просмотров */
     static final long RATE = 10_000L;
-    /** Порог вывода по умолчанию: 10 $ */
-    static final long MIN_PAYOUT = 1_000L;
 
     static final String TRON = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE";
 
@@ -79,7 +77,6 @@ abstract class CreatorFlowSupport extends BusinessTest {
         body.put("topic", "PRODUCT_CONTENT");
         body.put("ratePerThousandKopecks", RATE);
         body.put("budgetKopecks", BUDGET);
-        body.put("minPayoutKopecks", MIN_PAYOUT);
         body.put("platforms", List.of("YOUTUBE_SHORTS", "TIKTOK", "INSTAGRAM"));
         body.put("status", "ACTIVE");
         return body;
