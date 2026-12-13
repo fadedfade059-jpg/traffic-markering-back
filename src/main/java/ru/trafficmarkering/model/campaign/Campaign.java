@@ -87,6 +87,10 @@ public class Campaign {
     @Column(name = "min_paid_views")
     private Long minPaidViews;
 
+    /** Сколько просмотров одного ролика оплачивается максимум; null — без потолка */
+    @Column(name = "max_paid_views")
+    private Long maxPaidViews;
+
     @Column(name = "max_videos_per_creator")
     private Integer maxVideosPerCreator;
 
@@ -248,6 +252,11 @@ public class Campaign {
 
     public boolean paysViews(long views) {
         return minPaidViews == null || views >= minPaidViews;
+    }
+
+    /** Просмотры одного ролика сверх потолка кампании не оплачиваются. */
+    public long capPaidViews(long views) {
+        return maxPaidViews == null ? views : Math.min(views, maxPaidViews);
     }
 
     public ViewRegion viewRegion() {

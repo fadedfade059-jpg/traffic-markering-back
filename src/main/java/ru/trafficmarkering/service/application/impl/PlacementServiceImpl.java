@@ -334,14 +334,15 @@ class PlacementServiceImpl implements PlacementService {
         Long cap = trust.capsPayableViews() ? fraudProperties.getNewCreatorMaxPayableViews() : null;
         long billable = SnapshotPayout.billableViews(payable.views(), cap);
         boolean belowMin = !campaign.paysViews(billable);
+        long paid = campaign.capPaidViews(billable);
 
         RateParts rates = application.rateParts();
         boolean withLink = application.link().state().selected();
         boolean withPromo = application.promo().state().selected();
-        SnapshotPayout.Breakdown breakdown = SnapshotPayout.breakdown(billable, rates, withLink, withPromo);
+        SnapshotPayout.Breakdown breakdown = SnapshotPayout.breakdown(paid, rates, withLink, withPromo);
         Long maxPerVideo = campaign.getMaxRewardPerVideoKopecks();
-        long reward = belowMin ? 0L : SnapshotPayout.reward(billable, rates.rate(withLink, withPromo), maxPerVideo);
-        long baseOnly = belowMin ? 0L : SnapshotPayout.reward(billable, rates.base(), maxPerVideo);
+        long reward = belowMin ? 0L : SnapshotPayout.reward(paid, rates.rate(withLink, withPromo), maxPerVideo);
+        long baseOnly = belowMin ? 0L : SnapshotPayout.reward(paid, rates.base(), maxPerVideo);
         long budgetLeft = campaign.remainingKopecks();
         long total = Math.min(reward, budgetLeft);
         long commission = commissionProperties.commissionOf(total);
@@ -363,6 +364,9 @@ class PlacementServiceImpl implements PlacementService {
                 cap != null && payable.views() > cap,
                 campaign.getMinPaidViews(),
                 belowMin,
+                campaign.getMaxPaidViews(),
+                paid,
+                paid < billable,
                 rates.base(),
                 rates.link(),
                 rates.promo(),

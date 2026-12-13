@@ -144,6 +144,7 @@ class CampaignServiceImpl implements CampaignService {
         long previousBudget = budgetOf(campaign);
         requireBudgetCoversSpent(campaign, request.getBudgetKopecks());
         requirePromoTermsKept(campaign, request);
+        requirePaidViewsCapNotLowered(campaign, request.getMaxPaidViews());
         apply(campaign, request);
         CampaignStatus next = request.getStatus() != null ? request.getStatus() : campaign.getStatus();
         requireNotBackToDraft(campaign, next);
@@ -295,6 +296,7 @@ class CampaignServiceImpl implements CampaignService {
         campaign.setViewRegion(request.getViewRegion() != null ? request.getViewRegion() : ViewRegion.WORLD);
         campaign.setMinVideoSeconds(request.getMinVideoSeconds());
         campaign.setMinPaidViews(request.getMinPaidViews());
+        campaign.setMaxPaidViews(requireMaxNotBelowMin(request.getMinPaidViews(), request.getMaxPaidViews()));
         campaign.setMaxVideosPerCreator(request.getMaxVideosPerCreator());
         campaign.setStartsAt(request.getStartsAt());
         campaign.setEndsAt(requireEndAfterStart(request.getStartsAt(), request.getEndsAt()));
@@ -395,6 +397,25 @@ class CampaignServiceImpl implements CampaignService {
         }
     }
 
+    /**
+     * Потолок оплачиваемых просмотров действует на уже поданные ролики: снизить его после откликов —
+     * срезать начисленное, а зачисленное в кошельки назад не вернуть, и бюджет кампании «освободится»
+     * поверх уже выплаченного. Поэтому после первого отклика потолок можно только поднять или снять.
+     */
+    private void requirePaidViewsCapNotLowered(Campaign campaign, Long requested) {
+        if (requested == null) {
+            return;
+        }
+        Long current = campaign.getMaxPaidViews();
+        if (current != null && requested >= current) {
+            return;
+        }
+        if (getterApplication.countByCampaignId(campaign.getId()) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "По объявлению уже есть отклики — потолок оплачиваемых просмотров можно только поднять или снять");
+        }
+    }
+
     private CampaignTopic topicOrNull(String code) {
         String trimmed = trimToNull(code);
         if (trimmed == null) {
@@ -468,6 +489,14 @@ class CampaignServiceImpl implements CampaignService {
 
     private long budgetOf(Campaign campaign) {
         return campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
+    }
+
+    private Long requireMaxNotBelowMin(Long minPaidViews, Long maxPaidViews) {
+        if (minPaidViews != null && maxPaidViews != null && maxPaidViews < minPaidViews) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Потолок оплачиваемых просмотров меньше порога оплаты");
+        }
+        return maxPaidViews;
     }
 
     private Instant requireEndAfterStart(Instant startsAt, Instant endsAt) {
