@@ -33,6 +33,7 @@ import ru.trafficmarkering.service.wallet.WalletService;
 
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -40,9 +41,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -435,12 +438,15 @@ class CampaignServiceImplTest {
     private Campaign superAdminDraft() {
         Campaign draft = campaign(CampaignStatus.DRAFT, "Кофе", Instant.now());
         draft.setCustomer(superAdmin);
-        // Передают только объявление без бюджета
         draft.setBudgetKopecks(0L);
+        superAdminTransfers();
+        return draft;
+    }
+
+    private void superAdminTransfers() {
         when(currentUserService.require(Role.SUPER_ADMIN)).thenReturn(superAdmin);
         when(userRepository.findById(1L)).thenReturn(Optional.of(customer));
         when(userRepository.findById(6L)).thenReturn(Optional.of(creator));
-        return draft;
     }
 
     private static HttpStatus statusOf(ResponseStatusException e) {
@@ -460,19 +466,68 @@ class CampaignServiceImplTest {
     }
 
     @Test
-    void transferRefusedWhileBudgetReserved() {
+    void transferReturnsBudgetToOldOwnerAndLaunchesOnRecipientsMoney() {
+        campaignProperties.setMinBudgetUsd(20_000);
+        Campaign offer = filledDraft(30_000_00L, 2_000_00L);
+        offer.setStatus(CampaignStatus.ACTIVE);
+        offer.setCustomer(superAdmin);
+        superAdminTransfers();
+        // Чей кошелёк двигается — смотрим на владельца в момент вызова: сначала прежний, потом новый
+        List<User> walletOwners = new ArrayList<>();
+        doAnswer(inv -> walletOwners.add(inv.<Campaign>getArgument(0).getCustomer()))
+                .when(walletService).reallocate(any(), anyLong(), anyLong());
+
+        CampaignDTO dto = service.transfer(offer.getId(), new CampaignTransferRequestDTO(1L, 20_000_00L));
+
+        verify(walletService).reallocate(offer, 30_000_00L, 0L);
+        verify(walletService).reallocate(offer, 0L, 20_000_00L);
+        assertThat(walletOwners).containsExactly(superAdmin, customer);
+        assertThat(offer.getCustomer()).isSameAs(customer);
+        assertThat(offer.getBudgetKopecks()).isEqualTo(20_000_00L);
+        assertThat(dto.status()).isEqualTo("ACTIVE");
+        verify(userNotifier).notify(eq(customer), anyString(), contains("запущена"), anyString(),
+                eq("/app/campaigns/" + offer.getId()));
+    }
+
+    @Test
+    void transferWithoutBudgetReturnsReservedMoneyAndPauses() {
         Campaign offer = superAdminDraft();
         offer.setStatus(CampaignStatus.ACTIVE);
         offer.setBudgetKopecks(50_000_00L);
 
-        assertThatThrownBy(() -> service.transfer(offer.getId(), new CampaignTransferRequestDTO(1L)))
+        CampaignDTO dto = service.transfer(offer.getId(), new CampaignTransferRequestDTO(1L));
+
+        verify(walletService).reallocate(offer, 50_000_00L, 0L);
+        verify(walletService, never()).reallocate(any(), eq(0L), anyLong());
+        assertThat(offer.getBudgetKopecks()).isZero();
+        assertThat(dto.status()).isEqualTo("PAUSED");
+        verify(userNotifier).notify(eq(customer), anyString(), contains("запустится сама"), anyString(),
+                eq("/app/campaigns/" + offer.getId()));
+    }
+
+    @Test
+    void transferWithBudgetRefusedForUnfilledDraft() {
+        Campaign draft = superAdminDraft();
+
+        assertThatThrownBy(() -> service.transfer(draft.getId(), new CampaignTransferRequestDTO(1L, 20_000_00L)))
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
-                    assertThat(statusOf(e)).isEqualTo(HttpStatus.CONFLICT);
-                    assertThat(e.getReason()).contains("обнулите бюджет");
+                    assertThat(statusOf(e)).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).contains("Не заполнено");
                 });
-        assertThat(offer.getCustomer()).isSameAs(superAdmin);
         verifyNoInteractions(walletService);
         verify(saverCampaign, never()).save(any());
+    }
+
+    @Test
+    void transferWithBudgetRefusedForCompletedCampaign() {
+        Campaign offer = superAdminDraft();
+        offer.setStatus(CampaignStatus.COMPLETED);
+
+        assertThatThrownBy(() -> service.transfer(offer.getId(), new CampaignTransferRequestDTO(1L, 20_000_00L)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(statusOf(e)).isEqualTo(HttpStatus.BAD_REQUEST));
+        assertThat(offer.getCustomer()).isSameAs(superAdmin);
+        verifyNoInteractions(walletService);
     }
 
     @Test
