@@ -46,7 +46,9 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -142,6 +144,39 @@ class PlacementServiceImplTest {
         assertEquals(936_00L, quote.netKopecks());
         assertEquals("FOUND", quote.linkCheckState());
         assertEquals(ApplicationStatus.IN_PROGRESS, work.getStatus());
+    }
+
+    @Test
+    void quote_paysNoMoreThanMaxPaidViewsAndExplainsCut() {
+        // Оплачиваемых 10 400, потолок объявления 4 000: сумма считается от 4 000, креатор видит, что срезано
+        campaign.setMaxPaidViews(4_000L);
+        capture(10_480L, Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+
+        SnapshotQuoteDTO quote = service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+
+        assertEquals(10_400L, quote.billableViews());
+        assertEquals(4_000L, quote.maxPaidViews());
+        assertEquals(4_000L, quote.paidViews());
+        assertTrue(quote.cappedByMaxPaidViews());
+        assertEquals(200_00L, quote.baseKopecks());
+        assertEquals(120_00L, quote.linkKopecks());
+        assertEquals(80_00L, quote.promoKopecks());
+        assertEquals(400_00L, quote.totalKopecks());
+        assertEquals(200_00L, quote.baseOnlyKopecks());
+    }
+
+    @Test
+    void quote_belowMaxPaidViewsIsNotCapped() {
+        campaign.setMaxPaidViews(50_000L);
+        capture(10_480L, Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+
+        SnapshotQuoteDTO quote = service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+
+        assertEquals(10_400L, quote.paidViews());
+        assertFalse(quote.cappedByMaxPaidViews());
+        assertEquals(1_040_00L, quote.totalKopecks());
     }
 
     @Test

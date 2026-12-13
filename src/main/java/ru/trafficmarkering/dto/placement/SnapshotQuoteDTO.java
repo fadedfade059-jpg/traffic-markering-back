@@ -22,6 +22,9 @@ public record SnapshotQuoteDTO(
         @Schema(description = "Просмотры урезаны потолком для новых креаторов") boolean cappedForNewCreator,
         @Schema(description = "Порог оплаты объявления; null — без порога") Long minPaidViews,
         @Schema(description = "Ролик не дотянул до порога оплаты: сумма 0") boolean belowMinPaidViews,
+        @Schema(description = "Потолок оплачиваемых просмотров за ролик; null — без потолка") Long maxPaidViews,
+        @Schema(description = "Просмотры, за которые платят: оплачиваемые, срезанные потолком объявления") Long paidViews,
+        @Schema(description = "Просмотры урезаны потолком объявления за ролик") boolean cappedByMaxPaidViews,
 
         @Schema(description = "Ставка за 1000 просмотров, в центах: база") Long baseRatePerThousandKopecks,
         @Schema(description = "Надбавка за ссылку, в центах за 1000 просмотров") Long linkBonusPerThousandKopecks,
