@@ -3,6 +3,8 @@ package ru.trafficmarkering.service.notify;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 import ru.trafficmarkering.dto.notify.NotificationPayload;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
@@ -108,7 +110,12 @@ class NotificationsTest {
         profile.setTelegramId(77L);
         when(profiles.findById(2L)).thenReturn(Optional.of(profile));
         when(profiles.findById(1L)).thenReturn(Optional.empty());
-        var notifications = new ApplicationNotifications(new UserNotifier(profiles, tasks));
+        PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
+        when(transactions.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        UserNotificationListener listener = new UserNotificationListener(profiles, tasks, transactions);
+        // Без контекста Spring событие доставляем подписчику напрямую — как после коммита
+        var notifications = new ApplicationNotifications(
+                new UserNotifier(event -> listener.onNotification((UserNotificationEvent) event)));
         Campaign campaign = Campaign.builder().title("Кроссовки").customer(customer).build();
         Application application = Application.builder().campaign(campaign).creator(creator)
                 .status(ApplicationStatus.APPROVED).build();
