@@ -144,6 +144,7 @@ class CampaignServiceImpl implements CampaignService {
         long previousBudget = budgetOf(campaign);
         requireBudgetCoversSpent(campaign, request.getBudgetKopecks());
         requirePromoTermsKept(campaign, request);
+        requirePaidViewsCapNotLowered(campaign, request.getMaxPaidViews());
         apply(campaign, request);
         CampaignStatus next = request.getStatus() != null ? request.getStatus() : campaign.getStatus();
         requireNotBackToDraft(campaign, next);
@@ -393,6 +394,25 @@ class CampaignServiceImpl implements CampaignService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Оффер уже взяли креаторы и разместили прежние ссылку и промокод — их не поменять. "
                             + "Если они перестали работать, поставьте объявление на паузу и запустите новое");
+        }
+    }
+
+    /**
+     * Потолок оплачиваемых просмотров действует на уже поданные ролики: снизить его после откликов —
+     * срезать начисленное, а зачисленное в кошельки назад не вернуть, и бюджет кампании «освободится»
+     * поверх уже выплаченного. Поэтому после первого отклика потолок можно только поднять или снять.
+     */
+    private void requirePaidViewsCapNotLowered(Campaign campaign, Long requested) {
+        if (requested == null) {
+            return;
+        }
+        Long current = campaign.getMaxPaidViews();
+        if (current != null && requested >= current) {
+            return;
+        }
+        if (getterApplication.countByCampaignId(campaign.getId()) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "По объявлению уже есть отклики — потолок оплачиваемых просмотров можно только поднять или снять");
         }
     }
 
