@@ -1,5 +1,7 @@
 package ru.trafficmarkering.repository.impl;
 
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.AllArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.stereotype.Component;
@@ -22,11 +24,37 @@ import java.util.UUID;
 class CampaignManager implements GetterCampaign, SaverCampaign, CampaignDeleter {
 
     private final CampaignRepo campaignRepo;
+    private final EntityManager entityManager;
 
     @Override
     public Optional<Campaign> getById(UUID id) {
         try {
             return campaignRepo.findByIdWithCustomer(id);
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
+    public Optional<Campaign> getByIdForUpdate(UUID id) {
+        return locked(id, LockModeType.PESSIMISTIC_WRITE);
+    }
+
+    @Override
+    public Optional<Campaign> getByIdForShare(UUID id) {
+        return locked(id, LockModeType.PESSIMISTIC_READ);
+    }
+
+    /** refresh под блокировкой: строку перечитываем уже после ожидания — видим то, что закоммитил соперник */
+    private Optional<Campaign> locked(UUID id, LockModeType mode) {
+        if (id == null) {
+            return Optional.empty();
+        }
+        try {
+            Optional<Campaign> campaign = campaignRepo.findByIdWithCustomer(id);
+            campaign.ifPresent(found -> entityManager.refresh(found, mode));
+            return campaign;
         } catch (Exception e) {
             log.error(e);
             throw new RuntimeException("Database exception", e);

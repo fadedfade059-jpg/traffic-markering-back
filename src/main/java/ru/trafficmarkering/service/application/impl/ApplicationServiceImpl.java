@@ -89,7 +89,9 @@ class ApplicationServiceImpl implements ApplicationService {
     @Transactional
     public ApplicationDTO apply(ApplicationCreateRequestDTO request) {
         User creator = currentUserService.require(Role.CREATOR);
-        Campaign campaign = getterCampaign.getById(request.getCampaignId())
+        // FOR SHARE: отклики идут параллельно друг с другом, но не с передачей объявления (FOR UPDATE) —
+        // передача увидит этот отклик или он увидит объявление уже у нового владельца
+        Campaign campaign = getterCampaign.getByIdForShare(request.getCampaignId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Объявление не найдено: " + request.getCampaignId()));
 

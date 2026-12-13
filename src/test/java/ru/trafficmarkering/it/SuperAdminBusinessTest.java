@@ -335,6 +335,42 @@ class SuperAdminBusinessTest extends CustomerMoneySupport {
     }
 
     @Test
+    void transferAndCreatorResponseNeverBothWin() throws Exception {
+        // Передача держит FOR UPDATE, отклик — FOR SHARE: либо отклик успел и передача видит его (409),
+        // либо передача успела и отклик видит объявление на паузе у нового владельца (400). Обоих сразу не бывает
+        int rounds = 5;
+        String boss = superAdmin();
+        String owner = fundedCustomer(rounds * MIN_BUDGET);
+        long recipientId = meId(customer());
+        String creator = creator();
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < rounds; round++) {
+                String id = activeCampaign(owner, "Гонка " + round, MIN_BUDGET).get("id").asText();
+                CountDownLatch start = new CountDownLatch(1);
+                Future<Integer> transfer = pool.submit(() -> {
+                    start.await();
+                    return postAs(boss, Map.of("userId", recipientId), "/api/superadmin/campaigns/{id}/transfer", id)
+                            .status();
+                });
+                Future<Integer> response = pool.submit(() -> {
+                    start.await();
+                    return postAs(creator, Map.of("campaignId", id), "/api/applications").status();
+                });
+                start.countDown();
+                int transferStatus = transfer.get(30, TimeUnit.SECONDS);
+                int responseStatus = response.get(30, TimeUnit.SECONDS);
+
+                assertThat(List.of(transferStatus, responseStatus)).as("раунд %d", round)
+                        .isIn(List.of(200, 400), List.of(409, 201));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void broadcastsAreQueuedAndListed() {
         // Отдельный супер-админ: пробная рассылка уходит на его почту, общий вход супер-админа не трогаем
         String boss = staff(Role.SUPER_ADMIN);

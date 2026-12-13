@@ -100,6 +100,7 @@ class CampaignServiceImplTest {
                 .build();
         campaign.setUpdatedAt(updatedAt);
         when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForUpdate(campaign.getId())).thenReturn(Optional.of(campaign));
         return campaign;
     }
 
@@ -461,6 +462,9 @@ class CampaignServiceImplTest {
 
         assertThat(draft.getCustomer()).isSameAs(customer);
         assertThat(dto.customerId()).isEqualTo(1L);
+        // Под FOR UPDATE: иначе параллельный отклик проскочит мимо проверки «нет откликов»
+        verify(getterCampaign).getByIdForUpdate(draft.getId());
+        verify(getterCampaign, never()).getById(draft.getId());
         verify(userNotifier).notify(eq(customer), anyString(), contains("Кофе"), anyString(),
                 eq("/app/campaigns/" + draft.getId()));
     }

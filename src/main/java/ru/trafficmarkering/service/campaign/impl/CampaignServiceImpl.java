@@ -189,7 +189,9 @@ class CampaignServiceImpl implements CampaignService {
     @Transactional
     public CampaignDTO transfer(UUID id, CampaignTransferRequestDTO request) {
         currentUserService.require(Role.SUPER_ADMIN);
-        Campaign campaign = getterCampaign.getById(id)
+        // FOR UPDATE: ждём идущие отклики (FOR SHARE) и не пускаем новые до коммита — иначе проверка «нет
+        // откликов» ниже пропустит отклик, закоммиченный параллельно, и у переданного объявления он окажется
+        Campaign campaign = getterCampaign.getByIdForUpdate(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Объявление не найдено: " + id));
         User recipient = userRepository.findById(request.userId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,

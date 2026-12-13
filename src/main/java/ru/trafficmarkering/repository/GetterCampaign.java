@@ -10,6 +10,18 @@ public interface GetterCampaign {
 
     Optional<Campaign> getById(UUID id);
 
+    /**
+     * Объявление под эксклюзивной блокировкой строки (SELECT … FOR UPDATE) до конца транзакции: ждёт, пока
+     * закончатся идущие отклики (они держат FOR SHARE), и не пускает новые. Берёт передача объявления
+     */
+    Optional<Campaign> getByIdForUpdate(UUID id);
+
+    /**
+     * Объявление под разделяемой блокировкой строки (SELECT … FOR SHARE) до конца транзакции: отклики не мешают
+     * друг другу, но не идут параллельно с передачей объявления (FOR UPDATE). Берёт создание отклика
+     */
+    Optional<Campaign> getByIdForShare(UUID id);
+
     /** Ищет объявление по короткому публичному номеру — по нему ходит фронт и внешние ссылки. */
     Optional<Campaign> getByPublicId(String publicId);
 
