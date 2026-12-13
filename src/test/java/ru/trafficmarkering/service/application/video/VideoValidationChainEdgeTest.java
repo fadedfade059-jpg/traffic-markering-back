@@ -367,14 +367,26 @@ class VideoValidationChainEdgeTest {
     }
 
     @Test
-    @DisplayName("minVideoSeconds = 0 или не задан — правило выключено, ScrapeCreators не спрашиваем")
+    @DisplayName("minVideoSeconds = 0, минус или не задан — правило выключено; 1 — включено")
     void zeroOrMissingMinDurationIsOff() {
+        MinDurationRule rule = new MinDurationRule();
         campaign.setMinVideoSeconds(0);
-        check(false, REEL);
+        assertThat(rule.appliesTo(campaign)).isFalse();
+        campaign.setMinVideoSeconds(-5);
+        assertThat(rule.appliesTo(campaign)).isFalse();
         campaign.setMinVideoSeconds(null);
-        check(false, REEL);
+        assertThat(rule.appliesTo(campaign)).isFalse();
+        campaign.setMinVideoSeconds(1);
+        assertThat(rule.appliesTo(campaign)).isTrue();
+    }
 
-        verify(api, never()).video(any(), any());
+    @Test
+    @DisplayName("Длина короче минимума, но порог выключен (0) — ролик проходит в режиме ScrapeCreators")
+    void zeroMinDurationLetsShortVideoThrough() {
+        campaign.setMinVideoSeconds(0);
+        scraped(Platform.INSTAGRAM, REEL, own(10L, Duration.ofSeconds(1)));
+
+        assertThat(check(true, REEL).platform()).isEqualTo(Platform.INSTAGRAM);
     }
 
     @Test
@@ -388,7 +400,7 @@ class VideoValidationChainEdgeTest {
     }
 
     @Test
-    @DisplayName("Режим OAuth без ключа ScrapeCreators: условия заданы, но проверить нечем — ролик проходит")
+    @DisplayName("Ключа ScrapeCreators нет, режим OAuth: условия заданы, но проверить нечем — ролик проходит")
     void oauthWithoutKeySkipsDurationAndViews() {
         when(api.isConfigured()).thenReturn(false);
         campaign.setMinVideoSeconds(30);
@@ -399,22 +411,47 @@ class VideoValidationChainEdgeTest {
     }
 
     @Test
-    @DisplayName("Режим OAuth: автора не сверяем — длинный ролик с чужого аккаунта проходит правило длины")
-    void oauthDoesNotCheckAuthorButChecksDuration() {
+    @DisplayName("Режим OAuth с ключом ScrapeCreators: ни автора, ни длины, ни просмотров через него не сверяем")
+    void oauthWithKeyDoesNotAskScrapeCreators() {
         campaign.setMinVideoSeconds(30);
-        scraped(Platform.INSTAGRAM, REEL, new ScrapeVideo("999", "famous", 10L, null, null, null, null, null,
-                Duration.ofSeconds(45)));
+        campaign.setMinPaidViews(1_000L);
+        scraped(Platform.INSTAGRAM, REEL, new ScrapeVideo("999", "famous", 1L, null, null, null, null, null,
+                Duration.ofSeconds(2)));
 
+        assertThat(check(false, REEL).platform()).isEqualTo(Platform.INSTAGRAM);
+        verify(api, never()).video(any(), any());
+    }
+
+    @Test
+    @DisplayName("Режим OAuth и minPaidViews: ScrapeCreators не вызывается — деньги считает OAuth-провайдер")
+    void oauthWithMinViewsDoesNotCallScrapeCreators() {
+        campaign.setMinPaidViews(1_000L);
+
+        check(false, REEL);
+
+        verify(api, never()).video(any(), any());
+        verify(api, never()).isConfigured();
+    }
+
+    @Test
+    @DisplayName("Режим OAuth: ScrapeCreators лежит или не находит ролик — подачу это не роняет")
+    void oauthIgnoresScrapeCreatorsOutage() {
+        campaign.setMinVideoSeconds(30);
+        campaign.setMinPaidViews(1_000L);
+        when(api.video(Platform.INSTAGRAM, REEL)).thenThrow(new ScrapeCreatorsException(503, "down"));
+        assertThat(check(false, REEL).platform()).isEqualTo(Platform.INSTAGRAM);
+
+        doThrow(new ScrapeCreatorsException(404, "not_found")).when(api).video(Platform.INSTAGRAM, REEL);
         assertThat(check(false, REEL).platform()).isEqualTo(Platform.INSTAGRAM);
     }
 
     @Test
-    @DisplayName("Режим OAuth: ролик не открылся на проверке длины — та же ошибка, что и в режиме ScrapeCreators")
-    void oauthDurationCheckSurfacesScrapeErrors() {
+    @DisplayName("Режим ScrapeCreators: сбой при заданных условиях — 502 от правила автора, как и без условий")
+    void scrapeModeOutageStillBlocks() {
         campaign.setMinVideoSeconds(30);
-        when(api.video(Platform.INSTAGRAM, REEL)).thenThrow(new ScrapeCreatorsException(404, "not_found"));
+        when(api.video(Platform.INSTAGRAM, REEL)).thenThrow(new ScrapeCreatorsException(503, "down"));
 
-        rejected(() -> check(false, REEL), HttpStatus.BAD_REQUEST, "Не открыли ролик");
+        rejected(() -> check(true, REEL), HttpStatus.BAD_GATEWAY, "через пару минут");
     }
 
     // ---------- Просмотры ----------
@@ -449,13 +486,17 @@ class VideoValidationChainEdgeTest {
     }
 
     @Test
-    @DisplayName("minPaidViews = 0 — правило выключено")
+    @DisplayName("minPaidViews = 0, минус или не задан — правило выключено; 1 — включено")
     void zeroMinViewsIsOff() {
+        MinViewsRule rule = new MinViewsRule();
         campaign.setMinPaidViews(0L);
-
-        check(false, REEL);
-
-        verify(api, never()).video(any(), any());
+        assertThat(rule.appliesTo(campaign)).isFalse();
+        campaign.setMinPaidViews(-1L);
+        assertThat(rule.appliesTo(campaign)).isFalse();
+        campaign.setMinPaidViews(null);
+        assertThat(rule.appliesTo(campaign)).isFalse();
+        campaign.setMinPaidViews(1L);
+        assertThat(rule.appliesTo(campaign)).isTrue();
     }
 
     @Test

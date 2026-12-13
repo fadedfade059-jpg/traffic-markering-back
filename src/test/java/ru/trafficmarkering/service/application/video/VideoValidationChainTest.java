@@ -166,11 +166,13 @@ class VideoValidationChainTest {
     }
 
     @Test
-    void durationIsCheckedInOauthModeToo() {
+    void oauthModeDoesNotAskScrapeCreatorsEvenWithConditions() {
         campaign.setMinVideoSeconds(90);
-        scraped("999", 5_000L, Duration.ofSeconds(45));
+        campaign.setMinPaidViews(10_000L);
+        scraped("999", 5L, Duration.ofSeconds(3));
 
-        rejected(() -> check(false, URL), HttpStatus.BAD_REQUEST, "от 1 мин 30 сек");
+        assertThat(check(false, URL).platform()).isEqualTo(Platform.INSTAGRAM);
+        verify(api, never()).video(any(), any());
     }
 
     @Test

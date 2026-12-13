@@ -20,6 +20,7 @@ public class VideoValidationChain implements VideoValidator {
 
     private final ShortLinkResolver shortLinkResolver;
     private final ScrapeCreatorsApi scrapeCreatorsApi;
+    private final SocialIntegration socialIntegration;
     private final List<VideoRule> rules;
 
     public VideoValidationChain(GetterApplication getterApplication,
@@ -29,6 +30,7 @@ public class VideoValidationChain implements VideoValidator {
                                 SocialIntegration socialIntegration) {
         this.shortLinkResolver = shortLinkResolver;
         this.scrapeCreatorsApi = scrapeCreatorsApi;
+        this.socialIntegration = socialIntegration;
         this.rules = List.of(
                 new AcceptedPlatformRule(),                                          // площадка из объявления
                 new ConnectedAccountRule(getterSocialAccount),                       // аккаунт площадки в профиле
@@ -40,7 +42,8 @@ public class VideoValidationChain implements VideoValidator {
 
     @Override
     public CheckedVideo check(VideoSubmission submission) {
-        SubmittedVideo video = new SubmittedVideo(submission, shortLinkResolver, scrapeCreatorsApi);
+        SubmittedVideo video = new SubmittedVideo(submission, shortLinkResolver, scrapeCreatorsApi,
+                socialIntegration.scrape());
         for (VideoRule rule : rules) {
             if (rule.appliesTo(submission.campaign())) {
                 rule.check(video);

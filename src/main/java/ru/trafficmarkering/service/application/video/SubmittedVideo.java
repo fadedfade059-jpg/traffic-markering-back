@@ -19,6 +19,8 @@ import java.util.Optional;
  * Ролик, который сейчас идёт по цепочке. Всё, что про него узнаём, считается один раз и по требованию:
  * площадка — по ссылке, полная ссылка — разворотом короткой, данные с площадки (автор, длина, просмотры) —
  * одним запросом в ScrapeCreators на все правила, и только если до них дошло.
+ * В режиме OAuth в ScrapeCreators не ходим вовсе, даже если ключ задан (им пользуется бот модерации):
+ * подача не должна зависеть от чужого сервиса, а просмотры для денег там снимает OAuth-провайдер.
  */
 @Log4j2
 class SubmittedVideo {
@@ -26,15 +28,18 @@ class SubmittedVideo {
     private final VideoSubmission submission;
     private final ShortLinkResolver shortLinkResolver;
     private final ScrapeCreatorsApi scrapeCreatorsApi;
+    private final boolean scrapeMode;
 
     private Platform platform;
     private String videoUrl;
     private Optional<ScrapeVideo> scraped;
 
-    SubmittedVideo(VideoSubmission submission, ShortLinkResolver shortLinkResolver, ScrapeCreatorsApi scrapeCreatorsApi) {
+    SubmittedVideo(VideoSubmission submission, ShortLinkResolver shortLinkResolver,
+                   ScrapeCreatorsApi scrapeCreatorsApi, boolean scrapeMode) {
         this.submission = submission;
         this.shortLinkResolver = shortLinkResolver;
         this.scrapeCreatorsApi = scrapeCreatorsApi;
+        this.scrapeMode = scrapeMode;
     }
 
     Campaign campaign() {
@@ -87,12 +92,13 @@ class SubmittedVideo {
     }
 
     /**
-     * Публичные данные ролика из ScrapeCreators. Ключа нет — пусто: правило само решает, пропустить ли ролик.
+     * Публичные данные ролика из ScrapeCreators. Режим OAuth или ключа нет — пусто: правило само решает,
+     * пропустить ли ролик.
      * Ролик не открылся — это ошибка креатора (400), сбой ScrapeCreators — 502.
      */
     Optional<ScrapeVideo> scraped() {
         if (scraped == null) {
-            scraped = scrapeCreatorsApi.isConfigured() ? Optional.of(fetch()) : Optional.empty();
+            scraped = scrapeMode && scrapeCreatorsApi.isConfigured() ? Optional.of(fetch()) : Optional.empty();
         }
         return scraped;
     }
