@@ -14,13 +14,7 @@ public class CampaignProperties {
     /** Минимальный бюджет для запуска объявления, в долларах */
     private long minBudgetUsd = 100;
 
-    private int maxPayoutBudgetPercent = 10;
-
     public long minBudgetKopecks() {
         return minBudgetUsd * 100;
-    }
-
-    public long maxMinPayoutKopecks(long budgetKopecks) {
-        return budgetKopecks * maxPayoutBudgetPercent / 100;
     }
 }

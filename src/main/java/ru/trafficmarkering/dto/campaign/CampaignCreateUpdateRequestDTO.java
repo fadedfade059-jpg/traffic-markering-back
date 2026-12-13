@@ -27,7 +27,7 @@ import java.util.Set;
 @AllArgsConstructor
 @Schema(description = "Создание/обновление объявления. Черновик можно сохранять частично: "
         + "пустые поля остаются незаполненными. Запустить объявление можно, только когда заполнены "
-        + "заголовок, описание, фотография, тематика, площадки, ставка, бюджет и порог вывода")
+        + "заголовок, описание, фотография, тематика, площадки, ставка и бюджет")
 public class CampaignCreateUpdateRequestDTO {
 
     @Size(max = 255, message = "Заголовок не длиннее 255 символов")
@@ -59,11 +59,6 @@ public class CampaignCreateUpdateRequestDTO {
     @PositiveOrZero(message = "Бюджет не может быть отрицательным")
     @Schema(description = "Выделенный бюджет, в центах; обязателен для запуска", example = "5000000")
     private Long budgetKopecks;
-
-    @Positive(message = "Порог вывода должен быть больше нуля")
-    @Schema(description = "С какой накопленной по объявлению суммы креатор может выводить заработанное, в центах; "
-            + "обязателен для запуска", example = "300000")
-    private Long minPayoutKopecks;
 
     @Schema(description = "Площадки, с которых заказчик принимает ролики: INSTAGRAM, TIKTOK, YOUTUBE_SHORTS; "
             + "для запуска нужна хотя бы одна", example = "[\"TIKTOK\", \"YOUTUBE_SHORTS\"]")

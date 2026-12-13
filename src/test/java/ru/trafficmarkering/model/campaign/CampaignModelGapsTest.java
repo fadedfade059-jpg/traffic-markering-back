@@ -16,7 +16,7 @@ class CampaignModelGapsTest {
                 .title("Обзор").description("Снять ролик").photoKey("campaign-photos/1.png")
                 .topic(CampaignTopic.builder().code("TECH").name("Технологии").build())
                 .platforms(EnumSet.of(Platform.TIKTOK))
-                .ratePerThousandKopecks(100_00L).budgetKopecks(0L).minPayoutKopecks(1_00L)
+                .ratePerThousandKopecks(100_00L).budgetKopecks(0L)
                 .paymentModel(PaymentModel.SNAPSHOT)
                 .build();
     }

@@ -311,7 +311,6 @@ class CampaignServiceImpl implements CampaignService {
         campaign.setRatePerThousandKopecks(request.getRatePerThousandKopecks());
         applyContentRates(campaign, request.getContentRates());
         campaign.setBudgetKopecks(request.getBudgetKopecks());
-        campaign.setMinPayoutKopecks(request.getMinPayoutKopecks());
         campaign.getPlatforms().clear();
         campaign.getPlatforms().addAll(requireAcceptingVideos(request.getPlatforms()));
         campaign.setViewRegion(request.getViewRegion() != null ? request.getViewRegion() : ViewRegion.WORLD);
@@ -492,19 +491,13 @@ class CampaignServiceImpl implements CampaignService {
                             + ". Без этого объявление можно сохранить только черновиком");
         }
         if (budgetOf(campaign) == 0) {
-            // Без бюджета объявление не работает: креаторы его не видят, порог вывода сверим, когда бюджет появится
+            // Без бюджета объявление не работает: креаторы его не видят, минимум бюджета сверим, когда бюджет появится
             return;
         }
         long minBudgetKopecks = campaignProperties.minBudgetKopecks();
         if (budgetOf(campaign) < minBudgetKopecks) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Минимальный бюджет объявления — " + MoneyUtil.formatRubles(minBudgetKopecks));
-        }
-        long maxMinPayoutKopecks = campaignProperties.maxMinPayoutKopecks(budgetOf(campaign));
-        if (campaign.minPayout() > maxMinPayoutKopecks) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Порог вывода — не больше " + campaignProperties.getMaxPayoutBudgetPercent()
-                            + "% бюджета: до " + MoneyUtil.formatRubles(maxMinPayoutKopecks));
         }
     }
 

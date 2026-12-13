@@ -13,6 +13,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.startsWith;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -73,6 +74,11 @@ class EarningsBusinessTest extends CreatorFlowSupport {
                 .andExpect(jsonPath("$.message").value(startsWith("Свободных средств не хватает")));
         postAs(creator.token(), Map.of("amountKopecks", 0L, "tronAddress", TRON), "/api/earnings/payouts")
                 .andExpect(status().isBadRequest());
+        // Из кошелька выводится не меньше 10 $
+        postAs(creator.token(), Map.of("amountKopecks", 999L, "tronAddress", TRON), "/api/earnings/payouts")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("Минимальная сумма вывода")));
+        assertThat(getAs(creator.token(), "/api/earnings").json().get("minPayoutKopecks").asLong()).isEqualTo(1_000L);
         // Подтвердить получение нельзя, пока финансист не отправил; а на сам EARNING — не заявка
         postAs(creator.token(), null, "/api/earnings/payouts/{id}/confirm", earningId)
                 .andExpect(status().isBadRequest());
@@ -116,21 +122,20 @@ class EarningsBusinessTest extends CreatorFlowSupport {
     }
 
     @Test
-    void campaignThresholdAndMinimumViewsHoldMoney() {
+    void holdWindowAndMinimumViewsHoldMoney() {
         Actor customer = fundedCustomer(FUNDS);
-        // Порог вывода по объявлению — 500 $
-        UUID campaignId = launchCampaign(customer, Map.of("minPayoutKopecks", 50_000L));
+        UUID campaignId = launchCampaign(customer);
         Actor creator = newCreator();
         UUID applicationId = submittedApplication(creator, campaignId);
         decide(customer, applicationId, "APPROVED", null).andExpect(status().isOk());
         postViews(applicationId, 2_000L, null).andExpect(status().isOk());
         ageSnapshots(applicationId, Duration.ofDays(8));
 
-        // 200 $ меньше порога — ждут
+        // Порога в объявлении нет: созревшие 200 $ сразу уходят в кошелёк
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
-        assertThat(getAs(creator.token(), "/api/earnings").json().get("balanceKopecks").asLong()).isZero();
+        assertThat(getAs(creator.token(), "/api/earnings").json().get("balanceKopecks").asLong()).isEqualTo(20_000L);
 
-        // Начислено 600 $ — порог пройден, но созрели только 200 $ недельной давности
+        // Начислено 600 $, но созрели только 200 $ недельной давности
         postViews(applicationId, 6_000L, null).andExpect(status().isOk());
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         JsonNode wallet = getAs(creator.token(), "/api/earnings").json();

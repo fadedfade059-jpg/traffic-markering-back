@@ -78,9 +78,6 @@ public class Campaign {
     @Column(name = "budget_kopecks")
     private Long budgetKopecks;
 
-    @Column(name = "min_payout_kopecks")
-    private Long minPayoutKopecks;
-
     @Column(name = "min_video_seconds")
     private Integer minVideoSeconds;
 
@@ -200,7 +197,6 @@ public class Campaign {
         filled.put("площадки", platforms != null && !platforms.isEmpty());
         filled.put("ставка", ratePerThousandKopecks != null && ratePerThousandKopecks > 0);
         filled.put("бюджет", budgetKopecks != null && budgetKopecks >= 0);
-        filled.put("порог вывода", minPayoutKopecks != null && minPayoutKopecks > 0);
         if (paysBySnapshot()) {
             filled.put("рекламная ссылка", linkBonus() == 0 || hasText(promoUrl));
             filled.put("промокод", promoBonus() == 0 || hasText(promoCode));
@@ -232,10 +228,6 @@ public class Campaign {
 
     public boolean acceptsPlatform(Platform platform) {
         return platforms != null && platforms.contains(platform);
-    }
-
-    public long minPayout() {
-        return minPayoutKopecks != null ? minPayoutKopecks : 0L;
     }
 
     public boolean startedBy(Instant now) {

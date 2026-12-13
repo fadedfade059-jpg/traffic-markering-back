@@ -19,7 +19,6 @@ class CampaignDraftTest {
                 .platforms(EnumSet.of(Platform.TIKTOK))
                 .ratePerThousandKopecks(35_000L)
                 .budgetKopecks(0L)
-                .minPayoutKopecks(300_000L)
                 .build();
     }
 
@@ -28,7 +27,7 @@ class CampaignDraftTest {
         Campaign draft = Campaign.builder().build();
 
         assertThat(draft.missingForLaunch()).containsExactly(
-                "название", "описание", "обложка", "тематика", "площадки", "ставка", "бюджет", "порог вывода");
+                "название", "описание", "обложка", "тематика", "площадки", "ставка", "бюджет");
     }
 
     @Test
