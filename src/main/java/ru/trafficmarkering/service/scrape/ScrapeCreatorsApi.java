@@ -344,13 +344,18 @@ public class ScrapeCreatorsApi {
     /** TikTok (video.duration) и YouTube (durationMs) отдают длину в миллисекундах. */
     private static Duration millis(Object value) {
         Double number = decimal(value);
-        return number != null && number > 0 ? Duration.ofMillis(Math.round(number)) : null;
+        return number != null ? positive(Math.round(number)) : null;
     }
 
     /** Instagram (video_duration) отдаёт длину в секундах с дробной частью: 14.966. */
     private static Duration seconds(Object value) {
         Double number = decimal(value);
-        return number != null && number > 0 ? Duration.ofMillis(Math.round(number * 1000)) : null;
+        return number != null ? positive(Math.round(number * 1000)) : null;
+    }
+
+    /** Ноль и меньше (в том числе после округления) — площадка длину не знает. */
+    private static Duration positive(long millis) {
+        return millis > 0 ? Duration.ofMillis(millis) : null;
     }
 
     private static Double decimal(Object value) {

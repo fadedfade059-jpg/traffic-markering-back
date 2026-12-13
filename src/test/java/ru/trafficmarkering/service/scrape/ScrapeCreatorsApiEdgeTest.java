@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import ru.trafficmarkering.model.application.Platform;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -225,5 +226,86 @@ class ScrapeCreatorsApiEdgeTest {
     void videoAuthorLabel() {
         assertThat(new ScrapeVideo("42", null, null, null, null, null, null, null).authorLabel()).isEqualTo("42");
         assertThat(new ScrapeVideo("42", "nick", null, null, null, null, null, null).authorLabel()).isEqualTo("@nick");
+    }
+
+    private Duration tiktokDuration(Object duration) {
+        Map<String, Object> aweme = new HashMap<>(Map.of("aweme_id", "1"));
+        if (duration != null) {
+            aweme.put("video", Map.of("duration", duration));
+        }
+        when(client.get("/v2/tiktok/video", Map.of("url", "t"))).thenReturn(Map.of("aweme_detail", aweme));
+        return api.video(Platform.TIKTOK, "t").duration();
+    }
+
+    private Duration instagramDuration(Object duration) {
+        Map<String, Object> media = new HashMap<>(Map.of("shortcode", "s"));
+        if (duration != null) {
+            media.put("video_duration", duration);
+        }
+        when(client.get("/v1/instagram/post", Map.of("url", "i")))
+                .thenReturn(Map.of("data", Map.of("xdt_shortcode_media", media)));
+        return api.video(Platform.INSTAGRAM, "i").duration();
+    }
+
+    private Duration youtubeDuration(Object durationMs) {
+        Map<String, Object> response = new HashMap<>(Map.of("id", "y"));
+        if (durationMs != null) {
+            response.put("durationMs", durationMs);
+        }
+        when(client.get("/v1/youtube/video", Map.of("url", "y"))).thenReturn(response);
+        return api.video(Platform.YOUTUBE_SHORTS, "y").duration();
+    }
+
+    @Test
+    @DisplayName("Длина TikTok в миллисекундах: число, строка; нет, ноль, минус, мусор — неизвестна")
+    void tiktokDurationEdgeCases() {
+        assertThat(tiktokDuration(21_160)).isEqualTo(Duration.ofMillis(21_160));
+        assertThat(tiktokDuration(21_160L)).isEqualTo(Duration.ofMillis(21_160));
+        assertThat(tiktokDuration("15000")).isEqualTo(Duration.ofSeconds(15));
+        assertThat(tiktokDuration(" 15000 ")).isEqualTo(Duration.ofSeconds(15));
+        assertThat(tiktokDuration(null)).isNull();
+        assertThat(tiktokDuration(0)).isNull();
+        assertThat(tiktokDuration(-5)).isNull();
+        assertThat(tiktokDuration("abc")).isNull();
+        assertThat(tiktokDuration(true)).isNull();
+    }
+
+    @Test
+    @DisplayName("Длина Instagram в секундах с дробью: 14.966 → 14 966 мс, целое и строка тоже")
+    void instagramDurationEdgeCases() {
+        assertThat(instagramDuration(14.966)).isEqualTo(Duration.ofMillis(14_966));
+        assertThat(instagramDuration(30)).isEqualTo(Duration.ofSeconds(30));
+        assertThat(instagramDuration("14.5")).isEqualTo(Duration.ofMillis(14_500));
+        assertThat(instagramDuration(0.0004)).isNull();
+        assertThat(instagramDuration(0)).isNull();
+        assertThat(instagramDuration(null)).isNull();
+        assertThat(instagramDuration("")).isNull();
+    }
+
+    @Test
+    @DisplayName("Длина YouTube в durationMs: дробные миллисекунды округляются; нет поля — неизвестна")
+    void youtubeDurationEdgeCases() {
+        assertThat(youtubeDuration(58_000)).isEqualTo(Duration.ofSeconds(58));
+        assertThat(youtubeDuration(58_123.6)).isEqualTo(Duration.ofMillis(58_124));
+        assertThat(youtubeDuration("58000")).isEqualTo(Duration.ofSeconds(58));
+        assertThat(youtubeDuration(null)).isNull();
+        assertThat(youtubeDuration(0)).isNull();
+    }
+
+    @Test
+    @DisplayName("TikTok: длина берётся из video.duration, а не из длины звука music.duration")
+    void tiktokDurationIgnoresMusic() {
+        when(client.get("/v2/tiktok/video", Map.of("url", "m"))).thenReturn(Map.of("aweme_detail", Map.of(
+                "aweme_id", "1",
+                "music", Map.of("duration", 60),
+                "video", Map.of("duration", 9_000))));
+
+        assertThat(api.video(Platform.TIKTOK, "m").duration()).isEqualTo(Duration.ofSeconds(9));
+    }
+
+    @Test
+    @DisplayName("Старый конструктор ScrapeVideo без длины — длина неизвестна")
+    void legacyConstructorHasNoDuration() {
+        assertThat(new ScrapeVideo("42", "nick", 1L, null, null, null, null, null).duration()).isNull();
     }
 }

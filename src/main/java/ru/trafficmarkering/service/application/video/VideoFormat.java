@@ -1,5 +1,7 @@
 package ru.trafficmarkering.service.application.video;
 
+import java.util.Locale;
+
 /** Числа в текстах ошибок для креатора. */
 final class VideoFormat {
 
@@ -16,8 +18,8 @@ final class VideoFormat {
         return seconds == 0 ? minutes + " мин" : minutes + " мин " + seconds + " сек";
     }
 
-    /** 12500 → «12 500». */
+    /** 12500 → «12 500». Локаль фиксирована: иначе разделитель зависел бы от локали JVM. */
     static String count(long value) {
-        return String.format("%,d", value).replace(',', ' ');
+        return String.format(Locale.ROOT, "%,d", value).replace(',', ' ');
     }
 }
