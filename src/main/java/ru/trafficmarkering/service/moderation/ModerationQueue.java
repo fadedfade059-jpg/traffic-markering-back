@@ -277,6 +277,8 @@ public class ModerationQueue {
         Stats stats = Stats.NONE;
         try {
             stats = sendStats(claim);
+            // запись могла качаться минуты — срок менеджеру отсчитываем после неё
+            expiresAt = Instant.now().plus(hold());
             if (claim.fileId() != null) {
                 try {
                     message = client().sendVideoById(claim.chatId(), claim.fileId(),
