@@ -79,7 +79,7 @@ class ModerationQueueRulesTest {
     void captionFitsTelegramLimit() {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания ".repeat(20), "Требование ".repeat(300),
                 "Креатор", "TikTok", "https://www.tiktok.com/@user/video/1234567890123456789", "Юмор", 15_000L,
-                FraudStatus.SUSPICIOUS, 40);
+                FraudStatus.SUSPICIOUS, 40, "stats-recordings/s.mp4");
         String text = ModerationCard.text(data, Instant.parse("2026-11-26T11:35:00Z"), ZoneOffset.ofHours(3), true);
         String visible = text.replaceAll("<[^>]+>", "").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
         assertTrue(visible.length() <= ModerationCard.CAPTION_LIMIT, "длина подписи " + visible.length());
@@ -90,7 +90,7 @@ class ModerationQueueRulesTest {
     @Test
     void closedCardDropsDeadlineAndShowsVerdict() {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания", null, "Креатор", "TikTok",
-                "https://www.tiktok.com/@user/video/1", null, null, FraudStatus.CLEAN, 0);
+                "https://www.tiktok.com/@user/video/1", null, null, FraudStatus.CLEAN, 0, null);
         String text = ModerationCard.text(data, Instant.now(), ZoneOffset.UTC, true);
         String closed = ModerationCard.closed(text, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>"));
         assertFalse(closed.contains("Ответьте до"));

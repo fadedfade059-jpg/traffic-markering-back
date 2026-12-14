@@ -8,14 +8,19 @@ import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.service.storage.FileStorage;
 
-/** Блок «ссылка и промокод» в DTO отклика: доказательства отдаются временными ссылками хранилища. */
+/**
+ * Файлы креатора в DTO отклика: запись статистики ролика и блок «ссылка и промокод» с доказательствами —
+ * всё отдаётся временными ссылками хранилища.
+ */
 @Component
 @RequiredArgsConstructor
 class PlacementDtos {
 
     private final FileStorage fileStorage;
 
-    ApplicationDTO attach(ApplicationDTO dto, Application application) {
+    ApplicationDTO attach(ApplicationDTO source, Application application) {
+        ApplicationDTO dto = application.getStatsRecordingKey() == null ? source
+                : source.withStatsRecording(fileStorage.presignedUrl(application.getStatsRecordingKey()));
         Campaign campaign = application.getCampaign();
         if (campaign == null || !campaign.paysBySnapshot()) {
             return dto;

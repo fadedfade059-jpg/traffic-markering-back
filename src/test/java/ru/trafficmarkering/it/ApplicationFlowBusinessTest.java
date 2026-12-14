@@ -18,6 +18,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** Отклик креатора на объявление «оплата за просмотры»: от взятия оффера до решения заказчика */
 class ApplicationFlowBusinessTest extends CreatorFlowSupport {
 
+    private static final String STATS_RECORDING = "stats-recordings/stats.mp4";
+
     @Test
     void approvedVideoAccruesByViewsAndCompletionKeepsMoney() {
         Actor customer = fundedCustomer(FUNDS);
@@ -232,6 +234,16 @@ class ApplicationFlowBusinessTest extends CreatorFlowSupport {
         UUID applicationId = takeOffer(creator, campaignId);
 
         Map<String, Object> body = new HashMap<>();
+        body.put("videoUrl", shortsUrl());
+        // Без записи статистики ролик не подать
+        putAs(creator.token(), body, "/api/applications/{id}/video", applicationId)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.startsWith("Приложите запись экрана со статистикой")));
+        body.put("statsRecordingKey", "campaign-photos/stats.mp4");
+        putAs(creator.token(), body, "/api/applications/{id}/video", applicationId)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.startsWith("Файл не из загрузки записи статистики")));
+        body.put("statsRecordingKey", STATS_RECORDING);
         body.put("videoUrl", "https://example.com/video/1");
         putAs(creator.token(), body, "/api/applications/{id}/video", applicationId)
                 .andExpect(status().isBadRequest());
@@ -258,7 +270,8 @@ class ApplicationFlowBusinessTest extends CreatorFlowSupport {
                 .andExpect(status().isServiceUnavailable());
         assertThat(myApplication(creator, applicationId).get("status").asText()).isEqualTo("IN_PROGRESS");
         assertThat(myApplication(creator, applicationId).get("videoUrl").isNull()).isTrue();
-        postAs(creator.token(), Map.of("campaignId", campaignId, "videoUrl", shortsUrl()), "/api/applications")
+        postAs(creator.token(), Map.of("campaignId", campaignId, "videoUrl", shortsUrl(),
+                "statsRecordingKey", STATS_RECORDING), "/api/applications")
                 .andExpect(status().isServiceUnavailable());
 
         // Тот же ролик уже подан: своим откликом — одно сообщение, чужим — другое

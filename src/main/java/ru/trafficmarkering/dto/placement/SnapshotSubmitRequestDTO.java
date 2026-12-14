@@ -38,6 +38,11 @@ public class SnapshotSubmitRequestDTO {
     @Schema(description = "Ссылка на сам закреплённый комментарий, если площадка её даёт")
     private String promoCommentUrl;
 
+    @Size(max = 512)
+    @Schema(description = "Запись экрана со статистикой ролика из /api/files/stats-recording/presign: просмотры, "
+            + "география и возраст аудитории; обязательна при подаче ролика")
+    private String statsRecordingKey;
+
     @Schema(description = "Комментарий заказчику")
     private String comment;
 }

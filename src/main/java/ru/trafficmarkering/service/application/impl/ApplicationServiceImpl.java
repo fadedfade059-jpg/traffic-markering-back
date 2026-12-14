@@ -133,6 +133,7 @@ class ApplicationServiceImpl implements ApplicationService {
                     Boolean.TRUE.equals(request.getWithPromo()));
         }
         if (rawVideoUrl != null) {
+            application.setStatsRecordingKey(StatsRecordings.requireKey(request.getStatsRecordingKey()));
             submitVideo(application, campaign, creator, rawVideoUrl, request.getContentTopic());
         }
 
@@ -162,7 +163,9 @@ class ApplicationServiceImpl implements ApplicationService {
         requireAcceptingApplications(campaign);
         requireNotBlocked(creator);
 
+        String statsRecordingKey = StatsRecordings.requireKey(request.getStatsRecordingKey());
         submitVideo(application, campaign, creator, request.getVideoUrl().trim(), request.getContentTopic());
+        application.setStatsRecordingKey(statsRecordingKey);
         String comment = trimToNull(request.getComment());
         if (comment != null) {
             application.setComment(comment);

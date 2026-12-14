@@ -71,6 +71,10 @@ public class Application {
     @Column(name = "video_key", length = 512)
     private String videoKey;
 
+    /** Запись экрана со статистикой ролика из /api/files/stats-recording/presign: менеджер сверяет просмотры и гео */
+    @Column(name = "stats_recording_key", length = 512)
+    private String statsRecordingKey;
+
     @Column(name = "comment", columnDefinition = "TEXT")
     private String comment;
 

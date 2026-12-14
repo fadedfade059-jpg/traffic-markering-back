@@ -20,6 +20,7 @@ import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.repository.ModeratorRepository;
 import ru.trafficmarkering.service.application.ApplicationService;
+import ru.trafficmarkering.service.storage.FileStorage;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException;
 
@@ -56,6 +57,7 @@ public class ModerationQueue {
     private final ModerationAssignmentRepository assignments;
     private final GetterApplication applications;
     private final ApplicationService applicationService;
+    private final FileStorage fileStorage;
     private final TransactionTemplate tx;
     private final AtomicBoolean ticking = new AtomicBoolean();
     /** Пока шёл обход, попросили раздать ещё раз (менеджер освободился) — обойдём сразу же */
@@ -70,7 +72,7 @@ public class ModerationQueue {
     public ModerationQueue(ModerationProperties properties, ModerationTelegram telegram, ModerationVideoFetcher fetcher,
                            ModeratorRepository moderators, ModerationAssignmentRepository assignments,
                            GetterApplication applications, ApplicationService applicationService,
-                           TransactionTemplate tx) {
+                           FileStorage fileStorage, TransactionTemplate tx) {
         this.properties = properties;
         this.telegram = telegram;
         this.fetcher = fetcher;
@@ -78,6 +80,7 @@ public class ModerationQueue {
         this.assignments = assignments;
         this.applications = applications;
         this.applicationService = applicationService;
+        this.fileStorage = fileStorage;
         this.tx = tx;
     }
 
@@ -153,8 +156,8 @@ public class ModerationQueue {
     }
 
     /** Что сделать с висящей заявкой после проверки в транзакции; Telegram трогаем уже вне её */
-    private record Review(Status closedAs, Long chatId, Long messageId, Boolean withVideo, String note,
-                          boolean paused, ModerationCard.Data card, ZoneOffset offset) {
+    private record Review(Status closedAs, Long chatId, Long messageId, Long statsMessageId, Boolean withVideo,
+                          String note, boolean paused, ModerationCard.Data card, ZoneOffset offset) {
     }
 
     private void review(Long assignmentId, Instant now) {
@@ -171,7 +174,7 @@ public class ModerationQueue {
                 String note = application.isEmpty() ? "🗑 Креатор отозвал ролик — заявка снята."
                         : "ℹ️ Ролик уже решили на сайте — заявка снята.";
                 return new Review(Status.CANCELLED, assignment.getChatId(), assignment.getMessageId(),
-                        assignment.getWithVideo(), note, false,
+                        assignment.getStatsMessageId(), assignment.getWithVideo(), note, false,
                         application.map(ModerationCard.Data::of).orElse(null), moderator.offset());
             }
             if (assignment.getMessageId() == null) {
@@ -196,7 +199,7 @@ public class ModerationQueue {
                     : "⏰ Время на заявку <code>" + TelegramClient.escape(assignment.getApplicationPublicId())
                     + "</code> вышло — она вернулась в очередь.";
             return new Review(Status.EXPIRED, assignment.getChatId(), assignment.getMessageId(),
-                    assignment.getWithVideo(), note, pause, null, moderator.offset());
+                    assignment.getStatsMessageId(), assignment.getWithVideo(), note, pause, null, moderator.offset());
         });
         if (review == null || review.chatId() == null) {
             return;
@@ -211,6 +214,10 @@ public class ModerationQueue {
                 client().deleteMessage(review.chatId(), review.messageId());
             }
         }
+        // запись статистики остаётся рядом с решённой карточкой, в остальных случаях уходит вместе с ней
+        if (review.statsMessageId() != null && (review.closedAs() == Status.EXPIRED || review.card() == null)) {
+            client().deleteMessage(review.chatId(), review.statsMessageId());
+        }
         if (review.closedAs() == Status.EXPIRED || review.card() == null) {
             safeSend(review.chatId(), review.note());
         }
@@ -218,7 +225,7 @@ public class ModerationQueue {
 
     /** Выданная заявка: всё для отправки, без JPA-сущностей */
     record Claim(long assignmentId, long chatId, ZoneOffset offset, ModerationCard.Data card,
-                 Platform platform, String videoUrl, String fileId) {
+                 Platform platform, String videoUrl, String fileId, String statsUrl, String statsFileId) {
     }
 
     Optional<Claim> claim(Long moderatorId, Instant now) {
@@ -243,8 +250,13 @@ public class ModerationQueue {
                     .assignedAt(now)
                     .expiresAt(now.plus(hold()).plus(UNSENT_TIMEOUT))
                     .build());
+            String statsKey = application.getStatsRecordingKey();
+            String statsFileId = statsKey == null ? null
+                    : assignments.findFirstByApplicationIdAndStatsFileIdNotNullOrderByIdDesc(application.getId())
+                    .map(ModerationAssignment::getStatsFileId).orElse(null);
             return Optional.of(new Claim(assignment.getId(), moderator.getChatId(), moderator.offset(),
-                    ModerationCard.Data.of(application), application.getPlatform(), application.getVideoUrl(), fileId));
+                    ModerationCard.Data.of(application), application.getPlatform(), application.getVideoUrl(), fileId,
+                    statsKey == null ? null : fileStorage.presignedUrl(statsKey), statsFileId));
         });
     }
 
@@ -262,7 +274,9 @@ public class ModerationQueue {
         JsonNode message = null;
         boolean withVideo = false;
         String fileId = null;
+        Stats stats = Stats.NONE;
         try {
+            stats = sendStats(claim);
             if (claim.fileId() != null) {
                 try {
                     message = client().sendVideoById(claim.chatId(), claim.fileId(),
@@ -307,9 +321,11 @@ public class ModerationQueue {
                         ModerationCard.decisionKeyboard(claim.assignmentId()), null);
             }
         } catch (TelegramException e) {
+            dropStats(claim, stats);
             fail(claim, e);
             return;
         } catch (RuntimeException e) {
+            dropStats(claim, stats);
             log.error("Модерация: заявка {} не отправлена", claim.assignmentId(), e);
             tx.executeWithoutResult(status -> assignments.findById(claim.assignmentId())
                     .filter(ModerationAssignment::active)
@@ -320,6 +336,7 @@ public class ModerationQueue {
         boolean video = withVideo;
         String storedFileId = fileId;
         Instant deadline = expiresAt;
+        Stats sentStats = stats;
         Boolean stillActive = tx.execute(status -> assignments.findById(claim.assignmentId()).map(assignment -> {
             if (!assignment.active()) {
                 return false;
@@ -328,12 +345,81 @@ public class ModerationQueue {
             assignment.setChatId(claim.chatId());
             assignment.setWithVideo(video);
             assignment.setVideoFileId(storedFileId);
+            assignment.setStatsMessageId(sentStats.messageId());
+            assignment.setStatsFileId(sentStats.fileId());
             assignment.setExpiresAt(deadline);
             return true;
         }).orElse(false));
         if (!Boolean.TRUE.equals(stillActive)) {
             // пока качали видео, ролик решили на сайте или менеджера убрали из списка
             client().deleteMessage(claim.chatId(), messageId);
+            dropStats(claim, stats);
+        }
+    }
+
+    /** Отправленная запись статистики: id сообщения и file_id для следующего менеджера */
+    private record Stats(Long messageId, String fileId) {
+        static final Stats NONE = new Stats(null, null);
+    }
+
+    /**
+     * Запись экрана со статистикой — отдельным сообщением перед карточкой: из Telegram по file_id, иначе качаем из
+     * хранилища, а не вышло — ссылкой. 403 пробрасываем: менеджер заблокировал бота.
+     */
+    private Stats sendStats(Claim claim) {
+        if (claim.statsUrl() == null) {
+            return Stats.NONE;
+        }
+        String caption = ModerationCard.statsCaption(claim.card());
+        if (claim.statsFileId() != null) {
+            try {
+                JsonNode sent = client().sendVideoById(claim.chatId(), claim.statsFileId(), caption, null);
+                return new Stats(sent.path("message_id").asLong(), claim.statsFileId());
+            } catch (TelegramException e) {
+                if (e.getCode() == 403) {
+                    throw e;
+                }
+                log.info("Модерация: file_id записи статистики {} не принят ({}), скачиваю заново",
+                        claim.card().publicId(), e.getMessage());
+            }
+        }
+        Optional<Path> file = fetcher.download(claim.statsUrl(), claim.card().publicId() + "-stats.mp4");
+        if (file.isPresent()) {
+            try {
+                JsonNode sent = client().sendVideo(claim.chatId(), file.get(), claim.card().publicId() + "-stats.mp4",
+                        caption, null, null);
+                String fileId = sent.path("video").path("file_id").asText(null);
+                if (fileId == null) {
+                    fileId = sent.path("document").path("file_id").asText(null);
+                }
+                return new Stats(sent.path("message_id").asLong(), fileId);
+            } catch (TelegramException e) {
+                if (e.getCode() == 403) {
+                    throw e;
+                }
+                log.warn("Модерация: Telegram не принял запись статистики {}: {}", claim.card().publicId(), e.getMessage());
+            } finally {
+                fetcher.cleanup(file.get());
+            }
+        }
+        try {
+            JsonNode sent = client().sendMessage(claim.chatId(), caption + "\n<a href=\""
+                            + TelegramClient.escape(claim.statsUrl()).replace("\"", "&quot;")
+                            + "\">▶️ Открыть запись</a> — в Telegram не загрузилась, ссылка действует час",
+                    null, null);
+            return new Stats(sent.path("message_id").asLong(), null);
+        } catch (TelegramException e) {
+            if (e.getCode() == 403) {
+                throw e;
+            }
+            log.warn("Модерация: ссылка на запись статистики {} не ушла: {}", claim.card().publicId(), e.getMessage());
+            return Stats.NONE;
+        }
+    }
+
+    private void dropStats(Claim claim, Stats stats) {
+        if (stats.messageId() != null) {
+            client().deleteMessage(claim.chatId(), stats.messageId());
         }
     }
 
@@ -441,6 +527,9 @@ public class ModerationQueue {
         if (released != null && released.isPresent() && released.get().getChatId() != null) {
             if (released.get().getMessageId() != null) {
                 client().deleteMessage(released.get().getChatId(), released.get().getMessageId());
+            }
+            if (released.get().getStatsMessageId() != null) {
+                client().deleteMessage(released.get().getChatId(), released.get().getStatsMessageId());
             }
             if (note != null) {
                 safeSend(released.get().getChatId(), note);

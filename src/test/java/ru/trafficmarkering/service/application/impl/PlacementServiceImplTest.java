@@ -264,6 +264,7 @@ class PlacementServiceImplTest {
         assertEquals(PlacementState.VERIFIED, work.link().state());
         assertEquals(PlacementState.PENDING, work.promo().state());
         assertEquals("placement-proofs/pin.mp4", work.promo().getProofKey());
+        assertEquals("stats-recordings/stats.mp4", work.getStatsRecordingKey());
         assertThat(work.getPlacementRetainUntil()).isBetween(
                 Instant.now().plus(Duration.ofDays(7)).minusSeconds(60), Instant.now().plus(Duration.ofDays(7)));
         verify(notifications).submitted(work);
@@ -281,6 +282,21 @@ class PlacementServiceImplTest {
                 () -> service.submit(work.getId(), submit(snapshot, true, true, "placement-proofs/bio.png", null)));
         assertEquals(HttpStatus.BAD_REQUEST, noPromoProof.getStatusCode());
         assertThat(noPromoProof.getReason()).contains("закреплённый комментарий");
+        verify(notifications, never()).submitted(any());
+    }
+
+    @Test
+    void submit_requiresStatsRecording() {
+        ApplicationViewSnapshot snapshot = quoted(10_000L, PlacementCheck.FOUND);
+        SnapshotSubmitRequestDTO request = submit(snapshot, true, true, null, "placement-proofs/pin.mp4");
+        request.setStatsRecordingKey(null);
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.submit(work.getId(), request));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertThat(error.getReason()).contains("статистикой");
+        assertEquals(ApplicationStatus.IN_PROGRESS, work.getStatus());
         verify(notifications, never()).submitted(any());
     }
 
@@ -456,6 +472,7 @@ class PlacementServiceImplTest {
                 .withPromo(withPromo)
                 .linkProofKey(linkProofKey)
                 .promoProofKey(promoProofKey)
+                .statsRecordingKey("stats-recordings/stats.mp4")
                 .build();
     }
 }

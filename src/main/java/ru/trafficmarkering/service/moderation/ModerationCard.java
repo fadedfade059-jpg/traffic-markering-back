@@ -38,7 +38,8 @@ final class ModerationCard {
 
     /** Всё, что нужно для подписи, — снимается в транзакции, дальше работаем без JPA */
     record Data(String publicId, String campaignTitle, String requirements, String creatorName, String platform,
-                String videoUrl, String contentTopic, Long rateKopecks, FraudStatus fraudStatus, int fraudScore) {
+                String videoUrl, String contentTopic, Long rateKopecks, FraudStatus fraudStatus, int fraudScore,
+                String statsRecordingKey) {
 
         static Data of(Application application) {
             Campaign campaign = application.getCampaign();
@@ -46,7 +47,8 @@ final class ModerationCard {
                     application.getCreator().getName(),
                     application.getPlatform() != null ? application.getPlatform().getDescription() : null,
                     application.getVideoUrl(), application.getContentTopic(),
-                    application.rateFor(campaign), application.fraudStatus(), application.fraudScoreValue());
+                    application.rateFor(campaign), application.fraudStatus(), application.fraudScoreValue(),
+                    application.getStatsRecordingKey());
         }
     }
 
@@ -85,6 +87,10 @@ final class ModerationCard {
             head.append('\n');
         }
 
+        if (data.statsRecordingKey() != null) {
+            head.append("📊 Запись статистики от креатора — сообщением выше: сверьте просмотры, гео и возраст\n");
+        }
+
         String footer = "\n⏳ Ответьте до " + TIME.format(expiresAt.atOffset(offset))
                 + " — потом заявка уйдёт другому менеджеру.";
         String requirements = requirements(data.requirements(), head.length() + footer.length());
@@ -108,6 +114,12 @@ final class ModerationCard {
     }
 
     /** Итог под карточкой после решения или снятия */
+    /** Подпись к записи статистики; карточка ролика приходит следом */
+    static String statsCaption(Data data) {
+        return "📊 <b>Статистика ролика</b> · <code>" + escape(data.publicId()) + "</code>\n"
+                + "Запись экрана от креатора: просмотры, география и возраст зрителей. Карточка ролика — следующим сообщением.";
+    }
+
     static String closed(String text, String verdict) {
         String body = text;
         int deadline = body.lastIndexOf("\n⏳ ");
