@@ -40,4 +40,9 @@ public class ApplicationCreateRequestDTO {
     @Schema(description = "Тематика ролика из contentRates объявления; обязательна, если заказчик задал ставки по тематикам",
             example = "CS и Dota 2")
     private String contentTopic;
+
+    @Size(max = 512)
+    @Schema(description = "Запись экрана со статистикой ролика из /api/files/stats-recording/presign: просмотры, "
+            + "география и возраст аудитории; обязательна при подаче ролика")
+    private String statsRecordingKey;
 }

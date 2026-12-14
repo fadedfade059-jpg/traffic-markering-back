@@ -52,13 +52,8 @@ public class ModerationVideoFetcher {
         if (videoUrl == null || videoUrl.isBlank()) {
             return Optional.empty();
         }
-        Path dir;
-        try {
-            Path root = Path.of(properties.getWorkDir());
-            Files.createDirectories(root);
-            dir = Files.createDirectory(root.resolve(UUID.randomUUID().toString()));
-        } catch (IOException e) {
-            log.warn("Модерация: нет рабочей папки для видео: {}", e.getMessage());
+        Path dir = workDir();
+        if (dir == null) {
             return Optional.empty();
         }
         long limit = properties.uploadLimit();
@@ -70,6 +65,45 @@ public class ModerationVideoFetcher {
             cleanup(dir);
         }
         return file;
+    }
+
+    /**
+     * Файл по прямой ссылке — запись статистики из хранилища. Больше лимита Telegram или не скачался — пусто,
+     * менеджер получит ссылку. Временную папку удаляет вызывающий через {@link #cleanup(Path)}.
+     */
+    public Optional<Path> download(String fileUrl, String filename) {
+        if (fileUrl == null || fileUrl.isBlank()) {
+            return Optional.empty();
+        }
+        Path dir = workDir();
+        if (dir == null) {
+            return Optional.empty();
+        }
+        HttpRequest request;
+        try {
+            request = HttpRequest.newBuilder(URI.create(fileUrl))
+                    .timeout(Duration.ofSeconds(properties.getDownloadTimeoutSeconds()))
+                    .GET().build();
+        } catch (IllegalArgumentException e) {
+            cleanup(dir);
+            return Optional.empty();
+        }
+        Optional<Path> file = save(request, dir.resolve(filename), properties.uploadLimit(), filename);
+        if (file.isEmpty()) {
+            cleanup(dir);
+        }
+        return file;
+    }
+
+    private Path workDir() {
+        try {
+            Path root = Path.of(properties.getWorkDir());
+            Files.createDirectories(root);
+            return Files.createDirectory(root.resolve(UUID.randomUUID().toString()));
+        } catch (IOException e) {
+            log.warn("Модерация: нет рабочей папки для видео: {}", e.getMessage());
+            return null;
+        }
     }
 
     private Optional<Path> ytDlp(String videoUrl, Path dir, long limit) {
@@ -125,17 +159,27 @@ public class ModerationVideoFetcher {
         if (fileUrl.isEmpty()) {
             return Optional.empty();
         }
-        Path target = dir.resolve("direct.mp4");
+        HttpRequest request;
         try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(fileUrl.get()))
+            request = HttpRequest.newBuilder(URI.create(fileUrl.get()))
                     .timeout(Duration.ofSeconds(properties.getDownloadTimeoutSeconds()))
                     .header("User-Agent", USER_AGENT)
                     .header("Referer", platform == Platform.TIKTOK ? "https://www.tiktok.com/" : "https://www.instagram.com/")
                     .GET().build();
+        } catch (IllegalArgumentException e) {
+            log.info("Модерация: не скачали файл ролика {}: {}", videoUrl, e.getMessage());
+            return Optional.empty();
+        }
+        return save(request, dir.resolve("direct.mp4"), limit, videoUrl);
+    }
+
+    /** Качает ответ в файл, не больше limit байт; что угодно пошло не так — пусто */
+    private Optional<Path> save(HttpRequest request, Path target, long limit, String what) {
+        try {
             HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
             if (response.statusCode() != 200) {
                 response.body().close();
-                log.info("Модерация: файл ролика {} ответил HTTP {}", videoUrl, response.statusCode());
+                log.info("Модерация: файл {} ответил HTTP {}", what, response.statusCode());
                 return Optional.empty();
             }
             try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(target)) {
@@ -145,7 +189,7 @@ public class ModerationVideoFetcher {
                 while ((read = in.read(buffer)) > 0) {
                     total += read;
                     if (total > limit) {
-                        log.info("Модерация: ролик {} больше {} байт — пришлём ссылкой", videoUrl, limit);
+                        log.info("Модерация: файл {} больше {} байт — пришлём ссылкой", what, limit);
                         return Optional.empty();
                     }
                     out.write(buffer, 0, read);
@@ -153,7 +197,7 @@ public class ModerationVideoFetcher {
             }
             return Files.size(target) > 0 ? Optional.of(target) : Optional.empty();
         } catch (IOException | IllegalArgumentException e) {
-            log.info("Модерация: не скачали файл ролика {}: {}", videoUrl, e.getMessage());
+            log.info("Модерация: не скачали файл {}: {}", what, e.getMessage());
             return Optional.empty();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

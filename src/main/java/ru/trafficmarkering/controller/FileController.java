@@ -32,6 +32,7 @@ public class FileController {
     public static final String CAMPAIGN_MATERIAL_PREFIX = "campaign-materials";
     public static final String TRANSFER_PROOF_PREFIX = "transfer-proofs";
     public static final String PLACEMENT_PROOF_PREFIX = "placement-proofs";
+    public static final String STATS_RECORDING_PREFIX = "stats-recordings";
 
     private static final Set<String> ALLOWED_IMAGE_TYPES =
             Set.of("image/jpeg", "image/png", "image/webp", "image/gif");
@@ -40,6 +41,9 @@ public class FileController {
     /** Скриншот профиля или запись экрана с закреплённым комментарием */
     private static final Set<String> ALLOWED_PLACEMENT_PROOF_TYPES = Set.of(
             "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif",
+            "video/mp4", "video/quicktime", "video/webm");
+    /** Запись экрана со статистикой ролика: только видео */
+    private static final Set<String> ALLOWED_STATS_RECORDING_TYPES = Set.of(
             "video/mp4", "video/quicktime", "video/webm");
     private static final Set<String> SCRIPTABLE_MATERIAL_TYPES = Set.of(
             "text/html", "application/xhtml+xml", "image/svg+xml",
@@ -93,6 +97,23 @@ public class FileController {
         }
         FileStorage.PresignedUpload presigned = fileStorage.presignUpload(
                 request.getFilename(), request.getContentType(), PLACEMENT_PROOF_PREFIX);
+        return ResponseEntity.ok(new PresignUploadResponseDTO(presigned.uploadUrl(), presigned.key()));
+    }
+
+    @Operation(summary = "Ссылка на загрузку записи статистики ролика",
+            description = "Presigned PUT-ссылка для креатора: запись экрана из аналитики площадки — просмотры, "
+                    + "география и возраст аудитории. Полученный key передаётся при подаче ролика, запись получает "
+                    + "менеджер на модерации",
+            security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/stats-recording/presign")
+    public ResponseEntity<PresignUploadResponseDTO> presignStatsRecording(
+            @Valid @RequestBody PresignUploadRequestDTO request) {
+        if (!ALLOWED_STATS_RECORDING_TYPES.contains(request.getContentType().toLowerCase())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Нужна запись экрана: MP4, MOV или WebM");
+        }
+        FileStorage.PresignedUpload presigned = fileStorage.presignUpload(
+                request.getFilename(), request.getContentType(), STATS_RECORDING_PREFIX);
         return ResponseEntity.ok(new PresignUploadResponseDTO(presigned.uploadUrl(), presigned.key()));
     }
 

@@ -33,6 +33,7 @@ public record ApplicationDTO(
         @Schema(description = "Площадка: TELEGRAM, INSTAGRAM, TIKTOK, YOUTUBE_SHORTS") String platform,
         @Schema(description = "Человекочитаемая площадка", example = "TikTok") String platformDescription,
         String videoUrl,
+        @Schema(description = "Временная ссылка на запись экрана со статистикой ролика; null — не приложена") String statsRecordingUrl,
         String comment,
         @Schema(description = "Статус: IN_PROGRESS (взят в работу, ролика ещё нет), PENDING, APPROVED, REJECTED, COMPLETED") String status,
         @Schema(description = "Человекочитаемый статус", example = "Одобрен") String statusDescription,
@@ -91,6 +92,7 @@ public record ApplicationDTO(
                 application.getPlatform() != null ? application.getPlatform().name() : null,
                 application.getPlatform() != null ? application.getPlatform().getDescription() : null,
                 application.getVideoUrl(),
+                null,
                 application.getComment(),
                 application.getStatus() != null ? application.getStatus().name() : null,
                 application.getStatus() != null ? application.getStatus().getDescription() : null,
@@ -121,7 +123,7 @@ public record ApplicationDTO(
         return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
                 campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
-                platformDescription, videoUrl, comment, status, statusDescription, views, payableViews,
+                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views, payableViews,
                 viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, null, List.of(), creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, null, rejectionReason, paymentModel, placement, createdAt, updatedAt);
@@ -132,7 +134,7 @@ public record ApplicationDTO(
         return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
                 campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
-                platformDescription, videoUrl, comment, status, statusDescription, views, payableViews,
+                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views, payableViews,
                 viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, null, rejectionReason, paymentModel, placement, createdAt, updatedAt);
@@ -150,10 +152,21 @@ public record ApplicationDTO(
         return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
                 campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
-                platformDescription, videoUrl, comment, status, statusDescription, views, payableViews,
+                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views, payableViews,
                 viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, moderatedByName, rejectionReason, paymentModel, value, createdAt, updatedAt);
+    }
+
+    /** Копия со ссылкой на запись статистики: ссылку подписывает хранилище, его знает сервис. */
+    public ApplicationDTO withStatsRecording(String url) {
+        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
+                ratePerThousandKopecks, contentTopic,
+                campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
+                platformDescription, videoUrl, url, comment, status, statusDescription, views, payableViews,
+                viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
+                fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
+                moderatedAt, moderatedByName, rejectionReason, paymentModel, placement, createdAt, updatedAt);
     }
 
     /** Короткая форма: объявление и креатор берутся из отклика (нужна открытая транзакция). */
