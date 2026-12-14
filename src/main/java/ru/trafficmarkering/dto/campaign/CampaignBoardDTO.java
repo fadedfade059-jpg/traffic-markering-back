@@ -20,7 +20,6 @@ public record CampaignBoardDTO(
         @Schema(description = "Выделенный бюджет, в центах") Long budgetKopecks,
         @Schema(description = "Уже начислено креаторам, в центах") Long spentKopecks,
         @Schema(description = "Остаток бюджета, в центах") Long remainingKopecks,
-        @Schema(description = "С какой накопленной по объявлению суммы креатор может выводить заработанное, в центах") Long minPayoutKopecks,
         @Schema(description = "Площадки, с которых принимаются ролики: INSTAGRAM, TIKTOK, YOUTUBE_SHORTS") List<String> platforms,
         @Schema(description = "Регион, просмотры из которого оплачиваются: CIS, WORLD") String viewRegion,
         @Schema(description = "Человекочитаемый регион просмотров", example = "СНГ") String viewRegionDescription,
@@ -42,7 +41,7 @@ public record CampaignBoardDTO(
     /** Карточка доски для гостя: без ФИО заказчика, общего бюджета с потраченным и числа откликов. */
     public CampaignBoardDTO forGuest() {
         return new CampaignBoardDTO(id, publicId, title, photoUrl, ratePerThousandKopecks, contentRates,
-                null, null, remainingKopecks, minPayoutKopecks, platforms, viewRegion, viewRegionDescription,
+                null, null, remainingKopecks, platforms, viewRegion, viewRegionDescription,
                 minVideoSeconds, minPaidViews, maxPaidViews, maxVideosPerCreator, startsAt, endsAt, materialsCount, paymentModel,
                 linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, null, customerCompany, null, createdAt);
     }
@@ -68,7 +67,6 @@ public record CampaignBoardDTO(
                 campaign.getBudgetKopecks(),
                 campaign.getSpentKopecks(),
                 campaign.remainingKopecks(),
-                campaign.getMinPayoutKopecks(),
                 campaign.getPlatforms().stream().sorted().map(Platform::name).toList(),
                 campaign.viewRegion().name(),
                 campaign.viewRegion().getDescription(),

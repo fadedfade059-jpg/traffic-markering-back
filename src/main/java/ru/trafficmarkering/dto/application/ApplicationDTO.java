@@ -25,7 +25,6 @@ public record ApplicationDTO(
         @Schema(description = "Когда объявление перестаёт принимать отклики и ролики, ISO-8601; null — бессрочно") String campaignEndsAt,
         @Schema(description = "Ставка ролика за 1000 просмотров, в центах: по выбранной тематике или общая ставка объявления") Long ratePerThousandKopecks,
         @Schema(description = "Тематика ролика, выбранная при подаче; null — объявление без ставок по тематикам") String contentTopic,
-        @Schema(description = "Порог вывода объявления: с какой накопленной по нему суммы креатор может выводить, в центах") Long minPayoutKopecks,
         @Schema(description = "Регион просмотров объявления: CIS, WORLD") String campaignViewRegion,
         @Schema(description = "Человекочитаемый регион", example = "СНГ") String campaignViewRegionDescription,
         Long creatorId,
@@ -34,6 +33,7 @@ public record ApplicationDTO(
         @Schema(description = "Площадка: TELEGRAM, INSTAGRAM, TIKTOK, YOUTUBE_SHORTS") String platform,
         @Schema(description = "Человекочитаемая площадка", example = "TikTok") String platformDescription,
         String videoUrl,
+        @Schema(description = "Временная ссылка на запись экрана со статистикой ролика; null — не приложена") String statsRecordingUrl,
         String comment,
         @Schema(description = "Статус: IN_PROGRESS (взят в работу, ролика ещё нет), PENDING, APPROVED, REJECTED, COMPLETED") String status,
         @Schema(description = "Человекочитаемый статус", example = "Одобрен") String statusDescription,
@@ -84,7 +84,6 @@ public record ApplicationDTO(
                 campaign != null && campaign.getEndsAt() != null ? campaign.getEndsAt().toString() : null,
                 campaign != null || application.getBaseRateKopecks() != null ? application.rateFor(campaign) : null,
                 application.getContentTopic(),
-                campaign != null ? campaign.getMinPayoutKopecks() : null,
                 campaign != null ? viewRegion.name() : null,
                 campaign != null ? viewRegion.getDescription() : null,
                 creator != null ? creator.getId() : null,
@@ -93,6 +92,7 @@ public record ApplicationDTO(
                 application.getPlatform() != null ? application.getPlatform().name() : null,
                 application.getPlatform() != null ? application.getPlatform().getDescription() : null,
                 application.getVideoUrl(),
+                null,
                 application.getComment(),
                 application.getStatus() != null ? application.getStatus().name() : null,
                 application.getStatus() != null ? application.getStatus().getDescription() : null,
@@ -121,9 +121,9 @@ public record ApplicationDTO(
     /** Копия для кабинета креатора: вердикт остаётся, баллы и правила скрываются. */
     public ApplicationDTO forCreator() {
         return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
-                ratePerThousandKopecks, contentTopic, minPayoutKopecks,
+                ratePerThousandKopecks, contentTopic,
                 campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
-                platformDescription, videoUrl, comment, status, statusDescription, views, payableViews,
+                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views, payableViews,
                 viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, null, List.of(), creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, null, rejectionReason, paymentModel, placement, createdAt, updatedAt);
@@ -132,9 +132,9 @@ public record ApplicationDTO(
     /** Копия для заказчика: внутренняя кухня модерации (кто из менеджеров решил) ему не нужна */
     public ApplicationDTO withoutModerator() {
         return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
-                ratePerThousandKopecks, contentTopic, minPayoutKopecks,
+                ratePerThousandKopecks, contentTopic,
                 campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
-                platformDescription, videoUrl, comment, status, statusDescription, views, payableViews,
+                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views, payableViews,
                 viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, null, rejectionReason, paymentModel, placement, createdAt, updatedAt);
@@ -150,12 +150,23 @@ public record ApplicationDTO(
     /** Копия с условиями «ссылка и промокод»: их собирает сервис — для доказательств нужны ссылки хранилища. */
     public ApplicationDTO withPlacement(ApplicationPlacementDTO value) {
         return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
-                ratePerThousandKopecks, contentTopic, minPayoutKopecks,
+                ratePerThousandKopecks, contentTopic,
                 campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
-                platformDescription, videoUrl, comment, status, statusDescription, views, payableViews,
+                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views, payableViews,
                 viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, moderatedByName, rejectionReason, paymentModel, value, createdAt, updatedAt);
+    }
+
+    /** Копия со ссылкой на запись статистики: ссылку подписывает хранилище, его знает сервис. */
+    public ApplicationDTO withStatsRecording(String url) {
+        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
+                ratePerThousandKopecks, contentTopic,
+                campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
+                platformDescription, videoUrl, url, comment, status, statusDescription, views, payableViews,
+                viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
+                fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
+                moderatedAt, moderatedByName, rejectionReason, paymentModel, placement, createdAt, updatedAt);
     }
 
     /** Короткая форма: объявление и креатор берутся из отклика (нужна открытая транзакция). */

@@ -167,13 +167,6 @@ class CampaignLifecycleBusinessTest extends CustomerMoneySupport {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", containsString("Минимальный бюджет объявления")));
 
-        Map<String, Object> highPayout = campaign("Высокий порог", MIN_BUDGET);
-        highPayout.put("minPayoutKopecks", MIN_BUDGET / 10 + 1);
-        highPayout.put("status", "ACTIVE");
-        postAs(customer, highPayout, "/api/campaigns")
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message", containsString("Порог вывода — не больше 10% бюджета")));
-
         Map<String, Object> tooExpensive = campaign("Дороже кошелька", MIN_BUDGET + 1);
         tooExpensive.put("status", "ACTIVE");
         postAs(customer, tooExpensive, "/api/campaigns")
@@ -296,7 +289,7 @@ class CampaignLifecycleBusinessTest extends CustomerMoneySupport {
 
         JsonNode benchmarks = getAs(customer, "/api/campaigns/benchmarks").andExpect(status().isOk()).json();
         assertThat(benchmarks.get("minBudgetKopecks").asLong()).isEqualTo(MIN_BUDGET);
-        assertThat(benchmarks.get("maxPayoutBudgetPercent").asInt()).isEqualTo(10);
+        assertThat(benchmarks.has("maxPayoutBudgetPercent")).isFalse();
         assertThat(benchmarks.get("medianRatePerThousandKopecks").asLong()).isPositive();
         assertThat(benchmarks.get("topics").size()).isBetween(1, 10);
 

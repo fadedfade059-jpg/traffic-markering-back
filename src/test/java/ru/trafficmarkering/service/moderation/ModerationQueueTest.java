@@ -27,6 +27,7 @@ import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.repository.ModeratorRepository;
 import ru.trafficmarkering.service.application.ApplicationService;
+import ru.trafficmarkering.service.storage.FileStorage;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException;
 
@@ -47,6 +48,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -70,6 +72,7 @@ class ModerationQueueTest {
     private final ModerationAssignmentRepository assignments = mock(ModerationAssignmentRepository.class);
     private final GetterApplication applications = mock(GetterApplication.class);
     private final ApplicationService applicationService = mock(ApplicationService.class);
+    private final FileStorage fileStorage = mock(FileStorage.class);
     private ModerationQueue queue;
 
     /** Транзакция без базы: колбэк просто выполняется */
@@ -86,7 +89,7 @@ class ModerationQueueTest {
         // фоновый kick() ничего не раздаёт, пока тест сам не включит бота
         when(telegram.enabled()).thenReturn(false);
         queue = new ModerationQueue(properties, telegram, fetcher, moderators, assignments, applications,
-                applicationService, new DirectTx());
+                applicationService, fileStorage, new DirectTx());
     }
 
     @AfterEach
@@ -127,7 +130,7 @@ class ModerationQueueTest {
     private ModerationQueue.Claim claim(String fileId) {
         ModerationCard.Data card = ModerationCard.Data.of(application(UUID.randomUUID(), ApplicationStatus.PENDING));
         return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, card, Platform.TIKTOK,
-                "https://www.tiktok.com/@anya/video/1", fileId);
+                "https://www.tiktok.com/@anya/video/1", fileId, null, null);
     }
 
     /** Висящие заявки — только эта, свободных менеджеров нет: tick() лишь проверяет её */
@@ -286,6 +289,22 @@ class ModerationQueueTest {
         assertThat(moderator.isPaused()).isFalse();
         verify(client).deleteMessage(CHAT, 42L);
         verify(client).sendMessage(eq(CHAT), contains("вышло — она вернулась в очередь"), isNull(), isNull());
+    }
+
+    @Test
+    @DisplayName("Время вышло — запись статистики удаляется вместе с карточкой")
+    void expiredHoldDeletesStatsMessage() {
+        UUID id = UUID.randomUUID();
+        ModerationAssignment active = assignment(moderator(), id);
+        active.setStatsMessageId(41L);
+        active.setExpiresAt(Instant.now().minusSeconds(1));
+        onlyReview(active);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+
+        queue.tick();
+
+        verify(client).deleteMessage(CHAT, 42L);
+        verify(client).deleteMessage(CHAT, 41L);
     }
 
     @Test
@@ -530,6 +549,89 @@ class ModerationQueueTest {
         assertThat(active.getVideoFileId()).isEqualTo("FILE-1");
         assertThat(active.getExpiresAt()).isCloseTo(Instant.now().plus(Duration.ofMinutes(30)), within(1, java.time.temporal.ChronoUnit.MINUTES));
         verifyNoInteractions(fetcher);
+    }
+
+    private ModerationQueue.Claim claimWithStats(String statsFileId) {
+        Application application = application(UUID.randomUUID(), ApplicationStatus.PENDING);
+        application.setStatsRecordingKey("stats-recordings/s.mp4");
+        return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, ModerationCard.Data.of(application),
+                Platform.TIKTOK, "https://www.tiktok.com/@anya/video/1", "FILE-1",
+                "https://storage.example/stats.mp4?sig=1", statsFileId);
+    }
+
+    @Test
+    @DisplayName("Запись статистики уходит видео перед карточкой, её file_id запоминается")
+    void statsRecordingSentBeforeCard() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        active.setMessageId(null);
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        Path stats = Path.of("/tmp/moderation-test/stats.mp4");
+        when(fetcher.download("https://storage.example/stats.mp4?sig=1", "A1B2C3D4-stats.mp4"))
+                .thenReturn(Optional.of(stats));
+        when(client.sendVideo(eq(CHAT), eq(stats), eq("A1B2C3D4-stats.mp4"), contains("Статистика ролика"), isNull(), isNull()))
+                .thenReturn(message("{\"message_id\":54,\"video\":{\"file_id\":\"STATS-1\"}}"));
+        when(client.sendVideoById(eq(CHAT), eq("FILE-1"), contains("Запись статистики"), any()))
+                .thenReturn(message("{\"message_id\":55}"));
+
+        queue.send(claimWithStats(null));
+
+        var order = inOrder(client);
+        order.verify(client).sendVideo(eq(CHAT), eq(stats), anyString(), anyString(), isNull(), isNull());
+        order.verify(client).sendVideoById(eq(CHAT), eq("FILE-1"), anyString(), any());
+        assertThat(active.getMessageId()).isEqualTo(55L);
+        assertThat(active.getStatsMessageId()).isEqualTo(54L);
+        assertThat(active.getStatsFileId()).isEqualTo("STATS-1");
+        verify(fetcher).cleanup(stats);
+    }
+
+    @Test
+    @DisplayName("Запись статистики уже в Telegram — уходит по file_id без скачивания")
+    void statsRecordingByFileId() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(client.sendVideoById(eq(CHAT), eq("STATS-1"), contains("Статистика ролика"), isNull()))
+                .thenReturn(message("{\"message_id\":54}"));
+        when(client.sendVideoById(eq(CHAT), eq("FILE-1"), anyString(), any()))
+                .thenReturn(message("{\"message_id\":55}"));
+
+        queue.send(claimWithStats("STATS-1"));
+
+        assertThat(active.getStatsMessageId()).isEqualTo(54L);
+        assertThat(active.getStatsFileId()).isEqualTo("STATS-1");
+        verifyNoInteractions(fetcher);
+    }
+
+    @Test
+    @DisplayName("Запись статистики не скачалась — менеджер получает ссылку на неё")
+    void statsRecordingFallsBackToLink() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(fetcher.download(anyString(), anyString())).thenReturn(Optional.empty());
+        when(client.sendMessage(eq(CHAT), contains("https://storage.example/stats.mp4?sig=1"), isNull(), isNull()))
+                .thenReturn(message("{\"message_id\":54}"));
+        when(client.sendVideoById(eq(CHAT), eq("FILE-1"), anyString(), any()))
+                .thenReturn(message("{\"message_id\":55}"));
+
+        queue.send(claimWithStats(null));
+
+        assertThat(active.getStatsMessageId()).isEqualTo(54L);
+        assertThat(active.getStatsFileId()).isNull();
+    }
+
+    @Test
+    @DisplayName("Менеджер заблокировал бота на записи статистики — заявка не уходит, менеджер на паузе")
+    void blockedBotOnStatsPausesModerator() {
+        Moderator moderator = moderator();
+        ModerationAssignment active = assignment(moderator, UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(client.sendVideoById(eq(CHAT), eq("STATS-1"), anyString(), isNull()))
+                .thenThrow(new TelegramException(403, "bot was blocked by the user"));
+
+        queue.send(claimWithStats("STATS-1"));
+
+        assertThat(active.getStatus()).isEqualTo(Status.FAILED);
+        assertThat(moderator.isPaused()).isTrue();
+        verify(client, never()).sendVideoById(eq(CHAT), eq("FILE-1"), anyString(), any());
     }
 
     @Test

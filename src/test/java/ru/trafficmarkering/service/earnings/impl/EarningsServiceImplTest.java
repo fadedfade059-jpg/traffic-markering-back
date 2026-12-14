@@ -114,6 +114,7 @@ class EarningsServiceImplTest {
         when(usdtRateService.current()).thenReturn(new UsdtRateDTO(
                 BigDecimal.ONE, BigDecimal.ONE, Instant.now().toString(), "fixed"));
         ReflectionTestUtils.setField(service, "holdDays", 0);
+        ReflectionTestUtils.setField(service, "minPayoutUsd", 10L);
     }
 
     private WalletTransaction payout(long amount, WalletTransactionStatus status) {
@@ -143,12 +144,24 @@ class EarningsServiceImplTest {
     }
 
     @Test
-    void requestPayoutHasNoPlatformWideMinimum() {
+    void requestPayoutAcceptsExactlyTheMinimum() {
         OperationDetailDTO detail = service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(1_00L).tronAddress(TRON).build());
+                PayoutCreateRequestDTO.builder().amountKopecks(10_00L).tronAddress(TRON).build());
 
-        assertThat(detail.transaction().amountKopecks()).isEqualTo(-1_00L);
-        assertThat(wallet.balance()).isEqualTo(6_999_00L);
+        assertThat(detail.transaction().amountKopecks()).isEqualTo(-10_00L);
+        assertThat(wallet.balance()).isEqualTo(6_990_00L);
+    }
+
+    @Test
+    void requestPayoutRejectsAmountBelowMinimum() {
+        assertThatThrownBy(() -> service.requestPayout(
+                PayoutCreateRequestDTO.builder().amountKopecks(9_99L).tronAddress(TRON).build()))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Минимальная сумма вывода — 10\u00A0$")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L);
+        verify(saverWalletTransaction, never()).save(any());
     }
 
     @Test
@@ -238,7 +251,7 @@ class EarningsServiceImplTest {
                 payout(5_000_00L, WalletTransactionStatus.SENT),
                 payout(5_000_00L, WalletTransactionStatus.CONFIRMED),
                 payout(5_000_00L, WalletTransactionStatus.REJECTED)));
-        Campaign campaign = campaign(3_000_00L);
+        Campaign campaign = campaign();
         when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(
                 application(campaign, 1_500_00L, 0L),
                 application(campaign, 700_00L, 700_00L),
@@ -255,15 +268,19 @@ class EarningsServiceImplTest {
     }
 
     @Test
-    void myWalletOffersPayoutOnlyWithBalance() {
-        wallet.setBalanceKopecks(0L);
-
+    void myWalletOffersPayoutOnlyFromMinimum() {
+        wallet.setBalanceKopecks(9_99L);
         assertThat(service.myWallet().payoutAvailable()).isFalse();
+
+        wallet.setBalanceKopecks(10_00L);
+        CreatorWalletDTO dto = service.myWallet();
+        assertThat(dto.payoutAvailable()).isTrue();
+        assertThat(dto.minPayoutKopecks()).isEqualTo(10_00L);
     }
 
     @Test
     void myWalletSkipsFrozenAndRejectedApplicationsInPending() {
-        Campaign campaign = campaign(3_000_00L);
+        Campaign campaign = campaign();
         Application clean = application(campaign, 1_000_00L, 0L);
         Application suspicious = application(campaign, 400_00L, 0L);
         suspicious.setFraudStatus(FraudStatus.SUSPICIOUS);
@@ -279,7 +296,7 @@ class EarningsServiceImplTest {
     @Test
     void myWalletHidesPayoutAndPendingForBlockedCreator() {
         when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.BLOCKED);
-        Campaign campaign = campaign(3_000_00L);
+        Campaign campaign = campaign();
         when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(application(campaign, 1_000_00L, 0L)));
 
         CreatorWalletDTO dto = service.myWallet();
@@ -302,7 +319,7 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedMovesOnlyUncreditedDeltaIntoWallet() {
-        Campaign campaign = campaign(2_000_00L);
+        Campaign campaign = campaign();
         Application fresh = application(campaign, 1_200_00L, 0L);
         Application partly = application(campaign, 800_00L, 500_00L);
         when(getterApplication.getCreditable()).thenReturn(List.of(fresh, partly));
@@ -325,7 +342,7 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedSkipsApplicationsWithoutNewMoney() {
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         Application settled = application(campaign, 500_00L, 500_00L);
         when(getterApplication.getCreditable()).thenReturn(List.of(settled));
         when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(settled));
@@ -336,7 +353,7 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedTakesCreditedAmountFromLockedRowNotFromStaleList() {
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         Application stale = application(campaign, 500_00L, 0L);
         Application locked = Application.builder().id(stale.getId()).campaign(campaign).creator(creator)
                 .status(ApplicationStatus.APPROVED).accruedKopecks(500_00L).creditedKopecks(500_00L).build();
@@ -351,7 +368,7 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedSkipsApplicationDeletedBeforeLock() {
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         Application gone = application(campaign, 500_00L, 0L);
         when(getterApplication.getByIdForUpdate(gone.getId())).thenReturn(Optional.empty());
         when(getterApplication.getCreditable()).thenReturn(List.of(gone));
@@ -362,30 +379,19 @@ class EarningsServiceImplTest {
     }
 
     @Test
-    void creditAccruedHoldsCampaignMoneyBelowItsThreshold() {
-        Campaign strict = campaign(3_000_00L);
-        Campaign lenient = campaign(1_000_00L);
-        Application heldOne = application(strict, 1_200_00L, 0L);
-        Application heldTwo = application(strict, 800_00L, 0L);
-        Application released = application(lenient, 1_500_00L, 0L);
-        when(getterApplication.getCreditable()).thenReturn(List.of(heldOne, heldTwo, released));
-        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(heldOne, heldTwo, released));
+    void creditAccruedCreditsSmallAmountsWithoutCampaignThreshold() {
+        Campaign campaign = campaign();
+        Application small = application(campaign, 1_00L, 0L);
+        when(getterApplication.getCreditable()).thenReturn(List.of(small));
 
-        int credited = service.creditAccrued();
-
-        assertThat(credited).isEqualTo(1);
-        assertThat(wallet.balance()).isEqualTo(7_000_00L + 1_500_00L);
-        assertThat(released.getCreditedKopecks()).isEqualTo(1_500_00L);
-        assertThat(heldOne.getCreditedKopecks()).isZero();
-        assertThat(heldTwo.getCreditedKopecks()).isZero();
-        ArgumentCaptor<WalletTransaction> saved = ArgumentCaptor.forClass(WalletTransaction.class);
-        verify(saverWalletTransaction).save(saved.capture());
-        assertThat(saved.getValue().getCampaign()).isSameAs(lenient);
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 1_00L);
+        assertThat(small.getCreditedKopecks()).isEqualTo(1_00L);
     }
 
     @Test
     void creditAccruedSumsCreatorApplicationsAcrossCampaign() {
-        Campaign campaign = campaign(3_000_00L);
+        Campaign campaign = campaign();
         Application first = application(campaign, 1_600_00L, 0L);
         Application second = application(campaign, 1_500_00L, 0L);
         when(getterApplication.getCreditable()).thenReturn(List.of(first, second));
@@ -396,21 +402,8 @@ class EarningsServiceImplTest {
     }
 
     @Test
-    void creditAccruedDoesNotTouchWalletWhenEverythingIsHeld() {
-        Campaign campaign = campaign(3_000_00L);
-        Application held = application(campaign, 2_999_99L, 0L);
-        when(getterApplication.getCreditable()).thenReturn(List.of(held));
-        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(held));
-
-        assertThat(service.creditAccrued()).isZero();
-        assertThat(wallet.balance()).isEqualTo(7_000_00L);
-        verify(getterWallet, never()).getByUserIdForUpdate(any());
-        verify(saverApplication, never()).save(any());
-    }
-
-    @Test
     void creditAccruedFreezesSuspiciousAndFraudApplications() {
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         Application suspicious = application(campaign, 1_000_00L, 0L);
         suspicious.setFraudStatus(FraudStatus.SUSPICIOUS);
         Application fraud = application(campaign, 1_000_00L, 0L);
@@ -429,7 +422,7 @@ class EarningsServiceImplTest {
     @Test
     void creditAccruedSkipsBlockedCreatorEntirely() {
         when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.BLOCKED);
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         Application clean = application(campaign, 1_000_00L, 0L);
         when(getterApplication.getCreditable()).thenReturn(List.of(clean));
 
@@ -441,7 +434,7 @@ class EarningsServiceImplTest {
     @Test
     void creditAccruedRequiresManualVerificationForRestrictedCreator() {
         when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.RESTRICTED);
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         Application clean = application(campaign, 1_000_00L, 0L);
         Application verified = application(campaign, 300_00L, 0L);
         verified.setFraudStatus(FraudStatus.VERIFIED);
@@ -458,7 +451,7 @@ class EarningsServiceImplTest {
         // Ставка 100 $ за тысячу: неделю назад было 10 000 просмотров, сейчас 30 000 —
         // созрело только 1 000 $, остальное подождёт
         ReflectionTestUtils.setField(service, "holdDays", 7);
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         campaign.setRatePerThousandKopecks(100_00L);
         Application application = application(campaign, 3_000_00L, 0L);
         Instant now = Instant.now();
@@ -481,7 +474,7 @@ class EarningsServiceImplTest {
     @Test
     void creditAccruedHoldsEverythingWithoutMaturedSnapshot() {
         ReflectionTestUtils.setField(service, "holdDays", 7);
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         campaign.setRatePerThousandKopecks(100_00L);
         Application application = application(campaign, 3_000_00L, 0L);
         when(getterViewSnapshot.getByApplicationId(application.getId())).thenReturn(List.of(
@@ -497,7 +490,7 @@ class EarningsServiceImplTest {
     void creditAccruedUsesCurrentCountWhenPlatformRemovedViews() {
         // Неделю назад было 10 000, площадка списала ботов до 6 000 — платим по 6 000
         ReflectionTestUtils.setField(service, "holdDays", 7);
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         campaign.setRatePerThousandKopecks(100_00L);
         Application application = application(campaign, 1_000_00L, 0L);
         Instant now = Instant.now();
@@ -516,7 +509,7 @@ class EarningsServiceImplTest {
         ReflectionTestUtils.setField(service, "holdDays", 7);
         fraudProperties.setNewCreatorMaxPayableViews(5_000L);
         when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.NEW);
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         campaign.setRatePerThousandKopecks(100_00L);
         Application application = application(campaign, 500_00L, 0L);
         Instant now = Instant.now();
@@ -535,7 +528,7 @@ class EarningsServiceImplTest {
         // «Ссылка и промокод»: 10 000 просмотров зафиксированы при подаче 8 дней назад, ставка 50 + 30 + 20 $.
         // Ссылка подтверждена, но срок размещения не кончился, промокод ждёт проверки — в кошелёк только база
         ReflectionTestUtils.setField(service, "holdDays", 7);
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         campaign.setPaymentModel(PaymentModel.SNAPSHOT);
         Application application = application(campaign, 1_000_00L, 0L);
         Instant now = Instant.now();
@@ -561,7 +554,7 @@ class EarningsServiceImplTest {
     @Test
     void creditAccruedSnapshotWorkWaitsForHoldWindow() {
         ReflectionTestUtils.setField(service, "holdDays", 7);
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         campaign.setPaymentModel(PaymentModel.SNAPSHOT);
         Application application = application(campaign, 500_00L, 0L);
         ApplicationViewSnapshot billing = snapshot(application, Instant.now().minus(Duration.ofDays(2)), 10_000L);
@@ -578,7 +571,7 @@ class EarningsServiceImplTest {
     void creditAccruedCapsMaturedViewsByCampaignMaxPaidViews() {
         // Созрело 20 000 просмотров, потолок кампании 5 000 за ролик — в кошелёк 500 $ при ставке 100 $
         ReflectionTestUtils.setField(service, "holdDays", 7);
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         campaign.setRatePerThousandKopecks(100_00L);
         campaign.setMaxPaidViews(5_000L);
         Application application = application(campaign, 500_00L, 0L);
@@ -598,7 +591,7 @@ class EarningsServiceImplTest {
     void creditAccruedSnapshotWorkCappedByCampaignMaxPaidViews() {
         // «Ссылка и промокод»: при подаче 10 000 просмотров, потолок 4 000 — база 50 $ за тысячу даёт 200 $
         ReflectionTestUtils.setField(service, "holdDays", 7);
-        Campaign campaign = campaign(100_00L);
+        Campaign campaign = campaign();
         campaign.setPaymentModel(PaymentModel.SNAPSHOT);
         campaign.setMaxPaidViews(4_000L);
         Application application = application(campaign, 400_00L, 0L);
@@ -630,8 +623,8 @@ class EarningsServiceImplTest {
                 .source(ViewSource.YOUTUBE_API).build();
     }
 
-    private Campaign campaign(long minPayoutKopecks) {
-        return Campaign.builder().id(UUID.randomUUID()).title("Ролик про кофе").minPayoutKopecks(minPayoutKopecks).build();
+    private Campaign campaign() {
+        return Campaign.builder().id(UUID.randomUUID()).title("Ролик про кофе").build();
     }
 
     private Application application(Campaign campaign, long accruedKopecks, long creditedKopecks) {

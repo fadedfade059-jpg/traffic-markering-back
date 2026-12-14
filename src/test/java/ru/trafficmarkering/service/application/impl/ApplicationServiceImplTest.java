@@ -54,6 +54,7 @@ import static org.mockito.Mockito.when;
 class ApplicationServiceImplTest {
 
     private static final String YOUTUBE_URL = "https://www.youtube.com/shorts/dQw4w9WgXcQ";
+    private static final String STATS_KEY = "stats-recordings/stats.mp4";
 
     private final GetterApplication getterApplication = mock(GetterApplication.class);
     private final SaverApplication saverApplication = mock(SaverApplication.class);
@@ -263,12 +264,13 @@ class ApplicationServiceImplTest {
         when(getterCreatorProfile.getByUserId(creator.getId())).thenReturn(Optional.empty());
 
         ApplicationDTO result = service.attachVideo(application.getId(),
-                ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).comment(" Готово ").build());
+                ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).comment(" Готово ").build());
 
         assertEquals("PENDING", result.status());
         assertEquals("YOUTUBE_SHORTS", result.platform());
         assertEquals(YOUTUBE_URL, result.videoUrl());
         assertEquals("Готово", result.comment());
+        assertEquals(STATS_KEY, application.getStatsRecordingKey());
         verify(saverApplication).save(application);
         // просмотры фиксируются один раз — при подаче
         verify(viewsSyncService).captureNow(application.getId());
@@ -287,9 +289,40 @@ class ApplicationServiceImplTest {
                 .thenThrow(new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Площадка не отдала просмотры ролика"));
 
         assertThrows(ResponseStatusException.class, () -> service.attachVideo(application.getId(),
-                ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).build()));
+                ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).build()));
 
         verify(notifications, never()).submitted(any());
+    }
+
+    @Test
+    void attachVideo_requiresStatsRecording() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = inProgress(campaign);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.attachVideo(application.getId(),
+                        ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).build()));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertEquals(ApplicationStatus.IN_PROGRESS, application.getStatus());
+        verify(saverApplication, never()).save(any());
+    }
+
+    @Test
+    void attachVideo_rejectsForeignStatsKey() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = inProgress(campaign);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.attachVideo(application.getId(), ApplicationVideoRequestDTO.builder()
+                        .videoUrl(YOUTUBE_URL).statsRecordingKey("campaign-photos/x.mp4").build()));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        verify(saverApplication, never()).save(any());
     }
 
     @Test
@@ -302,7 +335,7 @@ class ApplicationServiceImplTest {
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
                 () -> service.attachVideo(application.getId(),
-                        ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).build()));
+                        ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).build()));
 
         assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
         verify(saverApplication, never()).save(any());
@@ -436,6 +469,7 @@ class ApplicationServiceImplTest {
         return ApplicationCreateRequestDTO.builder()
                 .campaignId(campaign.getId())
                 .videoUrl(videoUrl)
+                .statsRecordingKey(videoUrl != null ? STATS_KEY : null)
                 .build();
     }
 }

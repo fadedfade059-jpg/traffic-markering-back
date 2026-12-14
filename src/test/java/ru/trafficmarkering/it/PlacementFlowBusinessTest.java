@@ -83,6 +83,11 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
         postAs(creator.token(), noLinkProof, "/api/applications/{id}/submit", id)
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(startsWith("Ссылку в профиле автоматически не подтвердили")));
+        Map<String, Object> noStats = submitBody(snapshotId, true, true);
+        noStats.remove("statsRecordingKey");
+        postAs(creator.token(), noStats, "/api/applications/{id}/submit", id)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(startsWith("Приложите запись экрана со статистикой")));
         Map<String, Object> foreignProof = submitBody(snapshotId, true, true);
         foreignProof.put("promoProofKey", "avatars/../secret.png");
         postAs(creator.token(), foreignProof, "/api/applications/{id}/submit", id)
@@ -92,6 +97,8 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
                 "/api/applications/{id}/submit", id).andExpect(status().isOk()).json();
         assertThat(submitted.get("status").asText()).isEqualTo("PENDING");
         assertThat(submitted.get("comment").asText()).isEqualTo("Ролик вышел");
+        assertThat(stringColumn("select stats_recording_key from application where id = ?", id))
+                .isEqualTo("stats-recordings/stats.mp4");
         // Просмотры оплачиваются сотнями: 20 050 → 20 000
         assertThat(submitted.at("/placement/billingViews").asLong()).isEqualTo(20_000L);
         assertThat(submitted.at("/placement/retentionDays").asInt()).isEqualTo(7);
@@ -299,6 +306,7 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
         body.put("withPromo", withPromo);
         body.put("linkProofKey", LINK_PROOF);
         body.put("promoProofKey", PROMO_PROOF);
+        body.put("statsRecordingKey", "stats-recordings/stats.mp4");
         body.put("promoCommentUrl", "https://www.youtube.com/shorts/comment");
         body.put("comment", "Ролик вышел");
         return body;

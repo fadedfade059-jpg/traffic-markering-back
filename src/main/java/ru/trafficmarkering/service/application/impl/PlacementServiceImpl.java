@@ -151,6 +151,7 @@ class PlacementServiceImpl implements PlacementService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Выберите тематику ролика и рассчитайте работу ещё раз");
         }
+        String statsRecordingKey = StatsRecordings.requireKey(request.getStatsRecordingKey());
         ApplicationViewSnapshot snapshot = requireFreshQuote(application, request);
         boolean withLink = application.link().state().selected();
         boolean withPromo = application.promo().state().selected();
@@ -175,6 +176,7 @@ class PlacementServiceImpl implements PlacementService {
             application.promo().resubmit(proofKey, Placements.proofUrl(request.getPromoCommentUrl()));
         }
 
+        application.setStatsRecordingKey(statsRecordingKey);
         application.setBillingSnapshot(snapshot);
         application.setBillingViews(billableViews(application, campaign, snapshot));
         application.setSubmittedAt(now);

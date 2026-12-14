@@ -38,6 +38,7 @@ import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.wallet.OperationReader;
 import ru.trafficmarkering.service.wallet.WalletLedger;
+import ru.trafficmarkering.util.MoneyUtil;
 import ru.trafficmarkering.util.PayoutCalculator;
 import ru.trafficmarkering.util.SnapshotPayout;
 
@@ -73,6 +74,10 @@ class EarningsServiceImpl implements EarningsService {
     @Value("${earnings.hold-days:7}")
     private int holdDays;
 
+    /** Минимальная сумма заявки на вывод из кошелька креатора, в долларах */
+    @Value("${earnings.min-payout-usd:10}")
+    private long minPayoutUsd;
+
     @Override
     @Transactional
     public CreatorWalletDTO myWallet() {
@@ -99,7 +104,8 @@ class EarningsServiceImpl implements EarningsService {
                 .filter(delta -> delta > 0)
                 .sum();
         return new CreatorWalletDTO(creator.getId(), wallet.balance(), reserved, paidOut, earned, pending,
-                wallet.balance() > 0 && !trust.blocksCredit(),
+                wallet.balance() >= minPayoutKopecks() && !trust.blocksCredit(),
+                minPayoutKopecks(),
                 commissionProperties.getPercent(),
                 wallet.getUpdatedAt() != null ? wallet.getUpdatedAt().toString() : null);
     }
@@ -131,6 +137,10 @@ class EarningsServiceImpl implements EarningsService {
                     "Вывод недоступен: аккаунт заблокирован антифродом");
         }
         long amount = request.getAmountKopecks();
+        if (amount < minPayoutKopecks()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Минимальная сумма вывода — " + MoneyUtil.formatRubles(minPayoutKopecks()));
+        }
         String address = request.getTronAddress().trim();
         if (!Transfer.isTronAddress(address)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -198,7 +208,6 @@ class EarningsServiceImpl implements EarningsService {
                 frozen += applications.size();
                 continue;
             }
-            Map<UUID, Long> accruedByCampaign = accruedByCampaign(creator);
             Wallet wallet = null;
             for (Application candidate : applications) {
                 Application application = getterApplication.getByIdForUpdate(candidate.getId()).orElse(null);
@@ -213,10 +222,6 @@ class EarningsServiceImpl implements EarningsService {
                     continue;
                 }
                 Campaign campaign = application.getCampaign();
-                if (accruedByCampaign.getOrDefault(campaign.getId(), 0L) < campaign.minPayout()) {
-                    held++;
-                    continue;
-                }
                 long amount = Math.min(delta, maturedUncredited(application, campaign, trust, matureBefore));
                 if (amount <= 0) {
                     held++;
@@ -234,7 +239,7 @@ class EarningsServiceImpl implements EarningsService {
             }
             creatorTrustService.refresh(creator.getId());
         }
-        log.info("Начисления в кошельки креаторов: откликов {}, креаторов {}, ждут порога или окна {}, "
+        log.info("Начисления в кошельки креаторов: откликов {}, креаторов {}, ждут окна удержания {}, "
                 + "заморожено антифродом {}", credited, byCreator.size(), held, frozen);
         return credited;
     }
@@ -304,10 +309,8 @@ class EarningsServiceImpl implements EarningsService {
         return matured - credited;
     }
 
-    private Map<UUID, Long> accruedByCampaign(User creator) {
-        return getterApplication.getByCreatorId(creator.getId()).stream()
-                .collect(Collectors.groupingBy(application -> application.getCampaign().getId(),
-                        Collectors.summingLong(Application::accrued)));
+    private long minPayoutKopecks() {
+        return minPayoutUsd * 100;
     }
 
     private WalletTransaction requireOwnPayout(String publicId, User creator) {

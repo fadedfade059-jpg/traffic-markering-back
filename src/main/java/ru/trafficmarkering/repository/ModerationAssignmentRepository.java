@@ -33,6 +33,8 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
     /** Последний file_id ролика: повторная раздача уходит без скачивания */
     Optional<ModerationAssignment> findFirstByApplicationIdAndVideoFileIdNotNullOrderByIdDesc(UUID applicationId);
 
+    Optional<ModerationAssignment> findFirstByApplicationIdAndStatsFileIdNotNullOrderByIdDesc(UUID applicationId);
+
     /**
      * Следующий ролик для менеджера: на модерации и ни у кого сейчас не висит. Первыми — те, что этот
      * менеджер ещё не видел (пропущенное уходит другим), дальше — по времени подачи.

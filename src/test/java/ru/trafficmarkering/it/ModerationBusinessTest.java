@@ -51,8 +51,8 @@ class ModerationBusinessTest extends BusinessTest {
         UUID campaign = UUID.randomUUID();
         jdbc.update("""
                 insert into campaign (id, public_id, customer_id, title, description, rate_per_thousand_kopecks,
-                                      budget_kopecks, min_payout_kopecks, status, view_region, created_at, updated_at)
-                values (?, ?, ?, ?, 'Снять обзор продукта', 15000, 1000000, 500000, 'ACTIVE', 'WORLD', now(), now())
+                                      budget_kopecks, status, view_region, created_at, updated_at)
+                values (?, ?, ?, ?, 'Снять обзор продукта', 15000, 1000000, 'ACTIVE', 'WORLD', now(), now())
                 """, campaign, publicId(), customerId, campaignTitle);
         UUID application = UUID.randomUUID();
         jdbc.update("""

@@ -207,6 +207,26 @@ class ModerationVideoFetcherTest {
         assertThat(leftovers()).isZero();
     }
 
+    // ───────── запись статистики из хранилища ─────────
+
+    @Test
+    @DisplayName("Запись статистики: файл скачан под заданным именем; 404, пустой, больше лимита — нет и мусора нет")
+    void statsRecordingDownload() throws IOException {
+        String base = serve("stats-video".getBytes(StandardCharsets.UTF_8));
+
+        Path file = fetcher.download(base + "/ok", "A1-stats.mp4").orElseThrow();
+        assertThat(Files.readString(file)).isEqualTo("stats-video");
+        assertThat(file.getFileName().toString()).isEqualTo("A1-stats.mp4");
+        fetcher.cleanup(file);
+
+        assertThat(fetcher.download(base + "/gone", "A1-stats.mp4")).isEmpty();
+        assertThat(fetcher.download(base + "/empty", "A1-stats.mp4")).isEmpty();
+        assertThat(fetcher.download(null, "A1-stats.mp4")).isEmpty();
+        properties.getTelegram().setOutgoingMaxBytes(5);
+        assertThat(fetcher.download(base + "/ok", "A1-stats.mp4")).isEmpty();
+        assertThat(leftovers()).isZero();
+    }
+
     @Test
     @DisplayName("ScrapeCreators не дал ссылку, упал или вернул мусор — ролика нет")
     void scrapeCreatorsFailures() throws IOException {
