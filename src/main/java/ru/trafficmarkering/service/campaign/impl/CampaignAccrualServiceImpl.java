@@ -59,7 +59,7 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
                     spent += accrued;
                 }
             } else {
-                long views = payableViews(application, campaign,
+                long views = payableViews(application,
                         trust.getOrDefault(application.getCreator().getId(), TrustLevel.NEW));
                 // isAccruable учитывает и статус отклика, и вердикт антифрода: за накрутку не платим
                 if (application.isAccruable() && campaign.paysViews(views)) {
@@ -87,8 +87,8 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     }
 
     /** Новичкам и ограниченным креаторам оплачиваемые просмотры одного ролика режутся потолком. */
-    private long payableViews(Application application, Campaign campaign, TrustLevel level) {
-        long views = application.payableViews(campaign.viewRegion()).views();
+    private long payableViews(Application application, TrustLevel level) {
+        long views = application.totalViews();
         if (level.capsPayableViews()) {
             return Math.min(views, fraudProperties.getNewCreatorMaxPayableViews());
         }

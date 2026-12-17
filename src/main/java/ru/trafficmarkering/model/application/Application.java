@@ -14,7 +14,6 @@ import org.hibernate.annotations.GenericGenerator;
 import org.hibernate.annotations.UpdateTimestamp;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.campaign.Campaign;
-import ru.trafficmarkering.model.campaign.ViewRegion;
 import ru.trafficmarkering.model.fraud.FraudFlag;
 import ru.trafficmarkering.model.fraud.FraudFlagsConverter;
 import ru.trafficmarkering.model.fraud.FraudStatus;
@@ -181,7 +180,7 @@ public class Application {
     @JoinColumn(name = "billing_snapshot_id")
     private ApplicationViewSnapshot billingSnapshot;
 
-    /** Оплачиваемые просмотры работы: из снимка при подаче, с учётом региона, округления и потолка новичка */
+    /** Оплачиваемые просмотры работы: из снимка при подаче, с учётом округления и потолка новичка */
     @Column(name = "billing_views")
     private Long billingViews;
 
@@ -269,10 +268,6 @@ public class Application {
         return views != null ? views : 0L;
     }
 
-    public boolean geographyKnown() {
-        return countryViews != null;
-    }
-
     public Placement link() {
         if (linkPlacement == null) {
             linkPlacement = new Placement();
@@ -328,15 +323,5 @@ public class Application {
     /** Ставка, которая уже уходит в кошелёк: база и засчитанные надбавки. */
     public long creditableRate() {
         return rateParts().rate(link().state().creditable(), promo().state().creditable());
-    }
-
-    public PayableViews payableViews(ViewRegion region) {
-        if (region == null || region.isWorld()) {
-            return PayableViews.of(totalViews());
-        }
-        if (!geographyKnown()) {
-            return PayableViews.withoutGeography();
-        }
-        return PayableViews.of(Math.min(totalViews(), region.viewsWithin(countryViews)));
     }
 }

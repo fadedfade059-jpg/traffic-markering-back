@@ -107,11 +107,6 @@ public class Campaign {
     @Column(nullable = false, length = 32)
     private CampaignStatus status = CampaignStatus.DRAFT;
 
-    @Builder.Default
-    @Enumerated(EnumType.STRING)
-    @Column(name = "view_region", nullable = false, length = 32)
-    private ViewRegion viewRegion = ViewRegion.WORLD;
-
     @ToString.Exclude
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "topic")
@@ -249,10 +244,6 @@ public class Campaign {
     /** Просмотры одного ролика сверх потолка кампании не оплачиваются. */
     public long capPaidViews(long views) {
         return maxPaidViews == null ? views : Math.min(views, maxPaidViews);
-    }
-
-    public ViewRegion viewRegion() {
-        return viewRegion != null ? viewRegion : ViewRegion.WORLD;
     }
 
     public boolean limitsVideosPerCreator() {

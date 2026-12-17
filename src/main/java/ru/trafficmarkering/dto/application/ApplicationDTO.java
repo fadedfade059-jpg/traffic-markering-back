@@ -8,9 +8,7 @@ import ru.trafficmarkering.model.fraud.TrustLevel;
 import java.util.List;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
-import ru.trafficmarkering.model.application.PayableViews;
 import ru.trafficmarkering.model.campaign.Campaign;
-import ru.trafficmarkering.model.campaign.ViewRegion;
 import ru.trafficmarkering.model.profile.CreatorProfile;
 
 import java.util.UUID;
@@ -25,8 +23,6 @@ public record ApplicationDTO(
         @Schema(description = "Когда объявление перестаёт принимать отклики и ролики, ISO-8601; null — бессрочно") String campaignEndsAt,
         @Schema(description = "Ставка ролика за 1000 просмотров, в центах: по выбранной тематике или общая ставка объявления") Long ratePerThousandKopecks,
         @Schema(description = "Тематика ролика, выбранная при подаче; null — объявление без ставок по тематикам") String contentTopic,
-        @Schema(description = "Регион просмотров объявления: CIS, WORLD") String campaignViewRegion,
-        @Schema(description = "Человекочитаемый регион", example = "СНГ") String campaignViewRegionDescription,
         Long creatorId,
         String creatorName,
         @Schema(description = "Telegram креатора из профиля; null — не заполнен") String creatorTelegram,
@@ -38,8 +34,6 @@ public record ApplicationDTO(
         @Schema(description = "Статус: IN_PROGRESS (взят в работу, ролика ещё нет), PENDING, APPROVED, REJECTED, COMPLETED") String status,
         @Schema(description = "Человекочитаемый статус", example = "Одобрен") String statusDescription,
         @Schema(description = "Набранные просмотры") Long views,
-        @Schema(description = "Просмотры, которые идут в расчёт выплаты: для «весь мир» — все, иначе только из региона; 0, если география неизвестна") Long payableViews,
-        @Schema(description = "Известна ли география просмотров (для «весь мир» всегда true)") Boolean viewsGeographyKnown,
         @Schema(description = "Начислено креатору, в центах") Long accruedKopecks,
         @Schema(description = "Когда просмотры обновлялись в последний раз, ISO-8601") String viewsSyncedAt,
         @Schema(description = "Уже зачислено в кошелёк креатора, в центах") Long creditedKopecks,
@@ -72,8 +66,6 @@ public record ApplicationDTO(
                                       Campaign campaign,
                                       User creator,
                                       CreatorProfile creatorProfile) {
-        ViewRegion viewRegion = campaign != null ? campaign.viewRegion() : ViewRegion.WORLD;
-        PayableViews payableViews = application.payableViews(viewRegion);
         TrustLevel trustLevel = creatorProfile != null ? creatorProfile.trustLevel() : TrustLevel.NEW;
         return new ApplicationDTO(
                 application.getId(),
@@ -84,8 +76,6 @@ public record ApplicationDTO(
                 campaign != null && campaign.getEndsAt() != null ? campaign.getEndsAt().toString() : null,
                 campaign != null || application.getBaseRateKopecks() != null ? application.rateFor(campaign) : null,
                 application.getContentTopic(),
-                campaign != null ? viewRegion.name() : null,
-                campaign != null ? viewRegion.getDescription() : null,
                 creator != null ? creator.getId() : null,
                 creator != null ? creator.getName() : null,
                 creatorProfile != null ? creatorProfile.getTelegram() : null,
@@ -97,8 +87,6 @@ public record ApplicationDTO(
                 application.getStatus() != null ? application.getStatus().name() : null,
                 application.getStatus() != null ? application.getStatus().getDescription() : null,
                 application.getViews(),
-                payableViews.views(),
-                payableViews.geographyKnown(),
                 application.getAccruedKopecks(),
                 application.getViewsSyncedAt() != null ? application.getViewsSyncedAt().toString() : null,
                 application.getCreditedKopecks(),
@@ -122,9 +110,9 @@ public record ApplicationDTO(
     public ApplicationDTO forCreator() {
         return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
-                campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
-                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views, payableViews,
-                viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
+                creatorId, creatorName, creatorTelegram, platform,
+                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
+                accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, null, List.of(), creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, null, rejectionReason, paymentModel, placement, createdAt, updatedAt);
     }
@@ -133,9 +121,9 @@ public record ApplicationDTO(
     public ApplicationDTO withoutModerator() {
         return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
-                campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
-                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views, payableViews,
-                viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
+                creatorId, creatorName, creatorTelegram, platform,
+                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
+                accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, null, rejectionReason, paymentModel, placement, createdAt, updatedAt);
     }
@@ -151,9 +139,9 @@ public record ApplicationDTO(
     public ApplicationDTO withPlacement(ApplicationPlacementDTO value) {
         return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
-                campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
-                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views, payableViews,
-                viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
+                creatorId, creatorName, creatorTelegram, platform,
+                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
+                accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, moderatedByName, rejectionReason, paymentModel, value, createdAt, updatedAt);
     }
@@ -162,9 +150,9 @@ public record ApplicationDTO(
     public ApplicationDTO withStatsRecording(String url) {
         return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
-                campaignViewRegion, campaignViewRegionDescription, creatorId, creatorName, creatorTelegram, platform,
-                platformDescription, videoUrl, url, comment, status, statusDescription, views, payableViews,
-                viewsGeographyKnown, accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
+                creatorId, creatorName, creatorTelegram, platform,
+                platformDescription, videoUrl, url, comment, status, statusDescription, views,
+                accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, moderatedByName, rejectionReason, paymentModel, placement, createdAt, updatedAt);
     }
