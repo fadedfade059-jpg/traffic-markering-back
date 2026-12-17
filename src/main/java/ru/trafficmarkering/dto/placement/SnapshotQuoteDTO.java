@@ -16,8 +16,6 @@ public record SnapshotQuoteDTO(
         @Schema(description = "Когда ролик опубликован, ISO-8601; null — площадка не отдала") String videoPublishedAt,
 
         @Schema(description = "Все просмотры ролика на момент снимка") Long views,
-        @Schema(description = "Просмотры из региона объявления") Long payableViews,
-        @Schema(description = "Известна ли география (для «весь мир» всегда true)") boolean geographyKnown,
         @Schema(description = "Оплачиваемые просмотры: после потолка новичка, округлены вниз до сотен") Long billableViews,
         @Schema(description = "Просмотры урезаны потолком для новых креаторов") boolean cappedForNewCreator,
         @Schema(description = "Порог оплаты объявления; null — без порога") Long minPaidViews,

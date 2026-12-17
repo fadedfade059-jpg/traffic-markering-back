@@ -13,7 +13,6 @@ import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.PlacementState;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.PaymentModel;
-import ru.trafficmarkering.model.campaign.ViewRegion;
 import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.GetterCampaign;
 import ru.trafficmarkering.repository.SaverApplication;
@@ -240,34 +239,19 @@ class CampaignAccrualServiceImplTest {
     }
 
     @Test
-    void recalculate_paysOnlyRegionViews() {
+    void recalculate_paysAllViewsWhateverTheGeography() {
         Campaign campaign = campaign(350_00, 100_000_00);
-        campaign.setViewRegion(ViewRegion.CIS);
+        Application withoutGeography = application(ApplicationStatus.APPROVED, 1_000, 0);
         Application mixed = application(ApplicationStatus.APPROVED, 2_000, 0);
         mixed.setCountryViews(Map.of("RU", 1_000L, "US", 1_000L));
-        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(mixed));
-
-        service.recalculate(campaign);
-
-        assertEquals(350_00L, mixed.getAccruedKopecks().longValue());
-        assertEquals(350_00L, campaign.getSpentKopecks().longValue());
-    }
-
-    @Test
-    void recalculate_doesNotPayViewsWithoutGeography() {
-        Campaign campaign = campaign(350_00, 100_000_00);
-        campaign.setViewRegion(ViewRegion.CIS);
-        Application withoutGeography = application(ApplicationStatus.APPROVED, 5_000, 0);
-        Application withGeography = application(ApplicationStatus.APPROVED, 1_000, 0);
-        withGeography.setCountryViews(Map.of("KZ", 1_000L));
         when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
-                .thenReturn(List.of(withoutGeography, withGeography));
+                .thenReturn(List.of(withoutGeography, mixed));
 
         service.recalculate(campaign);
 
-        assertEquals(0L, withoutGeography.getAccruedKopecks().longValue());
-        assertEquals(350_00L, withGeography.getAccruedKopecks().longValue());
-        assertEquals(350_00L, campaign.getSpentKopecks().longValue());
+        assertEquals(350_00L, withoutGeography.getAccruedKopecks().longValue());
+        assertEquals(700_00L, mixed.getAccruedKopecks().longValue());
+        assertEquals(1_050_00L, campaign.getSpentKopecks().longValue());
     }
 
     @Test

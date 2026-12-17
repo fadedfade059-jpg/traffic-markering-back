@@ -18,23 +18,23 @@ class TechApiBusinessTest extends CreatorFlowSupport {
     @Test
     void analyzerPostsViewsWithGeographyAndHistoryKeepsEverySnapshot() {
         Actor customer = fundedCustomer(FUNDS);
+        // Регион просмотров больше не учитывается: старый клиент может его прислать, он игнорируется
         UUID campaignId = launchCampaign(customer, Map.of("viewRegion", "CIS"));
         Actor creator = newCreator();
         UUID applicationId = submittedApplication(creator, campaignId);
         decide(customer, applicationId, "APPROVED", null).andExpect(status().isOk());
 
-        // Без географии на объявлении «СНГ» платить не за что
+        // Без географии оплачиваются все просмотры: 3 000 × 100 $ за тысячу
         postViews(applicationId, 3_000L, null).andExpect(status().isOk())
-                .andExpect(jsonPath("$.viewsGeographyKnown").value(false))
-                .andExpect(jsonPath("$.accruedKopecks").value(0));
+                .andExpect(jsonPath("$.viewsGeographyKnown").doesNotExist())
+                .andExpect(jsonPath("$.accruedKopecks").value(30_000));
         // Секрет можно передать и заголовком X-Auth-Token; коды стран приводятся к верхнему регистру
         Map<String, Object> body = Map.of("views", 5_000L, "countryViews", Map.of(" ru ", 2_000L, "KZ", 500L, "US", 2_000L));
         call(patch("/api/tech/applications/{id}/views", applicationId).header("X-Auth-Token", SERVICE_TOKEN), null, body)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.views").value(5_000))
-                .andExpect(jsonPath("$.viewsGeographyKnown").value(true))
-                // Оплачиваются только просмотры из СНГ: 2 500 × 100 $ за тысячу
-                .andExpect(jsonPath("$.accruedKopecks").value(25_000));
+                // Страны не важны: оплачиваются все 5 000 просмотров
+                .andExpect(jsonPath("$.accruedKopecks").value(50_000));
 
         assertThat(longColumn("select count(*) from application_view_snapshot where application_id = ?", applicationId))
                 .isEqualTo(2L);

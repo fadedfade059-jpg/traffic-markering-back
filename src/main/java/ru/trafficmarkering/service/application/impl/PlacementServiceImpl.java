@@ -20,7 +20,6 @@ import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
-import ru.trafficmarkering.model.application.PayableViews;
 import ru.trafficmarkering.model.application.Placement;
 import ru.trafficmarkering.model.application.PlacementCheck;
 import ru.trafficmarkering.model.application.PlacementKind;
@@ -178,7 +177,7 @@ class PlacementServiceImpl implements PlacementService {
 
         application.setStatsRecordingKey(statsRecordingKey);
         application.setBillingSnapshot(snapshot);
-        application.setBillingViews(billableViews(application, campaign, snapshot));
+        application.setBillingViews(billableViews(application, snapshot));
         application.setSubmittedAt(now);
         application.setPlacementRetainUntil(now.plus(Duration.ofDays(campaign.retentionDays())));
         String comment = Placements.trimToNull(request.getComment());
@@ -335,9 +334,9 @@ class PlacementServiceImpl implements PlacementService {
 
     private SnapshotQuoteDTO quoteOf(Application application, Campaign campaign, ApplicationViewSnapshot snapshot) {
         TrustLevel trust = creatorTrustService.levelOf(application.getCreator().getId());
-        PayableViews payable = snapshot.payableViews(campaign.viewRegion());
+        long views = snapshot.totalViews();
         Long cap = trust.capsPayableViews() ? fraudProperties.getNewCreatorMaxPayableViews() : null;
-        long billable = SnapshotPayout.billableViews(payable.views(), cap);
+        long billable = SnapshotPayout.billableViews(views, cap);
         boolean belowMin = !campaign.paysViews(billable);
         long paid = campaign.capPaidViews(billable);
 
@@ -362,11 +361,9 @@ class PlacementServiceImpl implements PlacementService {
                 application.getVideoUrl(),
                 application.getPlatform() != null ? application.getPlatform().getDescription() : null,
                 application.getVideoPublishedAt() != null ? application.getVideoPublishedAt().toString() : null,
-                snapshot.totalViews(),
-                payable.views(),
-                payable.geographyKnown(),
+                views,
                 billable,
-                cap != null && payable.views() > cap,
+                cap != null && views > cap,
                 campaign.getMinPaidViews(),
                 belowMin,
                 campaign.getMaxPaidViews(),
@@ -397,10 +394,10 @@ class PlacementServiceImpl implements PlacementService {
                 Instant.now().plus(Duration.ofDays(campaign.retentionDays())).toString());
     }
 
-    private long billableViews(Application application, Campaign campaign, ApplicationViewSnapshot snapshot) {
+    private long billableViews(Application application, ApplicationViewSnapshot snapshot) {
         TrustLevel trust = creatorTrustService.levelOf(application.getCreator().getId());
         Long cap = trust.capsPayableViews() ? fraudProperties.getNewCreatorMaxPayableViews() : null;
-        return SnapshotPayout.billableViews(snapshot.payableViews(campaign.viewRegion()).views(), cap);
+        return SnapshotPayout.billableViews(snapshot.totalViews(), cap);
     }
 
     /** Ссылка при подаче: нашли в профиле — подтверждена сразу, иначе нужен скриншот и решение модератора. */

@@ -39,7 +39,7 @@ class SocialAccountControllerTest {
     @Test
     void connectedAccountRedirectsWithUsername() {
         SocialAccountDTO dto = new SocialAccountDTO(UUID.randomUUID(), "TIKTOK", "TikTok", "tt-1", "dancer",
-                null, null, null, "ACTIVE", null, null, false, "OAUTH");
+                null, null, null, "ACTIVE", null, null, "OAUTH");
         when(accounts.connect("tiktok", "code", "st")).thenReturn(dto);
         when(accounts.frontRedirect("tiktok", "connected", "dancer")).thenReturn("https://front/ok");
 

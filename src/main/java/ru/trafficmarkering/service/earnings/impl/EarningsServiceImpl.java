@@ -18,7 +18,6 @@ import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
 import ru.trafficmarkering.model.campaign.Campaign;
-import ru.trafficmarkering.model.campaign.ViewRegion;
 import ru.trafficmarkering.model.fraud.FraudStatus;
 import ru.trafficmarkering.model.fraud.TrustLevel;
 import ru.trafficmarkering.model.wallet.Transfer;
@@ -266,8 +265,7 @@ class EarningsServiceImpl implements EarningsService {
         if (latest == null || matured == null) {
             return 0L;
         }
-        ViewRegion region = campaign.viewRegion();
-        long views = Math.min(matured.payableViews(region).views(), latest.payableViews(region).views());
+        long views = Math.min(matured.totalViews(), latest.totalViews());
         if (trust.capsPayableViews()) {
             views = Math.min(views, fraudProperties.getNewCreatorMaxPayableViews());
         }
@@ -296,7 +294,7 @@ class EarningsServiceImpl implements EarningsService {
             List<ApplicationViewSnapshot> snapshots = getterViewSnapshot.getByApplicationId(application.getId());
             if (!snapshots.isEmpty()) {
                 Long cap = trust.capsPayableViews() ? fraudProperties.getNewCreatorMaxPayableViews() : null;
-                long latest = SnapshotPayout.billableViews(snapshots.get(0).payableViews(campaign.viewRegion()).views(), cap);
+                long latest = SnapshotPayout.billableViews(snapshots.get(0).totalViews(), cap);
                 views = Math.min(views, latest);
             }
         }

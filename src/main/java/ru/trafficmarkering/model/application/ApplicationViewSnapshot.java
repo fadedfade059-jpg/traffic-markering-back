@@ -8,7 +8,6 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.ToString;
 
-import ru.trafficmarkering.model.campaign.ViewRegion;
 
 import java.time.Instant;
 import java.util.Map;
@@ -80,16 +79,5 @@ public class ApplicationViewSnapshot {
 
     public boolean geographyKnown() {
         return countryViews != null;
-    }
-
-    /** Те же правила региона, что у отклика: по снимку считается «созревшая» за окно удержания сумма. */
-    public PayableViews payableViews(ViewRegion region) {
-        if (region == null || region.isWorld()) {
-            return PayableViews.of(totalViews());
-        }
-        if (!geographyKnown()) {
-            return PayableViews.withoutGeography();
-        }
-        return PayableViews.of(Math.min(totalViews(), region.viewsWithin(countryViews)));
     }
 }

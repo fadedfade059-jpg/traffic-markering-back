@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Test;
 import ru.trafficmarkering.model.application.Platform;
 
 import java.util.EnumSet;
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -67,16 +66,6 @@ class CampaignModelGapsTest {
         assertThat(material("application/zip").opensInBrowser()).isFalse();
         assertThat(material("application/zip").isFile()).isTrue();
         assertThat(MaterialKind.LINK.getDescription()).isEqualTo("Ссылка");
-    }
-
-    @Test
-    @DisplayName("Регион СНГ: список стран и учёт просмотров только из них")
-    void regionCountries() {
-        assertThat(ViewRegion.CIS.getCountries()).contains("RU", "KZ").doesNotContain("US");
-        assertThat(ViewRegion.WORLD.getCountries()).isEmpty();
-        assertThat(ViewRegion.CIS.covers("ru")).isTrue();
-        assertThat(ViewRegion.CIS.covers(null)).isFalse();
-        assertThat(List.of(ViewRegion.values())).containsExactly(ViewRegion.CIS, ViewRegion.WORLD);
     }
 
     private static CampaignMaterial material(String contentType) {
