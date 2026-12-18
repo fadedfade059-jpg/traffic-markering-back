@@ -11,6 +11,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -48,6 +49,10 @@ public class ModerationAssignment {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    /** Одна правка на версию, даже если подтверждение пришло одновременно с отменой или тайм-аутом. */
+    @Version
+    private Long version;
+
     /** null — отклик удалён; publicId остаётся для истории */
     @Column(name = "application_id")
     private UUID applicationId;
@@ -73,6 +78,16 @@ public class ModerationAssignment {
     @Builder.Default
     @Column(name = "awaiting_reason", nullable = false)
     private boolean awaitingReason = false;
+
+    /** Последний запрос бота и ответ менеджера привязывают ввод и подтверждение к этой заявке. */
+    @Column(name = "reduction_prompt_id")
+    private Long reductionPromptId;
+
+    @Column(name = "reduction_reply_id")
+    private Long reductionReplyId;
+
+    @Column(name = "payout_reduction_percent")
+    private Integer payoutReductionPercent;
 
     @Column(name = "chat_id")
     private Long chatId;
@@ -107,9 +122,17 @@ public class ModerationAssignment {
         return status == Status.ACTIVE;
     }
 
+    public void resetInput() {
+        awaitingReason = false;
+        reductionPromptId = null;
+        reductionReplyId = null;
+        payoutReductionPercent = null;
+        reason = null;
+    }
+
     public void close(Status status, Instant now) {
+        resetInput();
         this.status = status;
         this.closedAt = now;
-        this.awaitingReason = false;
     }
 }

@@ -8,6 +8,7 @@ import ru.trafficmarkering.config.ModerationProperties;
 import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.moderation.Moderator;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
+import ru.trafficmarkering.util.MoneyUtil;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -21,13 +22,15 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.button;
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.escape;
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.keyboard;
 
 /**
- * Бот модерации: менеджеру лентой приходят ролики, он жмёт «Принять» или «Отклонить».
+ * Бот модерации: менеджеру лентой приходят ролики, он принимает их полностью, со снижением или отклоняет.
  * Пускает только тех, кого супер-админ внёс в список; первым делом менеджер выбирает часы приёма.
  */
 @Slf4j
@@ -35,6 +38,8 @@ import static ru.trafficmarkering.service.studio.telegram.TelegramClient.keyboar
 public class ModerationBot {
 
     static final int REASON_MAX = 500;
+    private static final String REDUCTION_PROMPT = "Снижение выплаты";
+    private static final Pattern REDUCTION = Pattern.compile("([1-9][0-9]?)%?\\s+(.+)", Pattern.DOTALL);
 
     /** Часовые пояса для кнопок: смещение и подсказка-город */
     static final Map<String, String> ZONES = zones();
@@ -138,6 +143,12 @@ public class ModerationBot {
         }
 
         if (command.isEmpty() && !text.isEmpty()) {
+            JsonNode prompt = message.path("reply_to_message");
+            if (prompt.path("text").asText("").startsWith(REDUCTION_PROMPT)) {
+                reductionReply(chatId, from.path("id").asLong(), prompt.path("message_id").asLong(),
+                        message.path("message_id").asLong(), text);
+                return;
+            }
             Optional<Long> awaiting = queue.awaitingReason(from.path("id").asLong());
             if (awaiting.isPresent()) {
                 String reason = text.length() > REASON_MAX ? text.substring(0, REASON_MAX) : text;
@@ -152,7 +163,7 @@ public class ModerationBot {
             case "/start" -> {
                 if (!moderator.scheduled()) {
                     reply(chatId, "Привет, " + escape(name(moderator)) + "! Вы в списке менеджеров модерации.\n\n"
-                            + "Сюда будут приходить ролики: смотрите и жмите «Принять» или «Отклонить». "
+                            + "Сюда будут приходить ролики: можно принять ролик, снизить выплату или отклонить заявку. "
                             + "На каждую заявку — " + holdLabel() + ", потом она уйдёт другому менеджеру.\n\n"
                             + "Сначала настроим, когда вам присылать заявки. Ваш часовой пояс:", zonesKeyboard());
                 } else {
@@ -166,6 +177,29 @@ public class ModerationBot {
             case "/help" -> reply(chatId, helpText(), null);
             default -> reply(chatId, statusText(moderator), statusKeyboard(moderator));
         }
+    }
+
+    private void reductionReply(long chatId, long telegramId, long promptId, long replyId, String text) {
+        Matcher match = REDUCTION.matcher(text);
+        if (!match.matches() || match.group(2).isBlank() || match.group(2).strip().length() > REASON_MAX) {
+            reply(chatId, "Ответьте на запрос «Снижение выплаты» ещё раз. Нужны целое число от 1 до 99 "
+                    + "и причина до 500 символов. Пример: <code>20% Вставка без звука</code>", null);
+            return;
+        }
+        var preview = queue.previewReduction(telegramId, promptId, replyId,
+                Integer.parseInt(match.group(1)), match.group(2).strip());
+        if (preview.isEmpty()) {
+            reply(chatId, "Запрос устарел. Откройте актуальную карточку заявки.", null);
+            return;
+        }
+        var draft = preview.get();
+        String amounts = MoneyUtil.formatRubles(draft.original()) + " → " + MoneyUtil.formatRubles(draft.reduced());
+        String textPreview = "Ролик <code>" + escape(draft.publicId()) + "</code> · снижение на <b>"
+                + draft.percent() + "%</b>\nРасчёт сейчас: <b>" + amounts + "</b>"
+                + (draft.conditionalBonuses() ? " при зачёте надбавок" : "")
+                + "\nПричина для креатора: " + escape(draft.reason())
+                + "\n\nПроцент сохранится при пересчёте. Одобрить ролик?";
+        reply(chatId, textPreview, ModerationCard.reductionKeyboard(draft));
     }
 
     private Optional<Moderator> access(JsonNode from, long chatId) {
@@ -210,6 +244,35 @@ public class ModerationBot {
                     ModerationQueue.Outcome outcome = queue.decide(Long.parseLong(parts[1]), telegramId,
                             ApplicationStatus.APPROVED, null);
                     client().answerCallback(callbackId, outcome.toast());
+                }
+                case "cut" -> {
+                    long id = Long.parseLong(parts[1]);
+                    if (!queue.ownsActive(id, telegramId)) {
+                        client().answerCallback(callbackId, "Заявка уже закрыта");
+                        return;
+                    }
+                    client().answerCallback(callbackId, null);
+                    JsonNode prompt = client().sendMessage(chatId, REDUCTION_PROMPT
+                                    + "\nОтветьте на это сообщение. Укажите процент снижения (1–99) и причину "
+                                    + "для креатора. Например, <code>20% Вставка без звука</code>."
+                                    + "\nПеред одобрением вы увидите расчёт.",
+                            Map.of("force_reply", true, "input_field_placeholder", "20% Причина снижения"), messageId);
+                    if (!queue.beginReduction(id, telegramId, prompt.path("message_id").asLong())) {
+                        client().deleteMessage(chatId, prompt.path("message_id").asLong());
+                    }
+                }
+                case "apply", "cancel" -> {
+                    long id = Long.parseLong(parts[1]);
+                    long replyId = Long.parseLong(parts[2]);
+                    String result;
+                    if ("apply".equals(action)) {
+                        result = queue.confirmReduction(id, telegramId, replyId).toast();
+                    } else {
+                        result = queue.cancelReduction(id, telegramId, replyId)
+                                ? "Снижение отменено. Выберите действие в карточке." : "Подтверждение устарело";
+                    }
+                    client().answerCallback(callbackId, result);
+                    client().editMessage(chatId, messageId, escape(result), keyboard(List.of()));
                 }
                 case "no" -> {
                     long id = Long.parseLong(parts[1]);
@@ -372,6 +435,7 @@ public class ModerationBot {
                 + "• На заявку — " + holdLabel() + ". Не успели — она уйдёт другому менеджеру.\n"
                 + "• Пропустили " + properties.getPauseAfterMissed() + " подряд — станете неактивны, заявки перестанут приходить. "
                 + "Включиться снова — /on.\n"
+                + "• «Снизить выплату» — ответьте процентом и причиной, проверьте расчёт и подтвердите.\n"
                 + "• «Отклонить» просит причину: выберите готовую или напишите свою — её увидит креатор.\n\n"
                 + "/on — активен, /off — неактивен (перерыв), /hours — часы приёма, /stats — статистика.";
     }

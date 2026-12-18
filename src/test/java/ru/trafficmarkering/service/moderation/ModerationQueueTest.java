@@ -796,6 +796,19 @@ class ModerationQueueTest {
     // ───────── решения менеджера ─────────
 
     @Test
+    void expiredDraftCannotBeAppliedBeforeDispatcherRuns() {
+        var active = assignment(moderator(), UUID.randomUUID());
+        active.setReductionReplyId(52L);
+        active.setPayoutReductionPercent(20);
+        active.setReason("Нет звука");
+        active.setExpiresAt(Instant.now().minusSeconds(1));
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        assertThat(queue.confirmReduction(11, TG, 52).done()).isFalse();
+        assertThat(queue.ownsActive(11, TG)).isFalse();
+        verifyNoInteractions(applicationService);
+    }
+
+    @Test
     @DisplayName("Принять: решение уходит в отклик, заявка закрыта, пропуски обнулены, карточка с вердиктом")
     void approveDecidesApplication() {
         UUID id = UUID.randomUUID();

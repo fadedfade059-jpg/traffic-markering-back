@@ -275,6 +275,46 @@ class ModerationBusinessTest extends BusinessTest {
     }
 
     @Test
+    void reducedApprovalIsExplicitAuditedAndChargedOnlyOnce() {
+        String username = uniqueUsername();
+        long telegramId = uniqueTelegramId();
+        long manager = linkedModerator(username, telegramId);
+        UUID id = pendingApplication("Снижение");
+        jdbc.update("update application set views = 1000, views_synced_at = now() where id = ?", id);
+        long assignment = activeAssignment(id, manager, telegramId);
+        assertThat(queue.beginReduction(assignment, uniqueTelegramId(), 31)).isFalse();
+        assertThat(queue.beginReduction(assignment, telegramId, 31)).isTrue();
+        assertThat(queue.previewReduction(telegramId, 30, 32, 20, "Причина")).isEmpty();
+        assertThat(queue.previewReduction(telegramId, 31, 32, 20, "  ")).isEmpty();
+        var draft = queue.previewReduction(telegramId, 31, 32, 20, "Нет звука").orElseThrow();
+        assertThat(draft.original()).isEqualTo(15000);
+        assertThat(draft.reduced()).isEqualTo(12000);
+        assertThat(jdbc.queryForObject("select status from application where id = ?", String.class, id))
+                .isEqualTo("PENDING");
+        assertThat(queue.cancelReduction(assignment, telegramId, 32)).isTrue();
+        assertThat(queue.confirmReduction(assignment, telegramId, 32).done()).isFalse();
+        assertThat(queue.beginReduction(assignment, telegramId, 33)).isTrue();
+        assertThat(queue.previewReduction(telegramId, 33, 34, 20, "Нет звука")).isPresent();
+        assertThat(queue.confirmReduction(assignment, uniqueTelegramId(), 34).done()).isFalse();
+        assertThat(queue.confirmReduction(assignment, telegramId, 32).done()).isFalse();
+        assertThat(queue.confirmReduction(assignment, telegramId, 34).done()).isTrue();
+        assertThat(queue.confirmReduction(assignment, telegramId, 34).done()).isFalse();
+        Map<String, Object> row = jdbc.queryForMap("""
+                select a.status, a.views, a.accrued_kopecks, a.payout_reduction_percent, a.payout_reduction_reason,
+                       a.rejection_reason, c.spent_kopecks
+                from application a join campaign c on c.id = a.campaign_id where a.id = ?
+                """, id);
+        assertThat(row).containsEntry("status", "APPROVED").containsEntry("views", 1000L)
+                .containsEntry("accrued_kopecks", 12000L).containsEntry("spent_kopecks", 12000L)
+                .containsEntry("payout_reduction_percent", 20).containsEntry("payout_reduction_reason", "Нет звука")
+                .containsEntry("rejection_reason", null);
+        JsonNode log = read(getAs(superAdmin(), MODERATORS + "/decisions?username=" + username)
+                .andExpect(status().isOk())).get(0);
+        assertThat(log.path("payoutReductionPercent").asInt()).isEqualTo(20);
+        assertThat(log.path("reason").asText()).isEqualTo("Нет звука");
+    }
+
+    @Test
     void siteDecisionWinsOverStaleBotButton() {
         String username = uniqueUsername();
         long telegramId = uniqueTelegramId();

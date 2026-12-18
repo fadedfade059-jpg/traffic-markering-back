@@ -277,6 +277,7 @@ public class ModeratorRoster {
                     row.getModerator().label(),
                     row.getDecision() != null ? row.getDecision().name() : null,
                     row.getReason(),
+                    row.getPayoutReductionPercent(),
                     row.getAssignedAt(),
                     row.getClosedAt());
         }).toList();

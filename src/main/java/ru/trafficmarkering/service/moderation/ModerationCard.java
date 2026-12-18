@@ -165,7 +165,10 @@ final class ModerationCard {
                 + "Запись экрана от креатора: просмотры, география и возраст зрителей. Карточка ролика — следующим сообщением.";
     }
 
-    static String verdict(ApplicationStatus decision, String reason) {
+    static String verdict(ApplicationStatus decision, String reason, Integer percent) {
+        if (percent != null) {
+            return "✅ <b>Принято со снижением на " + percent + "%</b>\nПричина: " + escape(shorten(reason, 240));
+        }
         if (decision == ApplicationStatus.APPROVED) {
             return "✅ <b>Принято</b>";
         }
@@ -175,7 +178,15 @@ final class ModerationCard {
     static Map<String, Object> decisionKeyboard(long assignmentId) {
         return keyboard(List.of(List.of(
                 button("✅ Принять", "ok:" + assignmentId),
-                button("❌ Отклонить", "no:" + assignmentId))));
+                button("❌ Отклонить", "no:" + assignmentId)),
+                List.of(button("↘️ Снизить выплату", "cut:" + assignmentId))));
+    }
+
+    static Map<String, Object> reductionKeyboard(ModerationQueue.Reduction draft) {
+        String key = draft.assignmentId() + ":" + draft.replyId();
+        return keyboard(List.of(List.of(
+                button("✅ Одобрить −" + draft.percent() + "%", "apply:" + key),
+                button("Отмена", "cancel:" + key))));
     }
 
     static Map<String, Object> reasonsKeyboard(long assignmentId) {

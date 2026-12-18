@@ -116,7 +116,7 @@ class ModerationQueueRulesTest {
     void closedCardDropsDeadlineAndShowsVerdict() {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания", null, "Креатор", "TikTok",
                 "https://www.tiktok.com/@user/video/1", null, null, FraudStatus.CLEAN, 0, null, null, 0L, false, null);
-        String closed = ModerationCard.closed(data, true, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>"));
+        String closed = ModerationCard.closed(data, true, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>", null));
         assertFalse(closed.contains("Ответьте до"));
         assertTrue(closed.endsWith("❌ <b>Отклонено</b>: Нет &lt;интеграции&gt;"));
     }

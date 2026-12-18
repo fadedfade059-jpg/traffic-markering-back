@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -21,6 +22,7 @@ import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.repository.ModeratorRepository;
 import ru.trafficmarkering.service.application.ApplicationService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
+import ru.trafficmarkering.util.PayoutCalculator;
 import ru.trafficmarkering.service.storage.FileStorage;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException;
@@ -30,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -458,11 +461,71 @@ public class ModerationQueue {
         }
     }
 
-    private record Decided(long chatId, Long messageId, Boolean withVideo, ModerationCard.Data card) {
+    private record Decided(long chatId, Long messageId, Boolean withVideo, ModerationCard.Data card, String verdict) {
+    }
+
+    public record Reduction(long assignmentId, String publicId, long replyId, int percent, String reason,
+                            long original, long reduced, boolean conditionalBonuses) {
+    }
+
+    public boolean beginReduction(long assignmentId, long telegramId, long promptId) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            ModerationAssignment assignment = ownActive(assignmentId, telegramId);
+            if (assignment == null || promptId <= 0) {
+                return false;
+            }
+            assignment.resetInput();
+            assignment.setReductionPromptId(promptId);
+            return true;
+        }));
+    }
+
+    /** Ответ должен относиться к последнему запросу именно этой заявки. Пока это только черновик. */
+    public Optional<Reduction> previewReduction(long telegramId, long promptId, long replyId,
+                                                int percent, String reason) {
+        if (promptId <= 0 || replyId <= 0 || percent < 1 || percent > 99
+                || reason == null || reason.isBlank() || reason.length() > ModerationBot.REASON_MAX) {
+            return Optional.empty();
+        }
+        return tx.execute(status -> moderators.findByTelegramId(telegramId)
+                .filter(Moderator::isEnabled)
+                .flatMap(m -> assignments.findFirstByModeratorIdAndStatus(m.getId(), Status.ACTIVE))
+                .filter(a -> a.getExpiresAt().isAfter(Instant.now()) && a.getApplicationId() != null
+                        && Objects.equals(a.getReductionPromptId(), promptId))
+                .flatMap(a -> applications.getById(a.getApplicationId())
+                        .filter(app -> app.getStatus() == ApplicationStatus.PENDING)
+                        .map(app -> {
+                            long amount = accrual.previewApproval(app);
+                            long reduced = PayoutCalculator.afterReduction(amount, percent);
+                            a.setReductionReplyId(replyId);
+                            a.setPayoutReductionPercent(percent);
+                            a.setReason(reason.strip());
+                            return new Reduction(a.getId(), app.getPublicId(), replyId, percent, a.getReason(),
+                                    amount, reduced, app.submittedBySnapshot() && app.reservedRate() > app.creditableRate());
+                        })));
+    }
+
+    public boolean cancelReduction(long assignmentId, long telegramId, long replyId) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            ModerationAssignment assignment = ownActive(assignmentId, telegramId);
+            if (assignment == null || !Objects.equals(assignment.getReductionReplyId(), replyId)) {
+                return false;
+            }
+            assignment.resetInput();
+            return true;
+        }));
+    }
+
+    public Outcome confirmReduction(long assignmentId, long telegramId, long replyId) {
+        return decide(assignmentId, telegramId, ApplicationStatus.APPROVED, null, replyId);
     }
 
     /** Принять или отклонить. telegramId сверяется с менеджером заявки — чужую кнопку не нажать */
     public Outcome decide(long assignmentId, long telegramId, ApplicationStatus decision, String reason) {
+        return decide(assignmentId, telegramId, decision, reason, null);
+    }
+
+    private Outcome decide(long assignmentId, long telegramId, ApplicationStatus decision, String reason, Long replyId) {
         Instant now = Instant.now();
         Decided decided;
         try {
@@ -471,32 +534,48 @@ public class ModerationQueue {
                 if (assignment == null) {
                     return null;
                 }
-                applicationService.moderateByManager(assignment.getApplicationId(),
-                        new ApplicationStatusUpdateRequestDTO(decision, reason), assignment.getModerator());
+                Moderator moderator = assignment.getModerator();
+                Integer percent = null;
+                String explanation = decision == ApplicationStatus.REJECTED ? reason : null;
+                if (replyId != null) {
+                    if (!replyId.equals(assignment.getReductionReplyId()) || assignment.getPayoutReductionPercent() == null) {
+                        return null;
+                    }
+                    percent = assignment.getPayoutReductionPercent();
+                    explanation = assignment.getReason();
+                    applicationService.approveWithReduction(assignment.getApplicationId(), percent, explanation, moderator);
+                } else {
+                    applicationService.moderateByManager(assignment.getApplicationId(),
+                            new ApplicationStatusUpdateRequestDTO(decision, reason), moderator);
+                }
                 assignment.close(Status.DECIDED, now);
                 assignment.setDecision(decision);
-                assignment.setReason(decision == ApplicationStatus.REJECTED ? reason : null);
-                Moderator moderator = assignment.getModerator();
+                assignment.setReason(explanation);
+                assignment.setPayoutReductionPercent(percent);
                 moderator.setMissedInRow(0);
                 moderator.setLastSeenAt(now);
                 Application application = applications.getById(assignment.getApplicationId()).orElseThrow();
                 return new Decided(assignment.getChatId(), assignment.getMessageId(), assignment.getWithVideo(),
-                        card(application));
+                        card(application), ModerationCard.verdict(decision, explanation, percent));
             });
+        } catch (OptimisticLockingFailureException e) {
+            kick();
+            return Outcome.fail("Заявка изменилась. Проверьте последнее сообщение");
         } catch (ResponseStatusException e) {
             // ролик решили на сайте или отозвали между показом и нажатием
             kick();
             return Outcome.fail(e.getReason() != null ? e.getReason() : "Ролик уже не ждёт модерации");
         }
         if (decided == null) {
-            return Outcome.fail("Заявка уже закрыта");
+            return Outcome.fail(replyId == null ? "Заявка уже закрыта" : "Подтверждение устарело");
         }
         if (decided.messageId() != null) {
             closeCard(decided.chatId(), decided.messageId(), decided.withVideo(), decided.card(),
-                    ModerationCard.verdict(decision, reason));
+                    decided.verdict());
         }
         kick();
-        return new Outcome(true, decision == ApplicationStatus.APPROVED ? "Принято" : "Отклонено");
+        return new Outcome(true, replyId != null ? "Принято со снижением"
+                : decision == ApplicationStatus.APPROVED ? "Принято" : "Отклонено");
     }
 
     /** Менеджер выбрал «Своя причина» — следующее его сообщение станет причиной отказа */
@@ -506,6 +585,7 @@ public class ModerationQueue {
             if (assignment == null) {
                 return false;
             }
+            assignment.resetInput();
             assignment.setAwaitingReason(awaiting);
             return true;
         }));
@@ -526,7 +606,8 @@ public class ModerationQueue {
     private ModerationAssignment ownActive(long assignmentId, long telegramId) {
         return assignments.findById(assignmentId)
                 .filter(ModerationAssignment::active)
-                .filter(a -> a.getModerator().getTelegramId() != null && a.getModerator().getTelegramId() == telegramId)
+                .filter(a -> a.getApplicationId() != null && a.getExpiresAt().isAfter(Instant.now()))
+                .filter(a -> a.getModerator().isEnabled() && a.getModerator().getTelegramId() != null && a.getModerator().getTelegramId() == telegramId)
                 .orElse(null);
     }
 

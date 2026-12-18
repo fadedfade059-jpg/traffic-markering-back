@@ -296,6 +296,55 @@ class ModerationBotTest {
 
     // ───────── кнопки под карточкой ─────────
 
+    private static JsonNode reductionText(String text) {
+        return JSON.valueToTree(Map.of("message", Map.of(
+                "chat", Map.of("id", CHAT, "type", "private"), "from", Map.of("id", TG),
+                "reply_to_message", Map.of("message_id", 51, "text", "Снижение выплаты\nОтветьте на это сообщение"),
+                "message_id", 52, "text", text)));
+    }
+
+    @Test
+    void reductionPromptIsBoundToTelegramMessage() {
+        when(queue.ownsActive(5L, TG)).thenReturn(true);
+        when(client.sendMessage(eq(CHAT), contains("Снижение выплаты"), any(), eq(MSG)))
+                .thenReturn(json("{\"message_id\":51}"));
+        when(queue.beginReduction(5L, TG, 51L)).thenReturn(true);
+        bot.handle(button("cut:5"));
+        verify(queue).beginReduction(5L, TG, 51L);
+        bot.handle(button("cut:9"));
+        verify(client).answerCallback("cb-1", "Заявка уже закрыта");
+    }
+
+    @Test
+    void reductionPreviewEscapesReasonAndNeedsConfirmation() {
+        var draft = new ModerationQueue.Reduction(5L, "ABC", 52, 20, "Нет <звука>", 750L, 600L, true);
+        when(queue.previewReduction(TG, 51, 52, 20, "Нет <звука>")).thenReturn(Optional.of(draft));
+        bot.handle(reductionText("20% Нет <звука>"));
+        assertThat(lastReply()).contains("ABC", "20%", "7,50\u00a0$ → 6\u00a0$", "при зачёте надбавок",
+                "Нет &lt;звука&gt;").doesNotContain("Нет <звука>");
+        verify(queue, never()).confirmReduction(anyLong(), anyLong(), anyLong());
+        assertThat(ModerationCard.reductionKeyboard(draft).toString()).contains("apply:5:52", "cancel:5:52");
+        when(queue.confirmReduction(5, TG, 52)).thenReturn(new ModerationQueue.Outcome(true, "Принято со снижением"));
+        bot.handle(button("apply:5:52"));
+        verify(client).answerCallback("cb-1", "Принято со снижением");
+    }
+
+    @Test
+    void invalidReductionNeverTurnsIntoRejection() {
+        for (String invalid : List.of("0 причина", "-5 причина", "100% причина", "20%", "15 " + "x".repeat(501))) {
+            bot.handle(reductionText(invalid));
+        }
+        verifyNoInteractions(queue);
+    }
+
+    @Test
+    void cancelReductionLeavesTheApplicationOpen() {
+        when(queue.cancelReduction(5, TG, 52)).thenReturn(true);
+        bot.handle(button("cancel:5:52"));
+        assertThat(lastEdit()).contains("Снижение отменено");
+        verify(queue, never()).decide(anyLong(), anyLong(), any(), any());
+    }
+
     @Test
     @DisplayName("«Принять» — решение и всплывашка")
     void approveButton() {
