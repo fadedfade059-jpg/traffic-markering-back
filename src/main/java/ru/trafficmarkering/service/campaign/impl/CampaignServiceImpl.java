@@ -23,6 +23,7 @@ import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.campaign.CampaignTopic;
 import ru.trafficmarkering.model.campaign.MaterialKind;
 import ru.trafficmarkering.model.campaign.PaymentModel;
+import ru.trafficmarkering.model.campaign.ViewRegion;
 import ru.trafficmarkering.model.profile.CustomerProfile;
 import ru.trafficmarkering.repository.CampaignDeleter;
 import ru.trafficmarkering.repository.GetterApplication;
@@ -99,6 +100,7 @@ class CampaignServiceImpl implements CampaignService {
                 .publicId(PublicIdGenerator.generateUnique(getterCampaign::existsByPublicId))
                 .customer(customer)
                 .platforms(EnumSet.copyOf(Platform.acceptingVideos()))
+                .viewRegion(ViewRegion.WORLD)
                 .spentKopecks(0L)
                 .status(CampaignStatus.DRAFT)
                 .build());
@@ -311,6 +313,9 @@ class CampaignServiceImpl implements CampaignService {
         campaign.setBudgetKopecks(request.getBudgetKopecks());
         campaign.getPlatforms().clear();
         campaign.getPlatforms().addAll(requireAcceptingVideos(request.getPlatforms()));
+        if (request.getViewRegion() != null) {
+            campaign.setViewRegion(request.getViewRegion());
+        }
         campaign.setMinVideoSeconds(request.getMinVideoSeconds());
         campaign.setMinPaidViews(request.getMinPaidViews());
         campaign.setMaxPaidViews(requireMaxNotBelowMin(request.getMinPaidViews(), request.getMaxPaidViews()));

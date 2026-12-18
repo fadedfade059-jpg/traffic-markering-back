@@ -15,6 +15,7 @@ import lombok.NoArgsConstructor;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.campaign.PaymentModel;
+import ru.trafficmarkering.model.campaign.ViewRegion;
 
 import java.time.Instant;
 import java.util.List;
@@ -62,6 +63,11 @@ public class CampaignCreateUpdateRequestDTO {
     @Schema(description = "Площадки, с которых заказчик принимает ролики: INSTAGRAM, TIKTOK, YOUTUBE_SHORTS; "
             + "для запуска нужна хотя бы одна", example = "[\"TIKTOK\", \"YOUTUBE_SHORTS\"]")
     private Set<Platform> platforms;
+
+    @Schema(description = "На какую аудиторию рассчитан оффер: CIS (СНГ), WORLD (весь мир); null — весь мир. "
+            + "Ориентир для креаторов: при подаче и в расчёте не проверяется, оплачиваются все просмотры",
+            example = "CIS")
+    private ViewRegion viewRegion;
 
     @Positive(message = "Минимальная длина ролика должна быть больше нуля")
     @Schema(description = "Минимальная длина ролика в секундах; null — без ограничения", example = "30")
