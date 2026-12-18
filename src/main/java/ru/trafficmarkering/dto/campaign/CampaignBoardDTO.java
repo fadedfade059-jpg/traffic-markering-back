@@ -21,6 +21,8 @@ public record CampaignBoardDTO(
         @Schema(description = "Уже начислено креаторам, в центах") Long spentKopecks,
         @Schema(description = "Остаток бюджета, в центах") Long remainingKopecks,
         @Schema(description = "Площадки, с которых принимаются ролики: INSTAGRAM, TIKTOK, YOUTUBE_SHORTS") List<String> platforms,
+        @Schema(description = "На какую аудиторию рассчитан оффер: CIS, WORLD; на оплату не влияет") String viewRegion,
+        @Schema(description = "Человекочитаемый регион аудитории", example = "СНГ") String viewRegionDescription,
         @Schema(description = "Минимальная длина ролика в секундах; null — без ограничения") Integer minVideoSeconds,
         @Schema(description = "Сколько просмотров должен набрать ролик, чтобы его оплатили; null — оплачиваются все") Long minPaidViews,
         @Schema(description = "Сколько просмотров одного ролика оплачивается максимум; null — без потолка") Long maxPaidViews,
@@ -39,7 +41,7 @@ public record CampaignBoardDTO(
     /** Карточка доски для гостя: без ФИО заказчика, общего бюджета с потраченным и числа откликов. */
     public CampaignBoardDTO forGuest() {
         return new CampaignBoardDTO(id, publicId, title, photoUrl, ratePerThousandKopecks, contentRates,
-                null, null, remainingKopecks, platforms,
+                null, null, remainingKopecks, platforms, viewRegion, viewRegionDescription,
                 minVideoSeconds, minPaidViews, maxPaidViews, maxVideosPerCreator, startsAt, endsAt, materialsCount, paymentModel,
                 linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, null, customerCompany, null, createdAt);
     }
@@ -66,6 +68,8 @@ public record CampaignBoardDTO(
                 campaign.getSpentKopecks(),
                 campaign.remainingKopecks(),
                 campaign.getPlatforms().stream().sorted().map(Platform::name).toList(),
+                campaign.viewRegion().name(),
+                campaign.viewRegion().getDescription(),
                 campaign.getMinVideoSeconds(),
                 campaign.getMinPaidViews(),
                 campaign.getMaxPaidViews(),

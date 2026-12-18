@@ -18,8 +18,9 @@ class TechApiBusinessTest extends CreatorFlowSupport {
     @Test
     void analyzerPostsViewsWithGeographyAndHistoryKeepsEverySnapshot() {
         Actor customer = fundedCustomer(FUNDS);
-        // Регион просмотров больше не учитывается: старый клиент может его прислать, он игнорируется
+        // Регион оффера сохраняется, но на оплату не влияет: географию автоматически не проверяем
         UUID campaignId = launchCampaign(customer, Map.of("viewRegion", "CIS"));
+        assertThat(stringColumn("select view_region from campaign where id = ?", campaignId)).isEqualTo("CIS");
         Actor creator = newCreator();
         UUID applicationId = submittedApplication(creator, campaignId);
         decide(customer, applicationId, "APPROVED", null).andExpect(status().isOk());
