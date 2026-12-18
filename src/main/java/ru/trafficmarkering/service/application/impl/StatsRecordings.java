@@ -8,7 +8,7 @@ import ru.trafficmarkering.controller.FileController;
  * Запись экрана со статистикой ролика: креатор показывает аналитику площадки (просмотры, география, возраст),
  * менеджер сверяет её с роликом и видит, не накручены ли просмотры.
  */
-final class StatsRecordings {
+public final class StatsRecordings {
 
     static final String REQUIRED = "Приложите запись экрана со статистикой ролика: просмотры, география и возраст зрителей";
 
@@ -16,7 +16,7 @@ final class StatsRecordings {
     }
 
     /** Ключ записи — обязателен и только из загрузки записей статистики. */
-    static String requireKey(String value) {
+    public static String requireKey(String value) {
         String key = value == null || value.isBlank() ? null : value.trim();
         if (key == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, REQUIRED);
