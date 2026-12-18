@@ -8,6 +8,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class PayoutCalculatorTest {
 
     @Test
+    void afterReduction_roundsDownWithoutOverflowAndAllowsOnlyPartialReductions() {
+        assertEquals(101L, PayoutCalculator.afterReduction(101L, null));
+        assertEquals(75L, PayoutCalculator.afterReduction(101L, 25));
+        assertEquals(0L, PayoutCalculator.afterReduction(1L, 1));
+        assertEquals(Long.MAX_VALUE / 100, PayoutCalculator.afterReduction(Long.MAX_VALUE, 99));
+        assertThrows(IllegalArgumentException.class, () -> PayoutCalculator.afterReduction(100L, 0));
+        assertThrows(IllegalArgumentException.class, () -> PayoutCalculator.afterReduction(100L, 100));
+    }
+
+    @Test
     void accrual_wholeThousands() {
         // 10 000 просмотров по 350 $ за тысячу = 3 500 $
         assertEquals(3_500_00, PayoutCalculator.accrual(10_000, 350_00, Long.MAX_VALUE));

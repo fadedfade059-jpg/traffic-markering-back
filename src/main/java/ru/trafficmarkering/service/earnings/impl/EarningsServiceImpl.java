@@ -272,9 +272,8 @@ class EarningsServiceImpl implements EarningsService {
         if (!campaign.paysViews(views)) {
             return 0L;
         }
-        long maturedAccrual = Math.min(application.accrued(),
-                PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign), Long.MAX_VALUE));
-        return maturedAccrual - credited;
+        long gross = PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign), Long.MAX_VALUE);
+        return maturedAfterReduction(application, gross) - credited;
     }
 
     /**
@@ -301,10 +300,15 @@ class EarningsServiceImpl implements EarningsService {
         if (!campaign.paysViews(views)) {
             return 0L;
         }
-        long matured = Math.min(application.accrued(),
-                SnapshotPayout.reward(campaign.capPaidViews(views), application.creditableRate(),
-                        campaign.getMaxRewardPerVideoKopecks()));
-        return matured - credited;
+        long gross = SnapshotPayout.reward(campaign.capPaidViews(views), application.creditableRate(),
+                campaign.getMaxRewardPerVideoKopecks());
+        return maturedAfterReduction(application, gross) - credited;
+    }
+
+    private long maturedAfterReduction(Application application, long matured) {
+        // Лимит бюджета в accrued уже снижен. Процент применяем только к заново рассчитанной созревшей части.
+        return Math.min(application.accrued(),
+                PayoutCalculator.afterReduction(matured, application.getPayoutReductionPercent()));
     }
 
     private long minPayoutKopecks() {

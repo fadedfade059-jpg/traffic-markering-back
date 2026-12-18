@@ -15,6 +15,20 @@ public final class PayoutCalculator {
     private PayoutCalculator() {
     }
 
+    /** Снижение модератором: от суммы после всех лимитов, с округлением выплаты вниз до целого цента. */
+    public static long afterReduction(long amount, Integer percent) {
+        if (percent == null) {
+            return amount;
+        }
+        if (percent < 1 || percent > 99) {
+            throw new IllegalArgumentException("Снижение должно быть от 1 до 99 процентов");
+        }
+        return BigDecimal.valueOf(amount)
+                .multiply(BigDecimal.valueOf(100L - percent, 2))
+                .setScale(0, RoundingMode.DOWN)
+                .longValueExact();
+    }
+
     public static long accrual(long views, long ratePerThousandKopecks, long budgetRemainingKopecks) {
         if (views < 0) {
             throw new IllegalArgumentException("Просмотры не могут быть отрицательными: " + views);

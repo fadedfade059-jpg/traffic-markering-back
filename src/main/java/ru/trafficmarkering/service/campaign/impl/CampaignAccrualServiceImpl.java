@@ -100,10 +100,11 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
         }
         // Для снимка надбавки без отказа занимают бюджет до проверки размещения.
         long paid = campaign.capPaidViews(views);
-        return snapshot
+        long amount = snapshot
                 ? Math.min(remaining, SnapshotPayout.reward(paid, application.reservedRate(),
                         campaign.getMaxRewardPerVideoKopecks()))
                 : PayoutCalculator.accrual(paid, application.rateFor(campaign), remaining);
+        return PayoutCalculator.afterReduction(amount, application.getPayoutReductionPercent());
     }
 
     /** Новичкам и ограниченным креаторам оплачиваемые просмотры одного ролика режутся потолком. */

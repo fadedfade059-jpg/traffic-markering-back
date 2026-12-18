@@ -115,6 +115,45 @@ class CampaignAccrualServiceImplTest {
     }
 
     @Test
+    void recalculate_reducesAvailableAmountOnceAndReleasesRemainingBudget() {
+        Campaign campaign = campaign(100, 301);
+        Application first = application(ApplicationStatus.APPROVED, 1_000, 100);
+        Application reduced = application(ApplicationStatus.APPROVED, 5_000, 0);
+        reduced.setPayoutReductionPercent(25);
+        Application next = application(ApplicationStatus.PENDING, 1_000, 0);
+        next.setCampaign(campaign);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
+                .thenReturn(List.of(first, reduced, next));
+
+        assertEquals(51L, service.previewApproval(next));
+        next.setStatus(ApplicationStatus.APPROVED);
+        service.recalculate(campaign);
+        service.recalculate(campaign);
+
+        assertEquals(150L, reduced.accrued());
+        assertEquals(51L, next.accrued());
+        assertEquals(301L, campaign.getSpentKopecks().longValue());
+        assertEquals(5_000L, reduced.totalViews());
+    }
+
+    @Test
+    void recalculate_snapshotReductionSurvivesBonusChangesAndVideoCap() {
+        Campaign campaign = snapshotCampaign(10_000_00);
+        campaign.setMaxRewardPerVideoKopecks(700_00L);
+        Application work = snapshotWork(ApplicationStatus.APPROVED, 10_000);
+        work.setPayoutReductionPercent(20);
+        work.link().setState(PlacementState.PENDING);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(work));
+
+        service.recalculate(campaign);
+        assertEquals(560_00L, work.accrued());
+        work.link().setState(PlacementState.REJECTED);
+        service.recalculate(campaign);
+        assertEquals(400_00L, work.accrued());
+        assertEquals(400_00L, campaign.getSpentKopecks().longValue());
+    }
+
+    @Test
     void recalculate_zeroesConfirmedFraud() {
         // Накрутка распознана: заказчик за ботов не платит, бюджет освобождается для следующих
         Campaign campaign = campaign(350_00, 1_000_00);

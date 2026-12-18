@@ -447,6 +447,49 @@ class EarningsServiceImplTest {
     }
 
     @Test
+    void creditAccrued_reducesOnlyMaturedViewsAndNeverReducesTheBudgetCapTwice() {
+        ReflectionTestUtils.setField(service, "holdDays", 7);
+        Campaign campaign = campaign();
+        campaign.setRatePerThousandKopecks(100L);
+        // Бюджет ограничил начисление до 200 центов, модератор снизил его на 25% до 150.
+        Application work = application(campaign, 150L, 0L);
+        work.setPayoutReductionPercent(25);
+        Instant now = Instant.now();
+        when(getterViewSnapshot.getByApplicationId(work.getId()))
+                .thenReturn(List.of(snapshot(work, now, 3_000), snapshot(work, now.minus(Duration.ofDays(8)), 1_000)))
+                .thenReturn(List.of(snapshot(work, now.minus(Duration.ofDays(8)), 3_000)));
+        when(getterApplication.getCreditable()).thenReturn(List.of(work));
+
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(work.getCreditedKopecks()).isEqualTo(75L);
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(work.getCreditedKopecks()).isEqualTo(150L);
+        assertThat(service.creditAccrued()).isZero();
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 150L);
+    }
+
+    @Test
+    void creditAccrued_reducesSnapshotBaseAndOnlyEarnedBonuses() {
+        ReflectionTestUtils.setField(service, "holdDays", 7);
+        Campaign campaign = campaign();
+        campaign.setPaymentModel(PaymentModel.SNAPSHOT);
+        Application work = application(campaign, 640_00L, 0L);
+        work.setPayoutReductionPercent(20);
+        ApplicationViewSnapshot billing = snapshot(work, Instant.now().minus(Duration.ofDays(8)), 10_000L);
+        submitted(work, billing, 10_000L);
+        work.link().setState(PlacementState.VERIFIED);
+        when(getterViewSnapshot.getByApplicationId(work.getId())).thenReturn(List.of(billing));
+        when(getterApplication.getCreditable()).thenReturn(List.of(work));
+
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(work.getCreditedKopecks()).isEqualTo(400_00L);
+        work.link().setState(PlacementState.EARNED);
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(work.getCreditedKopecks()).isEqualTo(640_00L);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 640_00L);
+    }
+
+    @Test
     void creditAccruedPaysOnlyViewsOlderThanHoldWindow() {
         // Ставка 100 $ за тысячу: неделю назад было 10 000 просмотров, сейчас 30 000 —
         // созрело только 1 000 $, остальное подождёт
