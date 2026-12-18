@@ -11,13 +11,16 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
+import ru.trafficmarkering.dto.moderation.ModerationMemoDTO;
 import ru.trafficmarkering.service.application.ApplicationService;
+import ru.trafficmarkering.service.moderation.ModerationMemoService;
 
 import java.util.List;
 import java.util.Map;
@@ -31,6 +34,20 @@ import java.util.stream.Collectors;
 public class AdminModerationController {
 
     private final ApplicationService applicationService;
+    private final ModerationMemoService memoService;
+
+    @Operation(summary = "Памятка для модераторов по объявлению", security = @SecurityRequirement(name = "Bearer"))
+    @GetMapping("/campaigns/{id}/memo")
+    public ModerationMemoDTO memo(@PathVariable("id") UUID id) {
+        return memoService.get(id);
+    }
+
+    @Operation(summary = "Задать или очистить памятку без изменения публичного описания",
+            security = @SecurityRequirement(name = "Bearer"))
+    @PutMapping("/campaigns/{id}/memo")
+    public ModerationMemoDTO updateMemo(@PathVariable("id") UUID id, @Valid @RequestBody ModerationMemoDTO request) {
+        return memoService.update(id, request);
+    }
 
     @Operation(summary = "Очередь модерации",
             description = "Отклики с приложенным роликом, по которым ещё нет решения. Старые сверху",

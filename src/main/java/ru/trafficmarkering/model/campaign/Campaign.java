@@ -67,6 +67,11 @@ public class Campaign {
     @Column(columnDefinition = "TEXT")
     private String description;
 
+    /** Памятка для модераторов не входит в публичное описание и в формы заказчика. */
+    @ToString.Exclude
+    @Column(name = "moderation_memo", length = 500)
+    private String moderationMemo;
+
     @Column(name = "photo_key", length = 512)
     private String photoKey;
 
