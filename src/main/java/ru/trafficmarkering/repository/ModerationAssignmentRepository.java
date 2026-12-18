@@ -66,6 +66,25 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
                                                                     Collection<ModerationAssignment.Status> statuses,
                                                                     Instant since);
 
+    /** Все офферы креатора, включая решения с сайта. Один ролик входит в одну категорию. */
+    @Query(value = """
+            SELECT count(*) FILTER (WHERE status IN ('APPROVED','COMPLETED')
+                                          AND payout_reduction_percent IS NULL) AS approved,
+                   count(*) FILTER (WHERE status = 'REJECTED') AS rejected,
+                   count(*) FILTER (WHERE status IN ('APPROVED','COMPLETED')
+                                          AND payout_reduction_percent IS NOT NULL) AS reduced
+            FROM application WHERE creator_id = :creatorId AND id <> :currentId
+            """, nativeQuery = true)
+    CreatorHistory creatorHistory(@Param("creatorId") Long creatorId, @Param("currentId") UUID currentId);
+
+    interface CreatorHistory {
+        long getApproved();
+
+        long getRejected();
+
+        long getReduced();
+    }
+
     interface ModeratorTally {
         Long getModeratorId();
 

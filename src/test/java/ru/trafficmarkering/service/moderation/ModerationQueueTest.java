@@ -129,7 +129,7 @@ class ModerationQueueTest {
     }
 
     private ModerationQueue.Claim claim(String fileId) {
-        ModerationCard.Data card = ModerationCard.Data.of(application(UUID.randomUUID(), ApplicationStatus.PENDING), 0);
+        ModerationCard.Data card = ModerationCard.Data.of(application(UUID.randomUUID(), ApplicationStatus.PENDING), 0, null);
         return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, card, Platform.TIKTOK,
                 "https://www.tiktok.com/@anya/video/1", fileId, null, null);
     }
@@ -555,7 +555,7 @@ class ModerationQueueTest {
     private ModerationQueue.Claim claimWithStats(String statsFileId) {
         Application application = application(UUID.randomUUID(), ApplicationStatus.PENDING);
         application.setStatsRecordingKey("stats-recordings/s.mp4");
-        return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, ModerationCard.Data.of(application, 0),
+        return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, ModerationCard.Data.of(application, 0, null),
                 Platform.TIKTOK, "https://www.tiktok.com/@anya/video/1", "FILE-1",
                 "https://storage.example/stats.mp4?sig=1", statsFileId);
     }

@@ -266,7 +266,9 @@ public class ModerationQueue {
     private ModerationCard.Data card(Application application) {
         long payout = application.getStatus() == ApplicationStatus.PENDING
                 ? accrual.previewApproval(application) : application.accrued();
-        return ModerationCard.Data.of(application, payout);
+        var history = assignments.creatorHistory(application.getCreator().getId(), application.getId());
+        return ModerationCard.Data.of(application, payout, history == null ? null : new ModerationCard.History(
+                history.getApproved(), history.getRejected(), history.getReduced()));
     }
 
     private void sendAsync(Claim claim) {

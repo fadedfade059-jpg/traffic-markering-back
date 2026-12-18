@@ -35,12 +35,15 @@ final class ModerationCard {
             "Низкое качество ролика",
             "Запрещённый контент");
 
+    record History(long approved, long rejected, long reduced) {
+    }
+
     /** Всё, что нужно для подписи, — снимается в транзакции, дальше работаем без JPA */
     record Data(String publicId, String campaignTitle, String memo, String creatorName, String platform,
                 String videoUrl, String contentTopic, Long rateKopecks, FraudStatus fraudStatus, int fraudScore,
-                String statsRecordingKey, Long views, long payout, boolean conditionalBonuses) {
+                String statsRecordingKey, Long views, long payout, boolean conditionalBonuses, History history) {
 
-        static Data of(Application application, long payout) {
+        static Data of(Application application, long payout, History history) {
             Campaign campaign = application.getCampaign();
             boolean snapshot = application.submittedBySnapshot();
             Long views = application.getViews();
@@ -55,7 +58,7 @@ final class ModerationCard {
                     application.getVideoUrl(), application.getContentTopic(),
                     snapshot ? application.reservedRate() : application.rateFor(campaign),
                     application.fraudStatus(), application.fraudScoreValue(), application.getStatsRecordingKey(),
-                    views, payout, snapshot && application.reservedRate() > application.creditableRate());
+                    views, payout, snapshot && application.reservedRate() > application.creditableRate(), history);
         }
     }
 
@@ -107,6 +110,11 @@ final class ModerationCard {
                 head.append(" с надбавками");
             }
             head.append('\n');
+        }
+        if (data.history() != null) {
+            head.append("История креатора: ").append(data.history().approved()).append(" одобрено · ")
+                    .append(data.history().rejected()).append(" отклонено · ")
+                    .append(data.history().reduced()).append(" со снижением\n");
         }
         if (data.fraudStatus() != null && data.fraudStatus() != FraudStatus.CLEAN && data.fraudStatus() != FraudStatus.VERIFIED) {
             head.append("⚠️ Антифрод: ").append(escape(data.fraudStatus().getDescription()))

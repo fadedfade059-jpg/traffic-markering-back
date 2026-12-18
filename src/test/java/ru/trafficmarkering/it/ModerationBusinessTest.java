@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.service.moderation.ModerationQueue;
 import ru.trafficmarkering.service.moderation.ModeratorRoster;
 
@@ -36,6 +37,30 @@ class ModerationBusinessTest extends BusinessTest {
 
     @Autowired
     private ModeratorRoster roster;
+
+    @Autowired
+    private ModerationAssignmentRepository assignments;
+
+    @Test
+    void creatorHistoryCountsDecisionsOnceAndOmitsCurrentVideo() {
+        UUID current = pendingApplication("История автора");
+        long creator = jdbc.queryForObject("select creator_id from application where id = ?", Long.class, current);
+        jdbc.update("update application set status = 'APPROVED' where id = ?", current);
+        for (String status : List.of("APPROVED", "COMPLETED", "REJECTED", "PENDING", "IN_PROGRESS", "REDUCED")) {
+            boolean reduced = status.equals("REDUCED");
+            jdbc.update("""
+                    insert into application (id, public_id, campaign_id, creator_id, status, created_at, updated_at,
+                                             payout_reduction_percent, payout_reduction_reason, platform, video_url, video_key)
+                    select ?, ?, campaign_id, creator_id, ?, now(), now(), ?, ?, platform, video_url, gen_random_uuid()::text
+                    from application where id = ?
+                    """, UUID.randomUUID(), publicId(), reduced ? "COMPLETED" : status,
+                    reduced ? 20 : null, reduced ? "Без звука" : null, current);
+        }
+        var counts = assignments.creatorHistory(creator, current);
+        assertThat(counts.getApproved()).isEqualTo(2);
+        assertThat(counts.getRejected()).isOne();
+        assertThat(counts.getReduced()).isOne();
+    }
 
     // ── данные ──────────────────────────────────────────────────────────────────
 
