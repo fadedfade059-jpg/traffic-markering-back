@@ -54,6 +54,67 @@ class CampaignAccrualServiceImplTest {
     }
 
     @Test
+    void previewApproval_respectsSubmissionOrderAndDoesNotMutateBalances() {
+        Campaign campaign = campaign(100, 500);
+        campaign.setSpentKopecks(500L);
+        Application first = application(ApplicationStatus.COMPLETED, 2_000, 200);
+        Application pending = application(ApplicationStatus.PENDING, 4_000, 0);
+        pending.setCampaign(campaign);
+        Application last = application(ApplicationStatus.APPROVED, 3_000, 300);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
+                .thenReturn(List.of(first, pending, last));
+
+        assertEquals(300L, service.previewApproval(pending));
+        assertEquals(0L, pending.accrued());
+        assertEquals(ApplicationStatus.PENDING, pending.getStatus());
+        assertEquals(300L, last.accrued());
+        assertEquals(500L, campaign.getSpentKopecks().longValue());
+        verify(saverApplication, never()).save(any());
+        verify(saverCampaign, never()).save(any());
+
+        pending.setStatus(ApplicationStatus.APPROVED);
+        service.recalculate(campaign);
+        assertEquals(300L, pending.accrued());
+        assertEquals(0L, last.accrued());
+    }
+
+    @Test
+    void previewApproval_appliesTopicRateTrustThresholdAndFraudRules() {
+        Campaign campaign = campaign(500, 10_000);
+        campaign.setMinPaidViews(1_000L);
+        fraudProperties.setNewCreatorMaxPayableViews(2_000L);
+        when(creatorTrustService.levelsOf(any())).thenReturn(Map.of());
+        Application pending = application(ApplicationStatus.PENDING, 999, 0);
+        pending.setCampaign(campaign);
+        pending.setBaseRateKopecks(60L);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(pending));
+
+        assertEquals(0L, service.previewApproval(pending));
+        pending.setViews(30_000L);
+        assertEquals(120L, service.previewApproval(pending));
+        pending.setFraudStatus(FraudStatus.FRAUD);
+        assertEquals(0L, service.previewApproval(pending));
+    }
+
+    @Test
+    void previewApproval_snapshotUsesFrozenViewsBonusesAndCaps() {
+        Campaign campaign = snapshotCampaign(100_000_00);
+        campaign.setMaxPaidViews(4_000L);
+        campaign.setMaxRewardPerVideoKopecks(300_00L);
+        Application pending = snapshotWork(ApplicationStatus.PENDING, 3_000);
+        pending.setCampaign(campaign);
+        pending.setViews(50_000L);
+        pending.link().setState(PlacementState.PENDING);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(pending));
+
+        assertEquals(240_00L, service.previewApproval(pending));
+        pending.setBillingViews(10_000L);
+        assertEquals(300_00L, service.previewApproval(pending));
+        pending.link().setState(PlacementState.REJECTED);
+        assertEquals(200_00L, service.previewApproval(pending));
+    }
+
+    @Test
     void recalculate_zeroesConfirmedFraud() {
         // Накрутка распознана: заказчик за ботов не платит, бюджет освобождается для следующих
         Campaign campaign = campaign(350_00, 1_000_00);

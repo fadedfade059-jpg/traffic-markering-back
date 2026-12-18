@@ -37,37 +37,37 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     private final GetterCampaign getterCampaign;
 
     @Override
+    @Transactional(readOnly = true)
+    public long previewApproval(Application candidate) {
+        Campaign campaign = candidate.getCampaign();
+        List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
+        Map<Long, TrustLevel> trust = trustLevels(applications);
+        // Текущий spent включает и более поздние ролики. При одобрении у этой заявки приоритет перед ними.
+        long remaining = campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
+        for (Application application : applications) {
+            if (application.getId().equals(candidate.getId())) {
+                return candidate.fraudStatus().blocksAccrual() ? 0L : reward(campaign, candidate, trust, remaining);
+            }
+            if (application.isAccruable()) {
+                remaining -= reward(campaign, application, trust, remaining);
+            }
+        }
+        return 0L;
+    }
+
+    @Override
     @Transactional
     public void recalculate(Campaign campaign) {
         long budget = campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
         long spent = 0L;
 
         List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
-        Map<Long, TrustLevel> trust = creatorTrustService.levelsOf(
-                applications.stream().map(application -> application.getCreator().getId()).distinct().toList());
+        Map<Long, TrustLevel> trust = trustLevels(applications);
 
         // Порядок важен: бюджет достаётся тем, кто откликнулся раньше
         for (Application application : applications) {
-            long accrued = 0L;
-            if (application.submittedBySnapshot()) {
-                // «Ссылка и промокод»: просмотры и ставки зафиксированы при подаче, надбавки без отказа занимают бюджет
-                if (application.isAccruable() && campaign.paysViews(application.billingViewsValue())) {
-                    long reward = SnapshotPayout.reward(campaign.capPaidViews(application.billingViewsValue()),
-                            application.reservedRate(),
-                            campaign.getMaxRewardPerVideoKopecks());
-                    accrued = Math.min(reward, Math.max(0L, budget - spent));
-                    spent += accrued;
-                }
-            } else {
-                long views = payableViews(application,
-                        trust.getOrDefault(application.getCreator().getId(), TrustLevel.NEW));
-                // isAccruable учитывает и статус отклика, и вердикт антифрода: за накрутку не платим
-                if (application.isAccruable() && campaign.paysViews(views)) {
-                    accrued = PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign),
-                            budget - spent);
-                    spent += accrued;
-                }
-            }
+            long accrued = application.isAccruable() ? reward(campaign, application, trust, budget - spent) : 0L;
+            spent += accrued;
             // Неодобренным (PENDING, REJECTED) начисление обнуляем: отклик мог быть одобрен,
             // а потом отклонён — старая сумма не должна висеть на нём и в бюджете
             if (!Objects.equals(application.getAccruedKopecks(), accrued)) {
@@ -84,6 +84,26 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     @Transactional
     public void recalculate(UUID campaignId) {
         getterCampaign.getById(campaignId).ifPresent(this::recalculate);
+    }
+
+    private Map<Long, TrustLevel> trustLevels(List<Application> applications) {
+        return creatorTrustService.levelsOf(
+                applications.stream().map(application -> application.getCreator().getId()).distinct().toList());
+    }
+
+    private long reward(Campaign campaign, Application application, Map<Long, TrustLevel> trust, long remaining) {
+        boolean snapshot = application.submittedBySnapshot();
+        long views = snapshot ? application.billingViewsValue()
+                : payableViews(application, trust.getOrDefault(application.getCreator().getId(), TrustLevel.NEW));
+        if (remaining <= 0 || !campaign.paysViews(views)) {
+            return 0L;
+        }
+        // Для снимка надбавки без отказа занимают бюджет до проверки размещения.
+        long paid = campaign.capPaidViews(views);
+        return snapshot
+                ? Math.min(remaining, SnapshotPayout.reward(paid, application.reservedRate(),
+                        campaign.getMaxRewardPerVideoKopecks()))
+                : PayoutCalculator.accrual(paid, application.rateFor(campaign), remaining);
     }
 
     /** Новичкам и ограниченным креаторам оплачиваемые просмотры одного ролика режутся потолком. */

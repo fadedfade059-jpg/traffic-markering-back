@@ -1,10 +1,14 @@
 package ru.trafficmarkering.service.campaign;
 
+import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.campaign.Campaign;
 
 import java.util.UUID;
 
 public interface CampaignAccrualService {
+
+    /** Сколько начислили бы при одобрении сейчас, в центах. Не резервирует бюджет. */
+    long previewApproval(Application application);
 
     /**
      * Пересчитывает начисления по всему объявлению целиком и записывает spentKopecks.
