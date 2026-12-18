@@ -15,13 +15,25 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
 
     List<ModerationAssignment> findByStatus(ModerationAssignment.Status status);
 
+    @Query("SELECT m FROM ModerationAssignment m JOIN FETCH m.moderator "
+            + "WHERE m.trialOwnerId = :owner ORDER BY m.id DESC")
+    List<ModerationAssignment> trials(@Param("owner") Long owner, org.springframework.data.domain.Pageable pageable);
+
+    @Query(value = """
+            SELECT count(*) FILTER (WHERE decision = 'APPROVED' AND payout_reduction_percent IS NULL) AS approved,
+                   count(*) FILTER (WHERE decision = 'REJECTED') AS rejected,
+                   count(*) FILTER (WHERE decision = 'APPROVED' AND payout_reduction_percent IS NOT NULL) AS reduced
+            FROM moderation_assignment WHERE trial_owner_id = :owner AND status = 'DECIDED' AND id <> :currentId
+            """, nativeQuery = true)
+    CreatorHistory trialHistory(@Param("owner") Long owner, @Param("currentId") Long currentId);
+
     /** Журнал решений, свежие сверху — для выборочной перепроверки */
-    @Query("SELECT m FROM ModerationAssignment m JOIN FETCH m.moderator WHERE m.status = :status ORDER BY m.closedAt DESC")
+    @Query("SELECT m FROM ModerationAssignment m JOIN FETCH m.moderator WHERE m.trialOwnerId IS NULL AND m.status = :status ORDER BY m.closedAt DESC")
     List<ModerationAssignment> findClosed(@Param("status") ModerationAssignment.Status status,
                                           org.springframework.data.domain.Pageable pageable);
 
     @Query("SELECT m FROM ModerationAssignment m JOIN FETCH m.moderator WHERE m.status = :status "
-            + "AND m.moderator.username = :username ORDER BY m.closedAt DESC")
+            + "AND m.trialOwnerId IS NULL AND m.moderator.username = :username ORDER BY m.closedAt DESC")
     List<ModerationAssignment> findClosedBy(@Param("status") ModerationAssignment.Status status,
                                             @Param("username") String username,
                                             org.springframework.data.domain.Pageable pageable);
@@ -59,12 +71,15 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
     long countWaiting();
 
     @Query("SELECT m.moderator.id AS moderatorId, m.status AS status, m.decision AS decision, count(m) AS total "
-            + "FROM ModerationAssignment m WHERE m.closedAt >= :since GROUP BY m.moderator.id, m.status, m.decision")
+            + "FROM ModerationAssignment m WHERE m.trialOwnerId IS NULL AND m.closedAt >= :since "
+            + "GROUP BY m.moderator.id, m.status, m.decision")
     List<ModeratorTally> tallySince(@Param("since") Instant since);
 
-    long countByModeratorIdAndStatusInAndClosedAtGreaterThanEqual(Long moderatorId,
-                                                                    Collection<ModerationAssignment.Status> statuses,
-                                                                    Instant since);
+    @Query("SELECT count(m) FROM ModerationAssignment m WHERE m.trialOwnerId IS NULL "
+            + "AND m.moderator.id = :moderatorId AND m.status IN :statuses AND m.closedAt >= :since")
+    long countByModeratorIdAndStatusInAndClosedAtGreaterThanEqual(
+            @Param("moderatorId") Long moderatorId, @Param("statuses") Collection<ModerationAssignment.Status> statuses,
+            @Param("since") Instant since);
 
     /** Все офферы креатора, включая решения с сайта. Один ролик входит в одну категорию. */
     @Query(value = """

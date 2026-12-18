@@ -22,6 +22,7 @@ import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.moderation.ModerationAssignment;
 import ru.trafficmarkering.model.moderation.ModerationAssignment.Status;
+import ru.trafficmarkering.model.moderation.ModerationTrial;
 import ru.trafficmarkering.model.moderation.Moderator;
 import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.ModerationAssignmentRepository;
@@ -794,6 +795,25 @@ class ModerationQueueTest {
     }
 
     // ───────── решения менеджера ─────────
+
+    @Test
+    void cancellationDuringDownloadSkipsTelegramAndCleansUp() {
+        ModerationAssignment active = assignment(moderator(), null);
+        active.setTrial(new ModerationTrial(null, "Без оффера", null, null,
+                "https://youtu.be/abcd1234", Platform.YOUTUBE_SHORTS, null, 1000L, 100L, 100L));
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        var file = Path.of("cancelled.mp4");
+        when(fetcher.fetch(any(), anyString())).thenAnswer(ignore -> {
+            active.close(Status.CANCELLED, Instant.now());
+            return Optional.of(file);
+        });
+        queue.send(new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, ModerationCard.Data.trial(active, null),
+                active.getTrial().platform(), active.getTrial().videoUrl(), null, null, null));
+
+        verify(fetcher).cleanup(file);
+        verifyNoInteractions(client, applicationService);
+        assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
+    }
 
     @Test
     void expiredDraftCannotBeAppliedBeforeDispatcherRuns() {

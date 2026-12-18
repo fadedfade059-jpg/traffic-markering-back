@@ -17,7 +17,10 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.util.PayoutCalculator;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -53,7 +56,18 @@ public class ModerationAssignment {
     @Version
     private Long version;
 
-    /** null — отклик удалён; publicId остаётся для истории */
+    @Column(name = "trial_owner_id")
+    private Long trialOwnerId;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private ModerationTrial trial;
+
+    public boolean isTrial() {
+        return trial != null;
+    }
+
+    /** null — тест или отклик удалён; publicId остаётся для истории */
     @Column(name = "application_id")
     private UUID applicationId;
 
@@ -117,6 +131,15 @@ public class ModerationAssignment {
 
     @Column(name = "closed_at")
     private Instant closedAt;
+
+    /** Поле снижения до подтверждения — черновик, не показываем его как итог. */
+    public long trialPayout() {
+        if (status != Status.DECIDED) {
+            return trial.payoutKopecks();
+        }
+        return decision == ApplicationStatus.APPROVED
+                ? PayoutCalculator.afterReduction(trial.payoutKopecks(), payoutReductionPercent) : 0L;
+    }
 
     public boolean active() {
         return status == Status.ACTIVE;

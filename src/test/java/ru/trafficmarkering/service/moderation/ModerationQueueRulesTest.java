@@ -79,7 +79,7 @@ class ModerationQueueRulesTest {
     void captionFitsTelegramLimit() {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания ".repeat(20), "Требование ".repeat(300),
                 "Креатор", "TikTok", "https://www.tiktok.com/@user/video/1234567890123456789", "Юмор", 15_000L,
-                FraudStatus.SUSPICIOUS, 40, "stats-recordings/s.mp4", 12500L, 750L, false, new ModerationCard.History(10, 4, 2));
+                FraudStatus.SUSPICIOUS, 40, "stats-recordings/s.mp4", 12500L, 750L, false, new ModerationCard.History(10, 4, 2), false);
         String text = ModerationCard.text(data, Instant.parse("2026-11-26T11:35:00Z"), ZoneOffset.ofHours(3), true);
         String visible = text.replaceAll("<[^>]+>", "").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
         assertTrue(visible.length() <= ModerationCard.CAPTION_LIMIT, "длина подписи " + visible.length());
@@ -115,7 +115,7 @@ class ModerationQueueRulesTest {
     @Test
     void closedCardDropsDeadlineAndShowsVerdict() {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания", null, "Креатор", "TikTok",
-                "https://www.tiktok.com/@user/video/1", null, null, FraudStatus.CLEAN, 0, null, null, 0L, false, null);
+                "https://www.tiktok.com/@user/video/1", null, null, FraudStatus.CLEAN, 0, null, null, 0L, false, null, false);
         String closed = ModerationCard.closed(data, true, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>", null));
         assertFalse(closed.contains("Ответьте до"));
         assertTrue(closed.endsWith("❌ <b>Отклонено</b>: Нет &lt;интеграции&gt;"));

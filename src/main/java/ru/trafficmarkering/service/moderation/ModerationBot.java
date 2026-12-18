@@ -151,6 +151,10 @@ public class ModerationBot {
             }
             Optional<Long> awaiting = queue.awaitingReason(from.path("id").asLong());
             if (awaiting.isPresent()) {
+                if (prompt.isObject() && !prompt.path("text").asText("").endsWith("Заявка №" + awaiting.get())) {
+                    reply(chatId, "Ответьте на запрос причины по текущей заявке.", null);
+                    return;
+                }
                 String reason = text.length() > REASON_MAX ? text.substring(0, REASON_MAX) : text;
                 ModerationQueue.Outcome outcome = queue.decide(awaiting.get(), from.path("id").asLong(),
                         ApplicationStatus.REJECTED, reason);
@@ -297,7 +301,7 @@ public class ModerationBot {
                 case "rt" -> {
                     if (queue.awaitReason(Long.parseLong(parts[1]), telegramId, true)) {
                         client().answerCallback(callbackId, null);
-                        client().sendMessage(chatId, "✍️ Напишите причину отказа одним сообщением — её увидит креатор.",
+                        client().sendMessage(chatId, "✍️ Напишите причину отказа одним сообщением.\nЗаявка №" + parts[1],
                                 Map.of("force_reply", true, "input_field_placeholder", "Причина отказа"), messageId);
                     } else {
                         client().answerCallback(callbackId, "Заявка уже закрыта");

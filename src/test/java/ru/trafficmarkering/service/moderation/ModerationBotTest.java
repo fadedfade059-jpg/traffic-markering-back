@@ -296,6 +296,17 @@ class ModerationBotTest {
 
     // ───────── кнопки под карточкой ─────────
 
+    @Test
+    void replyToCancelledTrialCannotRejectNextVideo() {
+        when(queue.awaitingReason(TG)).thenReturn(Optional.of(11L));
+        bot.handle(JSON.valueToTree(Map.of("message", Map.of(
+                "chat", Map.of("id", CHAT, "type", "private"), "from", Map.of("id", TG),
+                "reply_to_message", Map.of("text", "Напишите причину отказа.\nЗаявка №10"),
+                "text", "Ответ на старый тест"))));
+        verify(queue, never()).decide(anyLong(), anyLong(), any(), any());
+        assertThat(lastReply()).contains("текущей заявке");
+    }
+
     private static JsonNode reductionText(String text) {
         return JSON.valueToTree(Map.of("message", Map.of(
                 "chat", Map.of("id", CHAT, "type", "private"), "from", Map.of("id", TG),

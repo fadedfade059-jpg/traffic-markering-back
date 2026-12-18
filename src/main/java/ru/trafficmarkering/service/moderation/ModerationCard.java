@@ -4,6 +4,7 @@ import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.fraud.FraudStatus;
+import ru.trafficmarkering.model.moderation.ModerationAssignment;
 import ru.trafficmarkering.util.MoneyUtil;
 
 import java.time.Instant;
@@ -41,7 +42,16 @@ final class ModerationCard {
     /** Всё, что нужно для подписи, — снимается в транзакции, дальше работаем без JPA */
     record Data(String publicId, String campaignTitle, String memo, String creatorName, String platform,
                 String videoUrl, String contentTopic, Long rateKopecks, FraudStatus fraudStatus, int fraudScore,
-                String statsRecordingKey, Long views, long payout, boolean conditionalBonuses, History history) {
+                String statsRecordingKey, Long views, long payout, boolean conditionalBonuses, History history,
+                boolean trial) {
+
+        static Data trial(ModerationAssignment assignment, History history) {
+            var sample = assignment.getTrial();
+            return new Data(assignment.getApplicationPublicId(), sample.campaignTitle(), sample.memo(),
+                    "Тестовый креатор", sample.platform().getDescription(), sample.videoUrl(), sample.contentTopic(),
+                    sample.rateKopecks(), null, 0, sample.statsRecordingKey(), sample.views(), assignment.trialPayout(),
+                    false, history, true);
+        }
 
         static Data of(Application application, long payout, History history) {
             Campaign campaign = application.getCampaign();
@@ -58,7 +68,7 @@ final class ModerationCard {
                     application.getVideoUrl(), application.getContentTopic(),
                     snapshot ? application.reservedRate() : application.rateFor(campaign),
                     application.fraudStatus(), application.fraudScoreValue(), application.getStatsRecordingKey(),
-                    views, payout, snapshot && application.reservedRate() > application.creditableRate(), history);
+                    views, payout, snapshot && application.reservedRate() > application.creditableRate(), history, false);
         }
     }
 
@@ -67,7 +77,7 @@ final class ModerationCard {
 
     static String text(Data data, Instant expiresAt, ZoneOffset offset, boolean videoAttached) {
         String deadline = "\n⏳ Ответьте до " + TIME.format(expiresAt.atOffset(offset))
-                + " — потом заявка уйдёт другому менеджеру.";
+                + (data.trial() ? " — потом тест завершится." : " — потом заявка уйдёт другому менеджеру.");
         return render(data, videoAttached, deadline, true);
     }
 
@@ -77,6 +87,9 @@ final class ModerationCard {
 
     private static String render(Data data, boolean videoAttached, String footer, boolean pending) {
         StringBuilder head = new StringBuilder();
+        if (data.trial()) {
+            head.append("🧪 <b>ТЕСТ · Без начислений</b>\n");
+        }
         head.append("🎬 <b>Ролик на модерацию</b> · <code>").append(escape(data.publicId())).append("</code>\n");
         head.append("Кампания: <b>").append(escape(shorten(data.campaignTitle(), 80))).append("</b>\n");
         head.append("Креатор: ").append(escape(shorten(data.creatorName(), 48)));
@@ -94,14 +107,14 @@ final class ModerationCard {
             }
             head.append(String.join(" · ", parts)).append('\n');
         }
-        if (data.views() == null && pending) {
+        if (data.views() == null && (pending || data.trial())) {
             head.append("Просмотры и выплата: нет замера\n");
         } else {
             if (data.views() != null) {
                 head.append("Просмотры: <b>").append(String.format(java.util.Locale.US, "%,d", data.views())
                         .replace(',', '\u00a0')).append("</b> · ");
             }
-            head.append(pending ? "При одобрении: " : "Начислено: ");
+            head.append(pending ? "При одобрении: " : data.trial() ? "Расчёт: " : "Начислено: ");
             if (data.conditionalBonuses()) {
                 head.append("до ");
             }
@@ -161,7 +174,7 @@ final class ModerationCard {
 
     /** Подпись к записи статистики; карточка ролика приходит следом */
     static String statsCaption(Data data) {
-        return "📊 <b>Статистика ролика</b> · <code>" + escape(data.publicId()) + "</code>\n"
+        return (data.trial() ? "🧪 ТЕСТ · " : "") + "📊 <b>Статистика ролика</b> · <code>" + escape(data.publicId()) + "</code>\n"
                 + "Запись экрана от креатора: просмотры, география и возраст зрителей. Карточка ролика — следующим сообщением.";
     }
 
