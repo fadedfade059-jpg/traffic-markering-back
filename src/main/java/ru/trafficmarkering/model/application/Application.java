@@ -156,6 +156,13 @@ public class Application {
     @Column(name = "rejection_reason", columnDefinition = "TEXT")
     private String rejectionReason;
 
+    /** Процент снижения выплаты за весь ролик. Ставка и число просмотров остаются исходными. */
+    @Column(name = "payout_reduction_percent")
+    private Integer payoutReductionPercent;
+
+    @Column(name = "payout_reduction_reason", length = 500)
+    private String payoutReductionReason;
+
     /** Тематика ролика, которую креатор выбрал при подаче; ставка по ней лежит в baseRateKopecks */
     @Column(name = "content_topic", length = 64)
     private String contentTopic;

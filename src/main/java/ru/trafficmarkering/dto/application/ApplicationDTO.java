@@ -48,6 +48,8 @@ public record ApplicationDTO(
         @Schema(description = "Кто решил ролик: менеджер из Telegram-бота («@ivan_moder (Иван)») или пользователь сайта; "
                 + "только для админов, креатору и заказчику — null") String moderatedByName,
         @Schema(description = "Причина отказа; есть только у REJECTED") String rejectionReason,
+        @Schema(description = "На сколько процентов снижена выплата (1–99), иначе null") Integer payoutReductionPercent,
+        @Schema(description = "Причина снижения для креатора") String payoutReductionReason,
         @Schema(description = "Как платит объявление: CONTINUOUS или SNAPSHOT («ссылка и промокод»)") String paymentModel,
         @Schema(description = "Работа «ссылка и промокод»: ставки, снимок, материалы и надбавки; null у обычных откликов")
         ApplicationPlacementDTO placement,
@@ -100,6 +102,8 @@ public record ApplicationDTO(
                 application.getModeratedAt() != null ? application.getModeratedAt().toString() : null,
                 moderatorName(application),
                 application.getRejectionReason(),
+                application.getPayoutReductionPercent(),
+                application.getPayoutReductionReason(),
                 campaign != null ? campaign.paymentModel().name() : null,
                 null,
                 application.getCreatedAt() != null ? application.getCreatedAt().toString() : null,
@@ -114,7 +118,8 @@ public record ApplicationDTO(
                 platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, null, List.of(), creatorTrustLevel, creatorTrustLevelDescription,
-                moderatedAt, null, rejectionReason, paymentModel, placement, createdAt, updatedAt);
+                moderatedAt, null, rejectionReason, payoutReductionPercent, payoutReductionReason,
+                paymentModel, placement, createdAt, updatedAt);
     }
 
     /** Копия для заказчика: внутренняя кухня модерации (кто из менеджеров решил) ему не нужна */
@@ -125,7 +130,8 @@ public record ApplicationDTO(
                 platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
-                moderatedAt, null, rejectionReason, paymentModel, placement, createdAt, updatedAt);
+                moderatedAt, null, rejectionReason, payoutReductionPercent, payoutReductionReason,
+                paymentModel, placement, createdAt, updatedAt);
     }
 
     private static String moderatorName(Application application) {
@@ -143,7 +149,8 @@ public record ApplicationDTO(
                 platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
-                moderatedAt, moderatedByName, rejectionReason, paymentModel, value, createdAt, updatedAt);
+                moderatedAt, moderatedByName, rejectionReason, payoutReductionPercent, payoutReductionReason,
+                paymentModel, value, createdAt, updatedAt);
     }
 
     /** Копия со ссылкой на запись статистики: ссылку подписывает хранилище, его знает сервис. */
@@ -154,7 +161,8 @@ public record ApplicationDTO(
                 platformDescription, videoUrl, url, comment, status, statusDescription, views,
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
-                moderatedAt, moderatedByName, rejectionReason, paymentModel, placement, createdAt, updatedAt);
+                moderatedAt, moderatedByName, rejectionReason, payoutReductionPercent, payoutReductionReason,
+                paymentModel, placement, createdAt, updatedAt);
     }
 
     /** Короткая форма: объявление и креатор берутся из отклика (нужна открытая транзакция). */

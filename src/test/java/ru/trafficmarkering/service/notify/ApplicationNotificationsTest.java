@@ -108,6 +108,17 @@ class ApplicationNotificationsTest {
     }
 
     @Test
+    void reducedApprovalDisclosesPercentAndReason() {
+        application.setStatus(ApplicationStatus.APPROVED);
+        application.setPayoutReductionPercent(20);
+        application.setPayoutReductionReason("Вставка короче 5 секунд");
+        notifications.decided(application);
+        verify(notifier).notify(eq(creator), eq("✅ Ролик одобрен"),
+                argThat(body -> body.contains("снизили на 20%.\nПричина: Вставка короче 5 секунд")),
+                any(), eq("/app/applications"));
+    }
+
+    @Test
     @DisplayName("Завершённая работа ведёт в финансы")
     void completed() {
         application.setStatus(ApplicationStatus.COMPLETED);

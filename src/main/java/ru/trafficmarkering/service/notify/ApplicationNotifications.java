@@ -48,9 +48,14 @@ public class ApplicationNotifications {
     public void decided(Application application) {
         String campaign = "«" + application.getCampaign().getTitle() + "»";
         switch (application.getStatus()) {
-            case APPROVED -> notifier.notify(application.getCreator(), "✅ Ролик одобрен",
-                    "Ваш ролик по кампании " + campaign + " одобрили. Просмотры теперь учитываются "
-                            + "и начисляются в заработок.", "Мои работы", "/app/applications");
+            case APPROVED -> {
+                String details = application.getPayoutReductionPercent() == null
+                        ? "Просмотры теперь учитываются и начисляются в заработок."
+                        : "Выплату снизили на " + application.getPayoutReductionPercent()
+                                + "%.\nПричина: " + application.getPayoutReductionReason();
+                notifier.notify(application.getCreator(), "✅ Ролик одобрен",
+                        "Ваш ролик по кампании " + campaign + " одобрили. " + details, "Мои работы", "/app/applications");
+            }
             case REJECTED -> notifier.notify(application.getCreator(), "Ролик отклонён",
                     "Ролик по кампании " + campaign + " не приняли."
                             + (application.getRejectionReason() != null

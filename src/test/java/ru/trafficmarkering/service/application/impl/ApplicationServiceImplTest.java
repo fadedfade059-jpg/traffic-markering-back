@@ -11,6 +11,7 @@ import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.moderation.Moderator;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.CampaignStatus;
@@ -370,6 +371,32 @@ class ApplicationServiceImplTest {
         assertEquals(manager, application.getModeratedBy());
         assertTrue(application.isAccruable());
         verify(campaignAccrualService).recalculate(campaign);
+    }
+
+    @Test
+    void reducedApprovalRequiresValidTermsAndSurvivesDtoCopies() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = pending(campaign);
+        UUID id = application.getId();
+        Moderator moderator = Moderator.builder().username("tester").build();
+        when(getterApplication.getById(id)).thenReturn(Optional.of(application));
+        assertThrows(ResponseStatusException.class, () -> service.approveWithReduction(id, 0, "test", moderator));
+        assertThrows(ResponseStatusException.class, () -> service.approveWithReduction(id, 100, "test", moderator));
+        assertThrows(ResponseStatusException.class, () -> service.approveWithReduction(id, 20, " ", moderator));
+        assertThrows(ResponseStatusException.class, () -> service.approveWithReduction(id, 20, "a".repeat(501), moderator));
+        verify(saverApplication, never()).save(any());
+        service.approveWithReduction(id, 20, "  Короткая вставка ", moderator);
+        ApplicationDTO dto = ApplicationDTO.from(application, null).withPlacement(null)
+                .withStatsRecording("link").forCreator();
+        assertEquals("APPROVED", dto.status());
+        assertEquals(20, dto.payoutReductionPercent());
+        assertEquals("Короткая вставка", dto.payoutReductionReason());
+        assertNull(dto.rejectionReason());
+        assertNull(dto.moderatedByName());
+        assertEquals(moderator, application.getModeratedByModerator());
+        verify(campaignAccrualService).recalculate(campaign);
+        assertThrows(ResponseStatusException.class, () -> service.approveWithReduction(id, 30, "test", moderator));
+        assertEquals(20, application.getPayoutReductionPercent());
     }
 
     @Test

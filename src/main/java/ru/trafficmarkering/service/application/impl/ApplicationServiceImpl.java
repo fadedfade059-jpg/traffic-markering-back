@@ -236,15 +236,7 @@ class ApplicationServiceImpl implements ApplicationService {
     @Transactional
     public ApplicationDTO moderate(UUID id, ApplicationStatusUpdateRequestDTO request) {
         User manager = currentUserService.require(Role.ADMIN);
-        Application application = requireApplication(id);
-        if (!MODERATION_DECISIONS.contains(request.getStatus())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "На модерации отклик можно только одобрить или отклонить");
-        }
-        if (application.getStatus() != ApplicationStatus.PENDING) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Отклик уже не ждёт модерации: " + application.getStatus().getDescription().toLowerCase());
-        }
+        Application application = requirePending(id, request.getStatus());
 
         decide(application, request, manager);
         return toDto(requireApplication(id));
@@ -253,8 +245,29 @@ class ApplicationServiceImpl implements ApplicationService {
     @Override
     @Transactional
     public void moderateByManager(UUID id, ApplicationStatusUpdateRequestDTO request, Moderator moderator) {
+        Application application = requirePending(id, request.getStatus());
+        application.setModeratedByModerator(moderator);
+        decide(application, request, null);
+    }
+
+    @Override
+    @Transactional
+    public void approveWithReduction(UUID id, int percent, String reason, Moderator moderator) {
+        if (moderator == null || percent < 1 || percent > 99 || reason == null
+                || reason.isBlank() || reason.strip().length() > 500) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Укажите снижение от 1 до 99% и причину до 500 символов");
+        }
+        Application application = requirePending(id, ApplicationStatus.APPROVED);
+        application.setPayoutReductionPercent(percent);
+        application.setPayoutReductionReason(reason.strip());
+        application.setModeratedByModerator(moderator);
+        decide(application, new ApplicationStatusUpdateRequestDTO(ApplicationStatus.APPROVED, null), null);
+    }
+
+    private Application requirePending(UUID id, ApplicationStatus status) {
         Application application = requireApplication(id);
-        if (!MODERATION_DECISIONS.contains(request.getStatus())) {
+        if (!MODERATION_DECISIONS.contains(status)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "На модерации отклик можно только одобрить или отклонить");
         }
@@ -262,8 +275,7 @@ class ApplicationServiceImpl implements ApplicationService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Отклик уже не ждёт модерации: " + application.getStatus().getDescription().toLowerCase());
         }
-        application.setModeratedByModerator(moderator);
-        decide(application, request, null);
+        return application;
     }
 
     private void decide(Application application, ApplicationStatusUpdateRequestDTO request, User moderator) {

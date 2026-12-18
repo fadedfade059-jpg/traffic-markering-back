@@ -51,6 +51,9 @@ public interface ApplicationService {
      */
     void moderateByManager(UUID id, ApplicationStatusUpdateRequestDTO request, Moderator moderator);
 
+    /** Одобрить из бота со снижением выплаты, не меняя просмотры или ставку. */
+    void approveWithReduction(UUID id, int percent, String reason, Moderator moderator);
+
     /** Отозвать свой отклик или отказаться от работы; после решения заказчика отзывать уже поздно. */
     void delete(UUID id);
 
