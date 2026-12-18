@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.TestPropertySource;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.Platform;
@@ -37,6 +38,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Реальные HTTP, очередь, вебхук и PostgreSQL. За границы приложения видео и сообщения не уходят. */
+@TestPropertySource(properties = "RAILWAY_ENVIRONMENT_NAME=production")
 class ModerationTrialBusinessTest extends BusinessTest {
 
     private static final String TESTS = "/api/superadmin/moderation/tests";
@@ -67,6 +69,12 @@ class ModerationTrialBusinessTest extends BusinessTest {
     @Test
     void onlySuperAdminCanSubmitListOrCancel() {
         String admin = staff(Role.ADMIN);
+        String options = "/api/admin/moderation/trial-options";
+        JsonNode hidden = read(getAs(admin, options).andExpect(status().isOk()));
+        assertThat(hidden.required("allowed").booleanValue()).isFalse();
+        assertThat(hidden.required("moderators")).isEmpty();
+        assertThat(hidden.path("botUsername").asText("")).isEmpty();
+        assertThat(read(getAs(superAdmin(), options).andExpect(status().isOk())).required("allowed").booleanValue()).isTrue();
         postAs(admin, request, TESTS).andExpect(status().isForbidden());
         postAs(creator(), request, TESTS).andExpect(status().isForbidden());
         getAs(admin, TESTS).andExpect(status().isForbidden());

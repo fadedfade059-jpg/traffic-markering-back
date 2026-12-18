@@ -316,7 +316,7 @@ public class ModerationQueue {
                 .ifPresent(a -> a.close(Status.FAILED, Instant.now())));
     }
 
-    /** Супер-админ может отменить тест, пока боту ещё скачивается файл. */
+    /** Отправитель может отменить тест, пока боту ещё скачивается файл. */
     private boolean trialCancelled(Claim claim) {
         return claim.card().trial() && assignments.findById(claim.assignmentId())
                 .filter(ModerationAssignment::active).isEmpty();

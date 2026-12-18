@@ -8,7 +8,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.config.ModerationTrialAccess;
 import ru.trafficmarkering.dto.moderation.ModerationTrialDTO;
+import ru.trafficmarkering.dto.moderation.ModerationTrialOptions;
 import ru.trafficmarkering.dto.moderation.ModerationTrialRequest;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.campaign.Campaign;
@@ -28,6 +30,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /** Проверка в том же боте, но без записи в application, брони бюджета и уведомлений настоящим авторам. */
 @Service
@@ -36,6 +39,7 @@ public class ModerationTrialService {
 
     private static final long DEFAULT_RATE = 100L;
     private final CurrentUserService currentUser;
+    private final ModerationTrialAccess access;
     private final GetterCampaign campaigns;
     private final ModeratorRepository moderators;
     private final ModerationAssignmentRepository assignments;
@@ -47,8 +51,22 @@ public class ModerationTrialService {
     private record Submission(ModerationTrialDTO dto, ModerationQueue.Claim claim) {
     }
 
+    @Transactional(readOnly = true)
+    public ModerationTrialOptions options() {
+        if (!currentUser.require(Role.ADMIN).getRole().implies(access.requiredRole())) {
+            return new ModerationTrialOptions(false, false, null, List.of());
+        }
+        var busy = assignments.findByStatus(Status.ACTIVE).stream()
+                .map(assignment -> assignment.getModerator().getId()).collect(Collectors.toSet());
+        var recipients = moderators.findByEnabledTrueOrderByUsername().stream()
+                .filter(m -> m.getTelegramId() != null && m.getChatId() != null)
+                .map(m -> new ModerationTrialOptions.Recipient(m.getUsername(), busy.contains(m.getId())))
+                .toList();
+        return new ModerationTrialOptions(true, telegram.enabled(), telegram.username(), recipients);
+    }
+
     public ModerationTrialDTO submit(ModerationTrialRequest request) {
-        Long owner = currentUser.require(Role.SUPER_ADMIN).getId();
+        Long owner = currentUser.require(access.requiredRole()).getId();
         if (!telegram.enabled()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Бот модерации не подключён");
         }
@@ -123,12 +141,12 @@ public class ModerationTrialService {
 
     @Transactional(readOnly = true)
     public List<ModerationTrialDTO> recent() {
-        Long owner = currentUser.require(Role.SUPER_ADMIN).getId();
+        Long owner = currentUser.require(access.requiredRole()).getId();
         return assignments.trials(owner, PageRequest.of(0, 20)).stream().map(ModerationTrialDTO::from).toList();
     }
 
     public void cancel(long id) {
-        Long owner = currentUser.require(Role.SUPER_ADMIN).getId();
+        Long owner = currentUser.require(access.requiredRole()).getId();
         ModerationAssignment removed = tx.execute(status -> {
             var assignment = assignments.findById(id).filter(a -> owner.equals(a.getTrialOwnerId()) && a.isTrial())
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Тестовая заявка не найдена"));

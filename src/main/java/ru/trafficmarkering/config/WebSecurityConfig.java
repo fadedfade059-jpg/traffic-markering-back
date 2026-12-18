@@ -33,7 +33,8 @@ public class WebSecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, ModerationTrialAccess trials) throws Exception {
+        String trialRole = trials.requiredRole().name();
         http
             .csrf(csrf -> csrf.disable())
             .cors(cors -> cors.configurationSource(corsConfigurationSource()))
@@ -49,6 +50,9 @@ public class WebSecurityConfig {
                     .requestMatchers("/api/actuator/**").hasRole("SERVICE")
                     .requestMatchers("/api/tech/**").hasAnyRole("SERVICE", "ADMIN")
                     .requestMatchers("/api/social/callback/**").permitAll()
+                    .requestMatchers(HttpMethod.GET, ModerationTrialAccess.PATH).hasRole(trialRole)
+                    .requestMatchers(HttpMethod.POST, ModerationTrialAccess.PATH).hasRole(trialRole)
+                    .requestMatchers(HttpMethod.DELETE, ModerationTrialAccess.PATH + "/{id}").hasRole(trialRole)
                     .requestMatchers("/api/superadmin/**").hasRole("SUPER_ADMIN")
                     .requestMatchers("/api/admin/**").hasRole("ADMIN")
                     .requestMatchers("/api/finance/**").hasRole("FINANCE_MANAGER")

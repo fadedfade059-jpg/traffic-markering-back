@@ -19,8 +19,10 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
 import ru.trafficmarkering.dto.moderation.ModerationMemoDTO;
+import ru.trafficmarkering.dto.moderation.ModerationTrialOptions;
 import ru.trafficmarkering.service.application.ApplicationService;
 import ru.trafficmarkering.service.moderation.ModerationMemoService;
+import ru.trafficmarkering.service.moderation.ModerationTrialService;
 
 import java.util.List;
 import java.util.Map;
@@ -35,6 +37,14 @@ public class AdminModerationController {
 
     private final ApplicationService applicationService;
     private final ModerationMemoService memoService;
+    private final ModerationTrialService trials;
+
+    @Operation(summary = "Доступ к тестовой подаче и получатели в Telegram",
+            security = @SecurityRequirement(name = "Bearer"))
+    @GetMapping("/trial-options")
+    public ModerationTrialOptions trialOptions() {
+        return trials.options();
+    }
 
     @Operation(summary = "Памятка для модераторов по объявлению", security = @SecurityRequirement(name = "Bearer"))
     @GetMapping("/campaigns/{id}/memo")

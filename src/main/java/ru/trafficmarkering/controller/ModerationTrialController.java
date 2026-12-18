@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.config.ModerationTrialAccess;
 import ru.trafficmarkering.dto.moderation.ModerationTrialDTO;
 import ru.trafficmarkering.dto.moderation.ModerationTrialRequest;
 import ru.trafficmarkering.service.moderation.ModerationTrialService;
@@ -26,7 +27,7 @@ import java.util.List;
 import java.util.Map;
 
 @RestController
-@RequestMapping("/api/superadmin/moderation/tests")
+@RequestMapping(ModerationTrialAccess.PATH)
 @Tag(name = "SuperAdminModerators")
 @SecurityRequirement(name = "Bearer")
 @RequiredArgsConstructor
@@ -41,7 +42,7 @@ public class ModerationTrialController {
         return trials.submit(request);
     }
 
-    @Operation(summary = "Последние тестовые заявки текущего супер-админа")
+    @Operation(summary = "Последние тестовые заявки текущего пользователя")
     @GetMapping
     public List<ModerationTrialDTO> listTrials() {
         return trials.recent();
