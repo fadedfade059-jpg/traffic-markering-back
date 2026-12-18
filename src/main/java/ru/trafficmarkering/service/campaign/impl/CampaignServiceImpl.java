@@ -313,7 +313,9 @@ class CampaignServiceImpl implements CampaignService {
         campaign.setBudgetKopecks(request.getBudgetKopecks());
         campaign.getPlatforms().clear();
         campaign.getPlatforms().addAll(requireAcceptingVideos(request.getPlatforms()));
-        campaign.setViewRegion(request.getViewRegion() != null ? request.getViewRegion() : ViewRegion.WORLD);
+        if (request.getViewRegion() != null) {
+            campaign.setViewRegion(request.getViewRegion());
+        }
         campaign.setMinVideoSeconds(request.getMinVideoSeconds());
         campaign.setMinPaidViews(request.getMinPaidViews());
         campaign.setMaxPaidViews(requireMaxNotBelowMin(request.getMinPaidViews(), request.getMaxPaidViews()));
