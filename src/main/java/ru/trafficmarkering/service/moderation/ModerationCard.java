@@ -19,12 +19,11 @@ import static ru.trafficmarkering.service.studio.telegram.TelegramClient.keyboar
 
 /**
  * Карточка ролика в боте модерации. Подпись к видео в Telegram — не больше 1024 символов,
- * поэтому требования кампании обрезаются.
+ * считаем длину видимого текста, сохраняя срок ответа и решение.
  */
 final class ModerationCard {
 
     static final int CAPTION_LIMIT = 1024;
-    private static final int REQUIREMENTS_LIMIT = 380;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
 
     /** Причины отказа одной кнопкой; креатор видит текст причины */
@@ -37,18 +36,26 @@ final class ModerationCard {
             "Запрещённый контент");
 
     /** Всё, что нужно для подписи, — снимается в транзакции, дальше работаем без JPA */
-    record Data(String publicId, String campaignTitle, String requirements, String creatorName, String platform,
+    record Data(String publicId, String campaignTitle, String memo, String creatorName, String platform,
                 String videoUrl, String contentTopic, Long rateKopecks, FraudStatus fraudStatus, int fraudScore,
-                String statsRecordingKey) {
+                String statsRecordingKey, Long views, long payout, boolean conditionalBonuses) {
 
-        static Data of(Application application) {
+        static Data of(Application application, long payout) {
             Campaign campaign = application.getCampaign();
-            return new Data(application.getPublicId(), campaign.getTitle(), campaign.getDescription(),
+            boolean snapshot = application.submittedBySnapshot();
+            Long views = application.getViews();
+            if (snapshot && application.getBillingSnapshot() != null) {
+                views = application.getBillingSnapshot().totalViews();
+            } else if (!snapshot && application.getViewsSyncedAt() == null && application.totalViews() == 0) {
+                views = null;
+            }
+            return new Data(application.getPublicId(), campaign.getTitle(), campaign.getModerationMemo(),
                     application.getCreator().getName(),
                     application.getPlatform() != null ? application.getPlatform().getDescription() : null,
                     application.getVideoUrl(), application.getContentTopic(),
-                    application.rateFor(campaign), application.fraudStatus(), application.fraudScoreValue(),
-                    application.getStatsRecordingKey());
+                    snapshot ? application.reservedRate() : application.rateFor(campaign),
+                    application.fraudStatus(), application.fraudScoreValue(), application.getStatsRecordingKey(),
+                    views, payout, snapshot && application.reservedRate() > application.creditableRate());
         }
     }
 
@@ -56,10 +63,20 @@ final class ModerationCard {
     }
 
     static String text(Data data, Instant expiresAt, ZoneOffset offset, boolean videoAttached) {
+        String deadline = "\n⏳ Ответьте до " + TIME.format(expiresAt.atOffset(offset))
+                + " — потом заявка уйдёт другому менеджеру.";
+        return render(data, videoAttached, deadline, true);
+    }
+
+    static String closed(Data data, boolean videoAttached, String verdict) {
+        return render(data, videoAttached, "\n" + verdict, false);
+    }
+
+    private static String render(Data data, boolean videoAttached, String footer, boolean pending) {
         StringBuilder head = new StringBuilder();
         head.append("🎬 <b>Ролик на модерацию</b> · <code>").append(escape(data.publicId())).append("</code>\n");
-        head.append("Кампания: <b>").append(escape(data.campaignTitle())).append("</b>\n");
-        head.append("Креатор: ").append(escape(data.creatorName()));
+        head.append("Кампания: <b>").append(escape(shorten(data.campaignTitle(), 80))).append("</b>\n");
+        head.append("Креатор: ").append(escape(shorten(data.creatorName(), 48)));
         if (data.platform() != null) {
             head.append(" · ").append(escape(data.platform()));
         }
@@ -73,6 +90,23 @@ final class ModerationCard {
                 parts.add(MoneyUtil.formatRubles(data.rateKopecks()) + " за 1000");
             }
             head.append(String.join(" · ", parts)).append('\n');
+        }
+        if (data.views() == null && pending) {
+            head.append("Просмотры и выплата: нет замера\n");
+        } else {
+            if (data.views() != null) {
+                head.append("Просмотры: <b>").append(String.format(java.util.Locale.US, "%,d", data.views())
+                        .replace(',', '\u00a0')).append("</b> · ");
+            }
+            head.append(pending ? "При одобрении: " : "Начислено: ");
+            if (data.conditionalBonuses()) {
+                head.append("до ");
+            }
+            head.append("<b>").append(MoneyUtil.formatRubles(data.payout())).append("</b>");
+            if (data.conditionalBonuses()) {
+                head.append(" с надбавками");
+            }
+            head.append('\n');
         }
         if (data.fraudStatus() != null && data.fraudStatus() != FraudStatus.CLEAN && data.fraudStatus() != FraudStatus.VERIFIED) {
             head.append("⚠️ Антифрод: ").append(escape(data.fraudStatus().getDescription()))
@@ -88,52 +122,46 @@ final class ModerationCard {
         }
 
         if (data.statsRecordingKey() != null) {
-            head.append("📊 Запись статистики от креатора — сообщением выше: сверьте просмотры, гео и возраст\n");
+            head.append("📊 Запись статистики выше — сверьте просмотры, гео и возраст.\n");
         }
 
-        String footer = "\n⏳ Ответьте до " + TIME.format(expiresAt.atOffset(offset))
-                + " — потом заявка уйдёт другому менеджеру.";
-        String requirements = requirements(data.requirements(), head.length() + footer.length());
-        return head + requirements + footer;
+        if (data.memo() != null && !data.memo().isBlank()) {
+            String label = "\n📌 Памятка\n";
+            int room = CAPTION_LIMIT - visibleLength(head + footer) - label.length() - 1;
+            if (room > 1) {
+                head.append(label).append(escape(shorten(data.memo().strip(), room))).append('\n');
+            }
+        }
+        return head.append(footer).toString();
     }
 
-    /** Требования влезают в остаток лимита подписи; считаем по сырому тексту — сущности HTML не в счёт */
-    private static String requirements(String raw, int used) {
-        if (raw == null || raw.isBlank()) {
-            return "";
-        }
-        int room = Math.min(REQUIREMENTS_LIMIT, CAPTION_LIMIT - used - 40);
-        if (room < 60) {
-            return "";
-        }
-        String text = raw.strip().replaceAll("\\s+", " ");
-        if (text.length() > room) {
-            text = text.substring(0, room).strip() + "…";
-        }
-        return "\nТребования: <i>" + escape(text) + "</i>\n";
+    private static int visibleLength(String html) {
+        return html.replaceAll("<[^>]+>", "").replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&amp;", "&").length();
     }
 
-    /** Итог под карточкой после решения или снятия */
+    private static String shorten(String text, int limit) {
+        if (text == null || text.length() <= limit) {
+            return text;
+        }
+        int end = limit - 1;
+        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end).stripTrailing() + "…";
+    }
+
     /** Подпись к записи статистики; карточка ролика приходит следом */
     static String statsCaption(Data data) {
         return "📊 <b>Статистика ролика</b> · <code>" + escape(data.publicId()) + "</code>\n"
                 + "Запись экрана от креатора: просмотры, география и возраст зрителей. Карточка ролика — следующим сообщением.";
     }
 
-    static String closed(String text, String verdict) {
-        String body = text;
-        int deadline = body.lastIndexOf("\n⏳ ");
-        if (deadline >= 0) {
-            body = body.substring(0, deadline);
-        }
-        return body + "\n\n" + verdict;
-    }
-
     static String verdict(ApplicationStatus decision, String reason) {
         if (decision == ApplicationStatus.APPROVED) {
             return "✅ <b>Принято</b>";
         }
-        return "❌ <b>Отклонено</b>" + (reason != null ? ": " + escape(reason) : "");
+        return "❌ <b>Отклонено</b>" + (reason != null ? ": " + escape(shorten(reason, 240)) : "");
     }
 
     static Map<String, Object> decisionKeyboard(long assignmentId) {

@@ -27,6 +27,7 @@ import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.repository.ModeratorRepository;
 import ru.trafficmarkering.service.application.ApplicationService;
+import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.storage.FileStorage;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException;
@@ -89,7 +90,7 @@ class ModerationQueueTest {
         // фоновый kick() ничего не раздаёт, пока тест сам не включит бота
         when(telegram.enabled()).thenReturn(false);
         queue = new ModerationQueue(properties, telegram, fetcher, moderators, assignments, applications,
-                applicationService, fileStorage, new DirectTx());
+                applicationService, mock(CampaignAccrualService.class), fileStorage, new DirectTx());
     }
 
     @AfterEach
@@ -128,7 +129,7 @@ class ModerationQueueTest {
     }
 
     private ModerationQueue.Claim claim(String fileId) {
-        ModerationCard.Data card = ModerationCard.Data.of(application(UUID.randomUUID(), ApplicationStatus.PENDING));
+        ModerationCard.Data card = ModerationCard.Data.of(application(UUID.randomUUID(), ApplicationStatus.PENDING), 0);
         return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, card, Platform.TIKTOK,
                 "https://www.tiktok.com/@anya/video/1", fileId, null, null);
     }
@@ -554,7 +555,7 @@ class ModerationQueueTest {
     private ModerationQueue.Claim claimWithStats(String statsFileId) {
         Application application = application(UUID.randomUUID(), ApplicationStatus.PENDING);
         application.setStatsRecordingKey("stats-recordings/s.mp4");
-        return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, ModerationCard.Data.of(application),
+        return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, ModerationCard.Data.of(application, 0),
                 Platform.TIKTOK, "https://www.tiktok.com/@anya/video/1", "FILE-1",
                 "https://storage.example/stats.mp4?sig=1", statsFileId);
     }

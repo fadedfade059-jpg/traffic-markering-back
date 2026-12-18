@@ -79,7 +79,7 @@ class ModerationQueueRulesTest {
     void captionFitsTelegramLimit() {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания ".repeat(20), "Требование ".repeat(300),
                 "Креатор", "TikTok", "https://www.tiktok.com/@user/video/1234567890123456789", "Юмор", 15_000L,
-                FraudStatus.SUSPICIOUS, 40, "stats-recordings/s.mp4");
+                FraudStatus.SUSPICIOUS, 40, "stats-recordings/s.mp4", 12500L, 750L, false);
         String text = ModerationCard.text(data, Instant.parse("2026-11-26T11:35:00Z"), ZoneOffset.ofHours(3), true);
         String visible = text.replaceAll("<[^>]+>", "").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
         assertTrue(visible.length() <= ModerationCard.CAPTION_LIMIT, "длина подписи " + visible.length());
@@ -88,11 +88,34 @@ class ModerationQueueRulesTest {
     }
 
     @Test
+    void cardUsesPrivateMemoAndSnapshotViewsAndDistinguishesUnmeasuredVideos() {
+        var campaign = ru.trafficmarkering.model.campaign.Campaign.builder()
+                .title("Ghost VPN").description("Лишний текст из брифа").ratePerThousandKopecks(60L).build();
+        var application = ru.trafficmarkering.model.application.Application.builder()
+                .publicId("NGX11C41").campaign(campaign)
+                .creator(ru.trafficmarkering.model.User.builder().name("Алексей").build()).build();
+        String empty = ModerationCard.text(ModerationCard.Data.of(application, 0), Instant.now(), ZoneOffset.UTC, false);
+        assertTrue(empty.contains("нет замера"));
+        assertFalse(empty.contains("Памятка") || empty.contains("Требования") || empty.contains("из брифа"));
+        campaign.setModerationMemo("Проверить <гео> & звук\nПервые 15 секунд");
+        application.setViews(90000L);
+        application.setSubmittedAt(Instant.now());
+        application.setBillingSnapshot(ru.trafficmarkering.model.application.ApplicationViewSnapshot.builder()
+                .views(12534L).build());
+        application.setBillingViews(12500L);
+        application.setBaseRateKopecks(60L);
+        String card = ModerationCard.text(ModerationCard.Data.of(application, 750), Instant.now(), ZoneOffset.UTC, true);
+        assertTrue(card.contains("12\u00a0534"));
+        assertTrue(card.contains("7,50\u00a0$"));
+        assertTrue(card.contains("Проверить &lt;гео&gt; &amp; звук\nПервые 15 секунд"));
+        assertFalse(card.contains("из брифа"));
+    }
+
+    @Test
     void closedCardDropsDeadlineAndShowsVerdict() {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания", null, "Креатор", "TikTok",
-                "https://www.tiktok.com/@user/video/1", null, null, FraudStatus.CLEAN, 0, null);
-        String text = ModerationCard.text(data, Instant.now(), ZoneOffset.UTC, true);
-        String closed = ModerationCard.closed(text, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>"));
+                "https://www.tiktok.com/@user/video/1", null, null, FraudStatus.CLEAN, 0, null, null, 0L, false);
+        String closed = ModerationCard.closed(data, true, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>"));
         assertFalse(closed.contains("Ответьте до"));
         assertTrue(closed.endsWith("❌ <b>Отклонено</b>: Нет &lt;интеграции&gt;"));
     }

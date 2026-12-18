@@ -20,6 +20,7 @@ import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.repository.ModeratorRepository;
 import ru.trafficmarkering.service.application.ApplicationService;
+import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.storage.FileStorage;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException;
@@ -57,6 +58,7 @@ public class ModerationQueue {
     private final ModerationAssignmentRepository assignments;
     private final GetterApplication applications;
     private final ApplicationService applicationService;
+    private final CampaignAccrualService accrual;
     private final FileStorage fileStorage;
     private final TransactionTemplate tx;
     private final AtomicBoolean ticking = new AtomicBoolean();
@@ -72,7 +74,7 @@ public class ModerationQueue {
     public ModerationQueue(ModerationProperties properties, ModerationTelegram telegram, ModerationVideoFetcher fetcher,
                            ModeratorRepository moderators, ModerationAssignmentRepository assignments,
                            GetterApplication applications, ApplicationService applicationService,
-                           FileStorage fileStorage, TransactionTemplate tx) {
+                           CampaignAccrualService accrual, FileStorage fileStorage, TransactionTemplate tx) {
         this.properties = properties;
         this.telegram = telegram;
         this.fetcher = fetcher;
@@ -80,6 +82,7 @@ public class ModerationQueue {
         this.assignments = assignments;
         this.applications = applications;
         this.applicationService = applicationService;
+        this.accrual = accrual;
         this.fileStorage = fileStorage;
         this.tx = tx;
     }
@@ -157,7 +160,7 @@ public class ModerationQueue {
 
     /** Что сделать с висящей заявкой после проверки в транзакции; Telegram трогаем уже вне её */
     private record Review(Status closedAs, Long chatId, Long messageId, Long statsMessageId, Boolean withVideo,
-                          String note, boolean paused, ModerationCard.Data card, ZoneOffset offset) {
+                          String note, boolean paused, ModerationCard.Data card) {
     }
 
     private void review(Long assignmentId, Instant now) {
@@ -175,7 +178,7 @@ public class ModerationQueue {
                         : "ℹ️ Ролик уже решили на сайте — заявка снята.";
                 return new Review(Status.CANCELLED, assignment.getChatId(), assignment.getMessageId(),
                         assignment.getStatsMessageId(), assignment.getWithVideo(), note, false,
-                        application.map(ModerationCard.Data::of).orElse(null), moderator.offset());
+                        application.map(this::card).orElse(null));
             }
             if (assignment.getMessageId() == null) {
                 if (assignment.getAssignedAt().plus(UNSENT_TIMEOUT).isBefore(now)) {
@@ -199,7 +202,7 @@ public class ModerationQueue {
                     : "⏰ Время на заявку <code>" + TelegramClient.escape(assignment.getApplicationPublicId())
                     + "</code> вышло — она вернулась в очередь.";
             return new Review(Status.EXPIRED, assignment.getChatId(), assignment.getMessageId(),
-                    assignment.getStatsMessageId(), assignment.getWithVideo(), note, pause, null, moderator.offset());
+                    assignment.getStatsMessageId(), assignment.getWithVideo(), note, pause, null);
         });
         if (review == null || review.chatId() == null) {
             return;
@@ -208,7 +211,7 @@ public class ModerationQueue {
             if (review.closedAs() == Status.EXPIRED) {
                 client().deleteMessage(review.chatId(), review.messageId());
             } else if (review.card() != null) {
-                closeCard(review.chatId(), review.messageId(), review.withVideo(), review.card(), review.offset(),
+                closeCard(review.chatId(), review.messageId(), review.withVideo(), review.card(),
                         "ℹ️ Решено на сайте");
             } else {
                 client().deleteMessage(review.chatId(), review.messageId());
@@ -255,9 +258,15 @@ public class ModerationQueue {
                     : assignments.findFirstByApplicationIdAndStatsFileIdNotNullOrderByIdDesc(application.getId())
                     .map(ModerationAssignment::getStatsFileId).orElse(null);
             return Optional.of(new Claim(assignment.getId(), moderator.getChatId(), moderator.offset(),
-                    ModerationCard.Data.of(application), application.getPlatform(), application.getVideoUrl(), fileId,
+                    card(application), application.getPlatform(), application.getVideoUrl(), fileId,
                     statsKey == null ? null : fileStorage.presignedUrl(statsKey), statsFileId));
         });
+    }
+
+    private ModerationCard.Data card(Application application) {
+        long payout = application.getStatus() == ApplicationStatus.PENDING
+                ? accrual.previewApproval(application) : application.accrued();
+        return ModerationCard.Data.of(application, payout);
     }
 
     private void sendAsync(Claim claim) {
@@ -447,7 +456,7 @@ public class ModerationQueue {
         }
     }
 
-    private record Decided(long chatId, Long messageId, Boolean withVideo, ModerationCard.Data card, ZoneOffset offset) {
+    private record Decided(long chatId, Long messageId, Boolean withVideo, ModerationCard.Data card) {
     }
 
     /** Принять или отклонить. telegramId сверяется с менеджером заявки — чужую кнопку не нажать */
@@ -470,7 +479,7 @@ public class ModerationQueue {
                 moderator.setLastSeenAt(now);
                 Application application = applications.getById(assignment.getApplicationId()).orElseThrow();
                 return new Decided(assignment.getChatId(), assignment.getMessageId(), assignment.getWithVideo(),
-                        ModerationCard.Data.of(application), moderator.offset());
+                        card(application));
             });
         } catch (ResponseStatusException e) {
             // ролик решили на сайте или отозвали между показом и нажатием
@@ -481,7 +490,7 @@ public class ModerationQueue {
             return Outcome.fail("Заявка уже закрыта");
         }
         if (decided.messageId() != null) {
-            closeCard(decided.chatId(), decided.messageId(), decided.withVideo(), decided.card(), decided.offset(),
+            closeCard(decided.chatId(), decided.messageId(), decided.withVideo(), decided.card(),
                     ModerationCard.verdict(decision, reason));
         }
         kick();
@@ -540,10 +549,10 @@ public class ModerationQueue {
         kick();
     }
 
-    private void closeCard(long chatId, long messageId, Boolean withVideo, ModerationCard.Data card, ZoneOffset offset,
+    private void closeCard(long chatId, long messageId, Boolean withVideo, ModerationCard.Data card,
                            String verdict) {
         boolean video = Boolean.TRUE.equals(withVideo);
-        String text = ModerationCard.closed(ModerationCard.text(card, Instant.now(), offset, video), verdict);
+        String text = ModerationCard.closed(card, video, verdict);
         if (video) {
             if (!client().editCaption(chatId, messageId, text, null)) {
                 client().editMarkup(chatId, messageId, null);
