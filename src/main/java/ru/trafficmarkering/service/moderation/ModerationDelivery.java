@@ -71,20 +71,26 @@ final class ModerationDelivery {
                 return null;
             }
             RichVideo recording = load(Media.RECORDING, claim.statsFileId());
-            while (video != null && recording != null) {
+            for (int attempt = 0; video != null && recording != null; attempt++) {
                 try {
                     return pair(video, recording);
                 } catch (TelegramException e) {
                     checkRejection(e);
-                    if (e.getCode() != 400 || (video.fileId() == null && recording.fileId() == null)) {
+                    if (attempt > 0 || e.getCode() != 400 || cancelled.getAsBoolean()) {
                         break;
                     }
-                    // Файл в кэше мог устареть. Обновляем только ссылки на file_id, ровно один раз.
-                    if (video.fileId() != null) {
-                        video = load(Media.VIDEO, null);
+                    // Telegram не уточняет, какой file_id устарел. Если источник недоступен,
+                    // второй файл всё ещё можно отправить в паре с его сохранённым file_id.
+                    RichVideo newVideo = video.fileId() == null ? null : load(Media.VIDEO, null);
+                    RichVideo newRecording = recording.fileId() == null ? null : load(Media.RECORDING, null);
+                    if (newVideo == null && newRecording == null) {
+                        break;
                     }
-                    if (recording.fileId() != null) {
-                        recording = load(Media.RECORDING, null);
+                    if (newVideo != null) {
+                        video = newVideo;
+                    }
+                    if (newRecording != null) {
+                        recording = newRecording;
                     }
                 }
             }

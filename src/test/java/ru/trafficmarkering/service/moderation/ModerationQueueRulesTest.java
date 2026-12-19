@@ -55,7 +55,11 @@ class ModerationQueueRulesTest {
                 .utcOffset("+00:00").workFrom(0).workTo(0).paused(true).build();
         assertFalse(paused.available(now));
         paused.setPaused(false);
+        assertFalse(paused.available(now));
+        paused.setTelegramId(1L);
         assertTrue(paused.available(now));
+        paused.setChatId(-100L);
+        assertFalse(paused.available(now));
         assertEquals("круглосуточно (UTC)", paused.scheduleLabel());
     }
 

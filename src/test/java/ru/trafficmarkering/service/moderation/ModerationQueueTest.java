@@ -65,8 +65,8 @@ import static org.mockito.Mockito.when;
 class ModerationQueueTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final long CHAT = 500L;
     private static final long TG = 100L;
+    private static final long CHAT = TG;
 
     private final ModerationProperties properties = new ModerationProperties();
     private final ModerationTelegram telegram = mock(ModerationTelegram.class);
@@ -199,8 +199,9 @@ class ModerationQueueTest {
         queue.tick();
 
         assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
-        verify(client).editMessage(eq(CHAT), eq(42L), contains("Решено на сайте"),
-                eq(TelegramClient.keyboard(List.of())));
+        verify(client).tryEditMessage(eq(CHAT), eq(42L), contains("Решено на сайте"));
+        verify(client).editMarkup(CHAT, 42L, null);
+        verifyNoMoreInteractions(client);
     }
 
     @Test
@@ -419,7 +420,7 @@ class ModerationQueueTest {
     @DisplayName("Гонка двух диспетчеров и сбой выдачи не роняют обход")
     void claimErrorsAreSwallowed() {
         Moderator first = moderator();
-        Moderator second = Moderator.builder().id(8L).username("maria_check").telegramId(101L).chatId(501L)
+        Moderator second = Moderator.builder().id(8L).username("maria_check").telegramId(101L).chatId(101L)
                 .utcOffset("+00:00").workFrom(0).workTo(0).build();
         when(telegram.enabled()).thenReturn(true);
         when(moderators.findByEnabledTrueOrderByUsername()).thenReturn(List.of(first, second));
@@ -460,8 +461,8 @@ class ModerationQueueTest {
     }
 
     @Test
-    @DisplayName("Очередь отправки остановлена — выданная заявка подождёт, обход не падает")
-    void rejectedSendWaitsForTimeout() {
+    @DisplayName("Очередь отправки остановлена — сразу освобождаем заявку")
+    void rejectedSendReleasesAssignment() {
         Moderator moderator = moderator();
         UUID id = UUID.randomUUID();
         when(telegram.enabled()).thenReturn(true);
@@ -474,11 +475,13 @@ class ModerationQueueTest {
             a.setId(11L);
             return a;
         });
+        ModerationAssignment active = waitingForDelivery();
         queue.stop();
 
         queue.tick();
         queue.kick();
 
+        assertThat(active.getStatus()).isEqualTo(Status.FAILED);
         verify(assignments).saveAndFlush(any());
         verifyNoInteractions(client, fetcher);
     }
@@ -636,6 +639,26 @@ class ModerationQueueTest {
         verify(fetcher).cleanup(video);
         verify(fetcher).cleanup(stats);
         assertThat(active.getVideoFileId()).isEqualTo("FILE-2");
+        assertThat(active.getStatsFileId()).isEqualTo("STATS-2");
+    }
+
+    @Test
+    void refreshKeepsCachedVideoWhenOnlyTheRecordingCanBeDownloaded() {
+        var active = waitingForDelivery();
+        Path stats = Path.of("stats.mp4");
+        when(fetcher.download(anyString(), anyString())).thenReturn(Optional.of(stats));
+        when(client.sendReview(eq(CHAT), any(), any(), anyString(), any()))
+                .thenThrow(new TelegramException(400, "wrong file identifier"))
+                .thenReturn(new RichDelivery(55L, "FILE-1", "STATS-2"));
+
+        queue.send(claimWithStats("STATS-1"));
+
+        verify(client).sendReview(eq(CHAT), eq(new RichVideo("FILE-1", null)), eq(new RichVideo(null, stats)),
+                anyString(), any());
+        verify(client, times(2)).sendReview(eq(CHAT), any(), any(), anyString(), any());
+        verifyNoMoreInteractions(client);
+        verify(fetcher).cleanup(stats);
+        assertThat(active.getVideoFileId()).isEqualTo("FILE-1");
         assertThat(active.getStatsFileId()).isEqualTo("STATS-2");
     }
 
@@ -930,11 +953,23 @@ class ModerationQueueTest {
     // ───────── решения менеджера ─────────
 
     @Test
+    void realApplicationWithdrawnDuringDownloadIsNeverSentToTelegram() {
+        var file = Path.of("withdrawn.mp4");
+        when(assignments.deliveryCancelled(11L, CHAT)).thenReturn(false, true);
+        when(fetcher.fetch(any(), anyString())).thenReturn(Optional.of(file));
+
+        queue.send(claim(null));
+
+        verify(fetcher).cleanup(file);
+        verifyNoInteractions(client);
+    }
+
+    @Test
     void cancellationDuringDownloadSkipsTelegramAndCleansUp() {
         ModerationAssignment active = assignment(moderator(), null);
         active.setTrial(new ModerationTrial(null, "Без оффера", null, null,
                 "https://youtu.be/abcd1234", Platform.YOUTUBE_SHORTS, null, 1000L, 100L, 100L));
-        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(assignments.deliveryCancelled(11L, CHAT)).thenAnswer(ignore -> !active.active());
         var file = Path.of("cancelled.mp4");
         when(fetcher.fetch(any(), anyString())).thenAnswer(ignore -> {
             active.close(Status.CANCELLED, Instant.now());
@@ -983,7 +1018,7 @@ class ModerationQueueTest {
         assertThat(moderator.getMissedInRow()).isZero();
         assertThat(moderator.getLastSeenAt()).isNotNull();
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
-        verify(client).editMessage(eq(CHAT), eq(42L), text.capture(), eq(TelegramClient.keyboard(List.of())));
+        verify(client).tryEditMessage(eq(CHAT), eq(42L), text.capture());
         assertThat(text.getValue()).endsWith("✅ <b>Принято</b>");
     }
 
@@ -1073,18 +1108,43 @@ class ModerationQueueTest {
         ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
         when(assignments.findById(11L)).thenReturn(Optional.of(active));
 
-        assertThat(queue.awaitReason(11L, TG, true)).isTrue();
+        assertThat(queue.beginRejection(11L, TG, 51L)).isTrue();
         assertThat(active.isAwaitingReason()).isTrue();
         assertThat(queue.ownsActive(11L, TG)).isTrue();
-        assertThat(queue.awaitReason(11L, 999L, false)).isFalse();
+        assertThat(queue.resetInput(11L, 999L)).isFalse();
         assertThat(active.isAwaitingReason()).isTrue();
         assertThat(queue.ownsActive(11L, 999L)).isFalse();
-        assertThat(queue.awaitReason(11L, TG, false)).isTrue();
+        assertThat(queue.resetInput(11L, TG)).isTrue();
         assertThat(active.isAwaitingReason()).isFalse();
     }
 
     @Test
-    @DisplayName("Следующее сообщение менеджера — причина отказа, если он ждёт её ввода")
+    void cancelledReasonAndOutOfOrderReductionRepliesCannotChangeTheDecision() {
+        var moderator = moderator();
+        var active = assignment(moderator, UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(moderators.findByTelegramId(TG)).thenReturn(Optional.of(moderator));
+        when(assignments.findFirstByModeratorIdAndStatus(7L, Status.ACTIVE)).thenReturn(Optional.of(active));
+        when(applications.getById(active.getApplicationId()))
+                .thenReturn(Optional.of(application(active.getApplicationId(), ApplicationStatus.PENDING)));
+
+        assertThat(queue.beginRejection(11L, TG, 51L)).isTrue();
+        assertThat(queue.previewReduction(TG, 51L, 52L, 20, "Текст")).isEmpty();
+        assertThat(queue.resetInput(11L, TG)).isTrue();
+        assertThat(queue.rejectReply(11L, TG, 51L, "Отменённая причина").done()).isFalse();
+        assertThat(queue.beginReduction(11L, TG, 53L)).isTrue();
+        assertThat(queue.previewReduction(TG, 53L, 55L, 20, "Новый ответ")).isPresent();
+        assertThat(queue.previewReduction(TG, 53L, 54L, 10, "Старый ответ")).isEmpty();
+        assertThat(active.getReason()).isEqualTo("Новый ответ");
+        assertThat(queue.beginRejection(11L, TG, 51L)).isFalse();
+        assertThat(queue.resetInput(11L, TG)).isTrue();
+        assertThat(queue.confirmReduction(11L, TG, 55L).done()).isFalse();
+        assertThat(active.active()).isTrue();
+        verifyNoInteractions(applicationService);
+    }
+
+    @Test
+    @DisplayName("Поиск заявки, для которой менеджер запросил свою причину отказа")
     void awaitingReasonFindsAssignment() {
         Moderator moderator = moderator();
         ModerationAssignment active = assignment(moderator, UUID.randomUUID());

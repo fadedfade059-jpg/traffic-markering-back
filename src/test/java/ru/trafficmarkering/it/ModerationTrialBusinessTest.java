@@ -223,7 +223,7 @@ class ModerationTrialBusinessTest extends BusinessTest {
 
     private void callback(String data, long messageId) {
         webhook(Map.of("callback_query", Map.of("id", "cb-" + messageId, "data", data,
-                "from", Map.of("id", chat), "message", Map.of("message_id", messageId, "chat", Map.of("id", chat)))));
+                "from", Map.of("id", chat), "message", Map.of("message_id", messageId, "chat", Map.of("id", chat, "type", "private")))));
     }
 
     private void webhook(Map<String, Object> update) {

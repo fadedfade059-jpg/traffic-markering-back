@@ -98,9 +98,13 @@ public class Moderator {
         return from < to ? hour >= from && hour < to : hour >= from || hour < to;
     }
 
+    public boolean hasPrivateChat() {
+        return chatId != null && chatId > 0 && chatId.equals(telegramId);
+    }
+
     /** Заявки можно слать прямо сейчас */
     public boolean available(Instant now) {
-        return enabled && chatId != null && !paused && worksAt(now);
+        return enabled && hasPrivateChat() && !paused && worksAt(now);
     }
 
     /** «@ivan_moder (Иван Петров)» — подпись менеджера на ролике */

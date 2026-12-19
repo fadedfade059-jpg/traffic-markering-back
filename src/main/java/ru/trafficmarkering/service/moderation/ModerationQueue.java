@@ -31,7 +31,6 @@ import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramExcept
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -295,9 +294,7 @@ public class ModerationQueue {
             senders.execute(() -> send(claim));
         } catch (RejectedExecutionException e) {
             log.warn("Модерация: очередь отправки переполнена, заявка {} не отправлена", claim.assignmentId());
-            if (claim.card().trial()) {
-                markFailed(claim);
-            }
+            markFailed(claim);
         }
     }
 
@@ -307,16 +304,11 @@ public class ModerationQueue {
                 .ifPresent(a -> a.close(Status.FAILED, Instant.now())));
     }
 
-    /** Отправитель может отменить тест, пока боту ещё скачивается файл. */
-    private boolean trialCancelled(Claim claim) {
-        return claim.card().trial() && assignments.findById(claim.assignmentId())
-                .filter(ModerationAssignment::active).isEmpty();
-    }
-
     void send(Claim claim) {
         Sent sent;
         try {
-            sent = new ModerationDelivery(client(), fetcher, claim, hold(), () -> trialCancelled(claim)).send();
+            sent = new ModerationDelivery(client(), fetcher, claim, hold(),
+                    () -> assignments.deliveryCancelled(claim.assignmentId(), claim.chatId())).send();
             if (sent == null) {
                 return;
             }
@@ -331,10 +323,9 @@ public class ModerationQueue {
         Boolean stillActive;
         try {
             stillActive = tx.execute(status -> assignments.findById(claim.assignmentId()).map(assignment -> {
-                if (!assignment.active()) {
+                if (!assignment.active() || assignments.deliveryCancelled(claim.assignmentId(), claim.chatId())) {
                     return false;
                 }
-                assignment.setChatId(claim.chatId());
                 sent.store(assignment);
                 return true;
             }).orElse(false));
@@ -377,13 +368,23 @@ public class ModerationQueue {
     }
 
     public boolean beginReduction(long assignmentId, long telegramId, long promptId) {
+        return beginInput(assignmentId, telegramId, promptId, false);
+    }
+
+    public boolean beginRejection(long assignmentId, long telegramId, long promptId) {
+        return beginInput(assignmentId, telegramId, promptId, true);
+    }
+
+    private boolean beginInput(long assignmentId, long telegramId, long promptId, boolean rejection) {
         return Boolean.TRUE.equals(tx.execute(status -> {
             ModerationAssignment assignment = ownActive(assignmentId, telegramId);
-            if (assignment == null || promptId <= 0) {
+            if (assignment == null || promptId <= 0
+                    || (assignment.getInputPromptId() != null && assignment.getInputPromptId() >= promptId)) {
                 return false;
             }
             assignment.resetInput();
-            assignment.setReductionPromptId(promptId);
+            assignment.setAwaitingReason(rejection);
+            assignment.setInputPromptId(promptId);
             return true;
         }));
     }
@@ -398,7 +399,9 @@ public class ModerationQueue {
         return tx.execute(status -> moderators.findByTelegramId(telegramId)
                 .filter(Moderator::isEnabled)
                 .flatMap(m -> assignments.findFirstByModeratorIdAndStatus(m.getId(), Status.ACTIVE))
-                .filter(a -> a.getExpiresAt().isAfter(Instant.now()) && Objects.equals(a.getReductionPromptId(), promptId))
+                .filter(a -> a.getExpiresAt().isAfter(Instant.now()) && !a.isAwaitingReason()
+                        && Objects.equals(a.getInputPromptId(), promptId))
+                .filter(a -> a.getReductionReplyId() == null || a.getReductionReplyId() < replyId)
                 .flatMap(a -> {
                     if (a.isTrial()) {
                         return Optional.of(draft(a, replyId, percent, reason, a.getTrial().payoutKopecks(), false));
@@ -434,6 +437,13 @@ public class ModerationQueue {
         return decide(assignmentId, telegramId, ApplicationStatus.APPROVED, null, replyId);
     }
 
+    public Outcome rejectReply(long assignmentId, long telegramId, long promptId, String reason) {
+        if (promptId <= 0 || reason == null || reason.isBlank() || reason.length() > ModerationBot.REASON_MAX) {
+            return Outcome.fail("Ответьте на запрос причины по текущей заявке");
+        }
+        return decide(assignmentId, telegramId, ApplicationStatus.REJECTED, reason, promptId);
+    }
+
     /** Принять или отклонить. telegramId сверяется с менеджером заявки — чужую кнопку не нажать */
     public Outcome decide(long assignmentId, long telegramId, ApplicationStatus decision, String reason) {
         return decide(assignmentId, telegramId, decision, reason, null);
@@ -451,7 +461,11 @@ public class ModerationQueue {
                 Moderator moderator = assignment.getModerator();
                 Integer percent = null;
                 String explanation = decision == ApplicationStatus.REJECTED ? reason : null;
-                if (replyId != null) {
+                if (replyId != null && decision == ApplicationStatus.REJECTED) {
+                    if (!assignment.isAwaitingReason() || !replyId.equals(assignment.getInputPromptId())) {
+                        return null;
+                    }
+                } else if (replyId != null) {
                     if (!replyId.equals(assignment.getReductionReplyId()) || assignment.getPayoutReductionPercent() == null) {
                         return null;
                     }
@@ -492,19 +506,18 @@ public class ModerationQueue {
             closeCard(decided.chatId(), decided.sent(), decided.card(), decided.verdict());
         }
         kick();
-        return new Outcome(true, replyId != null ? "Принято со снижением"
-                : decision == ApplicationStatus.APPROVED ? "Принято" : "Отклонено");
+        return new Outcome(true, decision == ApplicationStatus.REJECTED ? "Отклонено"
+                : replyId != null ? "Принято со снижением" : "Принято");
     }
 
-    /** Менеджер выбрал «Своя причина» — следующее его сообщение станет причиной отказа */
-    public boolean awaitReason(long assignmentId, long telegramId, boolean awaiting) {
+    /** При смене действия предыдущий ввод и кнопки подтверждения становятся недействительны. */
+    public boolean resetInput(long assignmentId, long telegramId) {
         return Boolean.TRUE.equals(tx.execute(status -> {
             ModerationAssignment assignment = ownActive(assignmentId, telegramId);
             if (assignment == null) {
                 return false;
             }
             assignment.resetInput();
-            assignment.setAwaitingReason(awaiting);
             return true;
         }));
     }
@@ -512,8 +525,9 @@ public class ModerationQueue {
     /** Заявка, к которой менеджер пишет причину отказа */
     public Optional<Long> awaitingReason(long telegramId) {
         return tx.execute(status -> moderators.findByTelegramId(telegramId)
+                .filter(Moderator::isEnabled)
                 .flatMap(moderator -> assignments.findFirstByModeratorIdAndStatus(moderator.getId(), Status.ACTIVE))
-                .filter(ModerationAssignment::isAwaitingReason)
+                .filter(a -> a.getExpiresAt().isAfter(Instant.now()) && a.isAwaitingReason())
                 .map(ModerationAssignment::getId));
     }
 
@@ -571,7 +585,11 @@ public class ModerationQueue {
                     client().editMarkup(chatId, messageId, null);
                 }
             }
-            case LINKS -> client().editMessage(chatId, messageId, text, TelegramClient.keyboard(List.of()));
+            case LINKS -> {
+                if (!client().tryEditMessage(chatId, messageId, text)) {
+                    client().editMarkup(chatId, messageId, null);
+                }
+            }
         }
     }
 

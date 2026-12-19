@@ -211,12 +211,17 @@ class ModerationBusinessTest extends BusinessTest {
         UUID application = pendingApplication("Кампания для отказа");
         long assignment = activeAssignment(application, moderatorId, telegramId);
 
-        // «Своя причина»: следующее сообщение менеджера станет причиной
+        assertThat(assignments.deliveryCancelled(assignment, telegramId)).isFalse();
+        assertThat(assignments.deliveryCancelled(assignment, uniqueTelegramId())).isTrue();
+        // «Своя причина»: принимается только ответ на последний запрос бота.
         assertThat(queue.ownsActive(assignment, telegramId)).isTrue();
-        assertThat(queue.awaitReason(assignment, telegramId, true)).isTrue();
+        assertThat(queue.beginRejection(assignment, telegramId, 50L)).isTrue();
+        assertThat(queue.beginRejection(assignment, telegramId, 51L)).isTrue();
+        assertThat(queue.rejectReply(assignment, telegramId, 50L, "Старый ответ").done()).isFalse();
         assertThat(queue.awaitingReason(telegramId)).contains(assignment);
 
-        ModerationQueue.Outcome outcome = queue.decide(assignment, telegramId, ApplicationStatus.REJECTED, "Нет интеграции");
+        ModerationQueue.Outcome outcome = queue.rejectReply(assignment, telegramId, 51L, "Нет интеграции");
+        assertThat(assignments.deliveryCancelled(assignment, telegramId)).isTrue();
 
         assertThat(outcome).isEqualTo(new ModerationQueue.Outcome(true, "Отклонено"));
         Map<String, Object> row = jdbc.queryForMap(

@@ -59,7 +59,7 @@ public class ModerationTrialService {
         var busy = assignments.findByStatus(Status.ACTIVE).stream()
                 .map(assignment -> assignment.getModerator().getId()).collect(Collectors.toSet());
         var recipients = moderators.findByEnabledTrueOrderByUsername().stream()
-                .filter(m -> m.getTelegramId() != null && m.getChatId() != null)
+                .filter(m -> m.hasPrivateChat())
                 .map(m -> new ModerationTrialOptions.Recipient(m.getUsername(), busy.contains(m.getId())))
                 .toList();
         return new ModerationTrialOptions(true, telegram.enabled(), telegram.username(), recipients);
@@ -82,7 +82,7 @@ public class ModerationTrialService {
             submission = tx.execute(status -> {
                 Moderator moderator = moderators.findByUsername(username).filter(Moderator::isEnabled)
                         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Менеджера нет в списке"));
-                if (moderator.getTelegramId() == null || moderator.getChatId() == null) {
+                if (!moderator.hasPrivateChat()) {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "Сначала отправьте /start боту модерации");
                 }
                 if (assignments.existsByModeratorIdAndStatus(moderator.getId(), Status.ACTIVE)) {

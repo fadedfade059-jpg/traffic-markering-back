@@ -42,6 +42,19 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
 
     boolean existsByModeratorIdAndStatus(Long moderatorId, ModerationAssignment.Status status);
 
+    /** За время скачивания могли отозвать заявку, решить её на сайте или отключить получателя. */
+    @Query(value = """
+            SELECT NOT EXISTS (
+                SELECT 1 FROM moderation_assignment ma
+                JOIN moderator m ON m.id = ma.moderator_id
+                LEFT JOIN application a ON a.id = ma.application_id
+                WHERE ma.id = :id AND ma.status = 'ACTIVE' AND ma.message_id IS NULL
+                  AND ma.chat_id = :chat AND m.enabled AND m.telegram_id = :chat AND m.chat_id = :chat
+                  AND (ma.trial IS NOT NULL OR a.status = 'PENDING')
+            )
+            """, nativeQuery = true)
+    boolean deliveryCancelled(@Param("id") long assignmentId, @Param("chat") long chat);
+
     /** Последний file_id ролика: повторная раздача уходит без скачивания */
     Optional<ModerationAssignment> findFirstByApplicationIdAndVideoFileIdNotNullOrderByIdDesc(UUID applicationId);
 

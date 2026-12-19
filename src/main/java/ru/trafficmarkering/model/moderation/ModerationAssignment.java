@@ -93,9 +93,9 @@ public class ModerationAssignment {
     @Column(name = "awaiting_reason", nullable = false)
     private boolean awaitingReason = false;
 
-    /** Последний запрос бота и ответ менеджера привязывают ввод и подтверждение к этой заявке. */
+    /** Один активный запрос на заявку: причина отказа (awaitingReason) или снижение. */
     @Column(name = "reduction_prompt_id")
-    private Long reductionPromptId;
+    private Long inputPromptId;
 
     @Column(name = "reduction_reply_id")
     private Long reductionReplyId;
@@ -151,7 +151,7 @@ public class ModerationAssignment {
 
     public void resetInput() {
         awaitingReason = false;
-        reductionPromptId = null;
+        inputPromptId = null;
         reductionReplyId = null;
         payoutReductionPercent = null;
         reason = null;

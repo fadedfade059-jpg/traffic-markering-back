@@ -130,14 +130,16 @@ public class ModerationBot {
         }
         long chatId = chat.path("id").asLong();
         JsonNode from = message.path("from");
+        if (chatId <= 0 || chatId != from.path("id").asLong()) {
+            return;
+        }
         String text = message.path("text").asText("").strip();
         String command = "";
         if (text.startsWith("/")) {
             int space = text.indexOf(' ');
             command = (space < 0 ? text : text.substring(0, space)).toLowerCase(Locale.ROOT);
             command = command.contains("@") ? command.substring(0, command.indexOf('@')) : command;
-            if (chatId > 0 && chatId == from.path("id").asLong()
-                    && digest.handle(chatId, from.path("username").asText(null), command,
+            if (digest.handle(chatId, from.path("username").asText(null), command,
                     space < 0 ? "" : text.substring(space + 1).strip())) {
                 return;
             }
@@ -158,13 +160,16 @@ public class ModerationBot {
             }
             Optional<Long> awaiting = queue.awaitingReason(from.path("id").asLong());
             if (awaiting.isPresent()) {
-                if (prompt.isObject() && !prompt.path("text").asText("").endsWith("Заявка №" + awaiting.get())) {
+                long promptId = prompt.path("message_id").asLong();
+                if (promptId <= 0 || !prompt.path("text").asText("").endsWith("Заявка №" + awaiting.get())) {
                     reply(chatId, "Ответьте на запрос причины по текущей заявке.", null);
                     return;
                 }
-                String reason = text.length() > REASON_MAX ? text.substring(0, REASON_MAX) : text;
-                ModerationQueue.Outcome outcome = queue.decide(awaiting.get(), from.path("id").asLong(),
-                        ApplicationStatus.REJECTED, reason);
+                if (text.length() > REASON_MAX) {
+                    reply(chatId, "Ответьте на запрос ещё раз. Причина отказа должна быть до 500 символов.", null);
+                    return;
+                }
+                ModerationQueue.Outcome outcome = queue.rejectReply(awaiting.get(), chatId, promptId, text);
                 reply(chatId, outcome.done() ? "❌ Отклонено. Следующий ролик — уже в пути." : escape(outcome.toast()), null);
                 return;
             }
@@ -241,14 +246,15 @@ public class ModerationBot {
         long chatId = query.path("message").path("chat").path("id").asLong();
         long messageId = query.path("message").path("message_id").asLong();
 
+        // Проверяем до access: тот запоминает адрес для отправки следующих карточек.
+        if (telegramId <= 0 || telegramId != chatId
+                || !"private".equals(query.path("message").path("chat").path("type").asText())) {
+            client().answerCallback(callbackId, "Только в личном чате с ботом");
+            return;
+        }
         if (data.startsWith(ModerationDigest.CALLBACK)) {
-            if (telegramId > 0 && telegramId == chatId
-                    && "private".equals(query.path("message").path("chat").path("type").asText())) {
-                digest.callback(callbackId, chatId, from.path("username").asText(null),
-                        data.substring(ModerationDigest.CALLBACK.length()));
-            } else {
-                client().answerCallback(callbackId, "Только в личном чате с ботом");
-            }
+            digest.callback(callbackId, chatId, from.path("username").asText(null),
+                    data.substring(ModerationDigest.CALLBACK.length()));
             return;
         }
 
@@ -286,19 +292,23 @@ public class ModerationBot {
                 case "apply", "cancel" -> {
                     long id = Long.parseLong(parts[1]);
                     long replyId = Long.parseLong(parts[2]);
-                    String result;
+                    ModerationQueue.Outcome result;
                     if ("apply".equals(action)) {
-                        result = queue.confirmReduction(id, telegramId, replyId).toast();
+                        result = queue.confirmReduction(id, telegramId, replyId);
                     } else {
                         result = queue.cancelReduction(id, telegramId, replyId)
-                                ? "Снижение отменено. Выберите действие в карточке." : "Подтверждение устарело";
+                                ? new ModerationQueue.Outcome(true, "Снижение отменено. Выберите действие в карточке.")
+                                : ModerationQueue.Outcome.fail("Подтверждение устарело");
                     }
-                    client().answerCallback(callbackId, result);
-                    client().editMessage(chatId, messageId, escape(result), keyboard(List.of()));
+                    client().answerCallback(callbackId, result.toast());
+                    // При двойном нажатии запоздалый ответ не должен затереть уже показанное решение.
+                    if (!result.done() || !client().tryEditMessage(chatId, messageId, escape(result.toast()))) {
+                        client().editMarkup(chatId, messageId, null);
+                    }
                 }
                 case "no" -> {
                     long id = Long.parseLong(parts[1]);
-                    if (queue.ownsActive(id, telegramId)) {
+                    if (queue.resetInput(id, telegramId)) {
                         client().editMarkup(chatId, messageId, ModerationCard.reasonsKeyboard(id));
                         client().answerCallback(callbackId, "Выберите причину — её увидит креатор");
                     } else {
@@ -317,17 +327,21 @@ public class ModerationBot {
                     client().answerCallback(callbackId, outcome.toast());
                 }
                 case "rt" -> {
-                    if (queue.awaitReason(Long.parseLong(parts[1]), telegramId, true)) {
-                        client().answerCallback(callbackId, null);
-                        client().sendMessage(chatId, "✍️ Напишите причину отказа одним сообщением.\nЗаявка №" + parts[1],
-                                Map.of("force_reply", true, "input_field_placeholder", "Причина отказа"), messageId);
-                    } else {
+                    long id = Long.parseLong(parts[1]);
+                    if (!queue.ownsActive(id, telegramId)) {
                         client().answerCallback(callbackId, "Заявка уже закрыта");
+                        return;
+                    }
+                    client().answerCallback(callbackId, null);
+                    JsonNode prompt = client().sendMessage(chatId, "✍️ Напишите причину отказа одним сообщением.\nЗаявка №" + id,
+                            Map.of("force_reply", true, "input_field_placeholder", "Причина отказа"), messageId);
+                    if (!queue.beginRejection(id, telegramId, prompt.path("message_id").asLong())) {
+                        client().deleteMessage(chatId, prompt.path("message_id").asLong());
                     }
                 }
                 case "bk" -> {
                     long id = Long.parseLong(parts[1]);
-                    if (queue.awaitReason(id, telegramId, false)) {
+                    if (queue.resetInput(id, telegramId)) {
                         client().editMarkup(chatId, messageId, ModerationCard.decisionKeyboard(id));
                     }
                     client().answerCallback(callbackId, null);
