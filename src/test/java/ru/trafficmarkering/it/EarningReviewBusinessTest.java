@@ -49,6 +49,9 @@ class EarningReviewBusinessTest extends CreatorFlowSupport {
         jdbc.update("update application set submitted_at=now(), billing_views=50000, base_rate_kopecks=40, "
                 + "billing_snapshot_id=(select id from application_view_snapshot where application_id=?) "
                 + "where id=?", id, id);
+        // Уровень мог измениться между подачей и перерасчётом.
+        patchAs(newStaff(Role.ADMIN).token(), Map.of("trustLevel", "TRUSTED", "note", "Проверен"),
+                "/api/admin/fraud/creators/{id}/trust", creator.id()).andExpect(status().isOk());
         JsonNode quote = getAs(superAdmin(), URL, id, campaign).andExpect(status().isOk()).json();
         assertThat(quote.path("calculatedViews").asLong()).isEqualTo(195_000L);
         assertThat(quote.path("creditNowKopecks").asLong()).isZero();
@@ -59,6 +62,28 @@ class EarningReviewBusinessTest extends CreatorFlowSupport {
         ageSnapshots(id, Duration.ofDays(8));
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         assertThat(balance(creator)).isEqualTo(7_800L);
+    }
+
+    @Test
+    void laterReservationsCannotBeSpentOnAnEarlierVideo() {
+        Actor customer = fundedCustomer(FUNDS);
+        Actor creator = newCreator();
+        UUID campaign = launchCampaign(customer, Map.of("ratePerThousandKopecks", 40L, "maxPaidViews", 600_000L));
+        UUID first = legacyVideo(customer, creator, campaign);
+        JsonNode quote = getAs(superAdmin(), URL, first, campaign).andExpect(status().isOk()).json();
+        Actor other = newCreator();
+        connectAccount(other, "YOUTUBE_SHORTS", 3_000L);
+        UUID second = submittedApplication(other, campaign);
+        decide(customer, second, "APPROVED", null).andExpect(status().isOk());
+        postViews(second, 137_500L, null).andExpect(status().isOk());
+        // Состояние до отмены потолка. Из 100 долларов 20 заняты первым автором и 55 вторым.
+        jdbc.update("update application set accrued_kopecks=2000 where id=?", first);
+        jdbc.update("update campaign set budget_kopecks=10000, spent_kopecks=7500 where id=?", campaign);
+        getAs(superAdmin(), URL, first, campaign).andExpect(status().isConflict());
+        postAs(superAdmin(), quote, URL, first, campaign).andExpect(status().isConflict());
+        assertThat(longColumn("select accrued_kopecks from application where id=?", second)).isEqualTo(5_500L);
+        assertThat(longColumn("select accrued_kopecks from application where id=?", first)).isEqualTo(2_000L);
+        assertThat(longColumn("select spent_kopecks from campaign where id=?", campaign)).isEqualTo(7_500L);
     }
 
     private UUID legacyVideo(Actor customer, Actor creator, UUID campaign) {

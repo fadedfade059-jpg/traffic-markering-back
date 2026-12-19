@@ -305,14 +305,18 @@ class EarningsServiceImpl implements EarningsService {
         // Изменяем только копию, чтобы даже автоматический flush при предпросмотре не менял БД.
         Application candidate = work.toBuilder().build();
         long previousViews = work.submittedBySnapshot() ? work.billingViewsValue() : work.totalViews();
-        long views = correctedViews(work, trust, previousViews);
+        long views = correctedViews(work, previousViews);
         if (work.submittedBySnapshot()) {
             candidate.setBillingViews(views);
         }
         long previous = work.accrued();
         long credited = work.getCreditedKopecks() == null ? 0L : work.getCreditedKopecks();
         long available = Math.addExact(previous, campaign.remainingKopecks());
-        long total = Math.min(available, campaignAccrualService.previewApproval(candidate));
+        long total = campaignAccrualService.previewApproval(candidate);
+        if (total > available) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Свободного бюджета для доплаты недостаточно. Пополните оффер и повторите расчёт");
+        }
         if (previous < credited || total < previous) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Нужна сверка начислений по всему офферу. Баланс не изменён");
@@ -346,16 +350,20 @@ class EarningsServiceImpl implements EarningsService {
         return quote;
     }
 
-    private long correctedViews(Application work, TrustLevel trust, long previous) {
-        if (!work.submittedBySnapshot() || trust != TrustLevel.NEW
+    private long correctedViews(Application work, long previous) {
+        if (!work.submittedBySnapshot()
                 || previous != SnapshotPayout.billableViews(fraudProperties.getNewCreatorMaxPayableViews(), null)) {
             return previous;
         }
         // Только исходный снимок. В старых работах с разбивкой по странам на базу могла влиять география.
         ApplicationViewSnapshot source = work.getBillingSnapshot();
         if (source == null || !work.getId().equals(source.getApplication().getId())
-                || source.getCapturedAt().isAfter(work.getSubmittedAt()) || source.geographyKnown()) {
+                || source.getCapturedAt().isAfter(work.getSubmittedAt())) {
             return previous;
+        }
+        if (source.geographyKnown() && source.totalViews() >= previous + SnapshotPayout.VIEWS_STEP) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "У исходного замера есть разбивка по странам. Сначала сверьте старые условия региона");
         }
         return Math.max(previous, SnapshotPayout.billableViews(source.totalViews(), null));
     }
