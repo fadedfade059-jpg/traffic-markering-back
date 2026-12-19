@@ -9,7 +9,6 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.CurrentUserDTO;
 import ru.trafficmarkering.dto.auth.AuthResponseDTO;
 import ru.trafficmarkering.dto.auth.RegisterRequestDTO;
-import ru.trafficmarkering.model.CabinetTab;
 import ru.trafficmarkering.model.LoginCode;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
@@ -29,8 +28,6 @@ import ru.trafficmarkering.service.user.AccountProvisioningService;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.EnumSet;
-import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -163,7 +160,7 @@ class AuthServiceImpl implements AuthService {
     @Transactional(readOnly = true)
     public CurrentUserDTO me() {
         User user = currentUserService.require();
-        return CurrentUserDTO.from(user, tabsOf(user), fileStorage.presignedUrl(user.getAvatarKey()));
+        return CurrentUserDTO.from(user, user.getRole().tabs(), fileStorage.presignedUrl(user.getAvatarKey()));
     }
 
     private void consumeCode(String email, String code) {
@@ -186,15 +183,6 @@ class AuthServiceImpl implements AuthService {
 
         loginCode.setUsed(true);
         loginCodeStore.save(loginCode);
-    }
-
-    private Set<CabinetTab> tabsOf(User user) {
-        Set<CabinetTab> tabs = EnumSet.noneOf(CabinetTab.class);
-        tabs.addAll(user.getRole().tabs());
-        if (user.getRole().isAdmin() && partnerService.isPartner(user)) {
-            tabs.add(CabinetTab.REFERRAL);
-        }
-        return tabs;
     }
 
     private void sendCode(String email) {

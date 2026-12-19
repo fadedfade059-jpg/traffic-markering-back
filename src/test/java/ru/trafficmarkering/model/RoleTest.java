@@ -48,6 +48,7 @@ class RoleTest {
                 CabinetTab.DASHBOARD,
                 CabinetTab.CAMPAIGNS,
                 CabinetTab.CUSTOMER_WALLETS,
+                CabinetTab.REFERRAL,
                 CabinetTab.TOP_UPS,
                 CabinetTab.PAYOUTS,
                 CabinetTab.OPERATIONS,
@@ -93,6 +94,14 @@ class RoleTest {
         assertThat(Role.CREATOR.tabs()).containsExactly(
                 CabinetTab.OVERVIEW, CabinetTab.BOARD, CabinetTab.APPLICATIONS, CabinetTab.EARNINGS,
                 CabinetTab.REFERRAL, CabinetTab.STUDIO, CabinetTab.RATING, CabinetTab.PROFILE);
+    }
+
+    @Test
+    void partnerTabIsAvailableBeforeJoiningOnlyForEligibleRoles() {
+        for (Role role : Role.values()) {
+            boolean eligible = role == Role.CREATOR || role == Role.CUSTOMER || role.isAdmin();
+            assertThat(role.tabs().contains(CabinetTab.REFERRAL)).isEqualTo(eligible);
+        }
     }
 
     @Test

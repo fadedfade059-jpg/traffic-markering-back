@@ -107,6 +107,29 @@ class PartnerBusinessTest extends CustomerMoneySupport {
     }
 
     @Test
+    void firstLoginShowsPartnerMenuWithoutEnrollmentAndJoiningDoesNotDuplicateIt() {
+        for (String token : List.of(creator(), customer(), staff(Role.ADMIN), staff(Role.SUPER_ADMIN))) {
+            checkPartnerTab(token);
+            getAs(token, "/api/partner").andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
+            postAs(token, null, "/api/partner").andExpect(status().isOk()).andExpect(jsonPath("$.active").value(true));
+            checkPartnerTab(token);
+        }
+        String manager = staff(Role.FINANCE_MANAGER);
+        getAs(manager, "/api/auth/me").andExpect(status().isOk())
+                .andExpect(jsonPath("$.tabs[?(@.key == 'REFERRAL')]").isEmpty());
+        getAs(manager, "/api/partner").andExpect(status().isForbidden());
+        postAs(manager, null, "/api/partner").andExpect(status().isForbidden());
+    }
+
+    private void checkPartnerTab(String token) {
+        JsonNode tabs = getAs(token, "/api/auth/me").andExpect(status().isOk()).json().required("tabs");
+        assertThat(texts(tabs, "key")).containsOnlyOnce("REFERRAL");
+        JsonNode entry = find(tabs, "key", "REFERRAL");
+        assertThat(entry.required("path").asText()).isEqualTo("/app/referral");
+        assertThat(entry.required("label").asText()).isEqualTo("Партнёрская программа");
+    }
+
+    @Test
     void thirdDistinctTopUpOpensNewRateOnlyForFollowingTransactions() {
         String owner = creator();
         String code = postAs(owner, null, "/api/partner").andExpect(status().isOk()).json().get("code").asText();

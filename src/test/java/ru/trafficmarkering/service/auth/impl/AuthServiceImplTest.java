@@ -306,13 +306,14 @@ class AuthServiceImplTest {
     }
 
     @Test
-    void existingStaffPartnersKeepTheirTab() {
-        User partner = verifiedUser(Role.ADMIN);
-        when(currentUserService.require()).thenReturn(partner);
-        when(partnerService.isPartner(partner)).thenReturn(true);
-        assertThat(authService.me().tabs()).extracting(CabinetTabDTO::key).containsOnlyOnce("REFERRAL");
-        when(partnerService.isPartner(partner)).thenReturn(false);
-        assertThat(authService.me().tabs()).extracting(CabinetTabDTO::key).doesNotContain("REFERRAL");
+    void staffSeePartnerTabBeforeActivationWithoutMovingTheirQuickLinks() {
+        for (Role role : new Role[]{Role.ADMIN, Role.SUPER_ADMIN}) {
+            when(currentUserService.require()).thenReturn(verifiedUser(role));
+            assertThat(authService.me().tabs()).extracting(CabinetTabDTO::key)
+                    .containsOnlyOnce("REFERRAL")
+                    .startsWith("OVERVIEW", "DASHBOARD", role == Role.ADMIN ? "BOARD" : "CAMPAIGNS",
+                            role == Role.ADMIN ? "CAMPAIGNS" : "CUSTOMER_WALLETS");
+        }
     }
 
     @Test
