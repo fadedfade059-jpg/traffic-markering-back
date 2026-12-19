@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -204,6 +205,116 @@ public class TelegramClient {
             result.put("reply_markup", TelegramEmoji.markup(params.get("reply_markup")));
         }
         return result;
+    }
+
+    /** Один из двух источников. file_id относится к боту, отправляющему карточку. */
+    public record RichVideo(String fileId, Path file) {
+        public RichVideo {
+            if ((fileId == null) == (file == null) || (fileId != null && fileId.isBlank())) {
+                throw new IllegalArgumentException("Expected one video source");
+            }
+        }
+
+        String reference(String name) {
+            return fileId == null ? "attach://" + name : fileId;
+        }
+    }
+
+    public record RichDelivery(long messageId, String videoFileId, String statsFileId) {}
+
+    /** Один message_id для ролика, записи статистики, текста и кнопок. */
+    public RichDelivery sendReview(long chatId, RichVideo video, RichVideo stats, String html, Object replyMarkup) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("chat_id", chatId);
+        params.put("rich_message", reviewContent(video.reference("clip"), stats.reference("stats"), html));
+        if (replyMarkup != null) {
+            params.put("reply_markup", replyMarkup);
+        }
+        JsonNode sent;
+        if (video.file() == null && stats.file() == null) {
+            sent = call("sendRichMessage", params);
+        } else {
+            sent = uploadReview(params, video, stats);
+        }
+        long id = sent.path("message_id").asLong();
+        if (id <= 0) {
+            throw new TelegramException(0, "sendRichMessage: no message id");
+        }
+        // Файлы в ответе идут в порядке блоков. Если формат ответа изменится,
+        // не отправляем дубликат уже доставленного сообщения.
+        JsonNode blocks = sent.path("rich_message").path("blocks");
+        List<JsonNode> videos = blocks.findValues("video");
+        return new RichDelivery(id, cachedId(videos, 0, video), cachedId(videos, 1, stats));
+    }
+
+    private static String cachedId(List<JsonNode> videos, int i, RichVideo source) {
+        return videos.size() == 2 ? videos.get(i).path("file_id").asText(source.fileId()) : source.fileId();
+    }
+
+    public boolean editReview(long chatId, long messageId, String videoFileId, String statsFileId, String html) {
+        if (videoFileId == null || statsFileId == null) {
+            return false;
+        }
+        try {
+            call("editMessageText", Map.of(
+                    "chat_id", chatId, "message_id", messageId,
+                    "rich_message", reviewContent(videoFileId, statsFileId, html),
+                    "reply_markup", keyboard(List.of())));
+            return true;
+        } catch (TelegramException e) {
+            return e.getMessage() != null && e.getMessage().contains("not modified");
+        }
+    }
+
+    private static Map<String, Object> reviewContent(String video, String stats, String html) {
+        String collage = "<tg-collage><video src=\"tg://video?id=clip\"></video>"
+                + "<video src=\"tg://video?id=stats\"></video>"
+                + "</tg-collage>";
+        String text = html.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>");
+        return Map.of("html", collage + "<p>" + text + "</p>", "skip_entity_detection", true,
+                "media", List.of(reviewItem("clip", video), reviewItem("stats", stats)));
+    }
+
+    private static Map<String, Object> reviewItem(String id, String reference) {
+        return Map.of("id", id, "media", Map.of("type", "video", "media", reference, "supports_streaming", true));
+    }
+
+    /** Потоковая загрузка обоих файлов без размещения видео целиком в памяти. */
+    private JsonNode uploadReview(Map<String, Object> params, RichVideo video, RichVideo stats) {
+        String boundary = "----offer" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            ByteArrayOutputStream fields = new ByteArrayOutputStream();
+            for (var field : params.entrySet()) {
+                writeField(fields, boundary, field.getKey(), json.writeValueAsString(field.getValue()));
+            }
+            List<HttpRequest.BodyPublisher> parts = new ArrayList<>();
+            parts.add(HttpRequest.BodyPublishers.ofByteArray(fields.toByteArray()));
+            appendVideo(parts, boundary, "clip", video.file());
+            appendVideo(parts, boundary, "stats", stats.file());
+            parts.add(HttpRequest.BodyPublishers.ofString("--" + boundary + "--\r\n"));
+            HttpRequest request = HttpRequest.newBuilder(URI.create(base() + "/sendRichMessage"))
+                    .timeout(Duration.ofMinutes(8))
+                    .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                    .POST(HttpRequest.BodyPublishers.concat(parts.toArray(HttpRequest.BodyPublisher[]::new)))
+                    .build();
+            return unwrap(http.send(request, HttpResponse.BodyHandlers.ofByteArray()).body());
+        } catch (IOException e) {
+            throw new TelegramException(0, "sendRichMessage failed: " + e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new TelegramException(0, "interrupted");
+        }
+    }
+
+    private static void appendVideo(List<HttpRequest.BodyPublisher> parts, String boundary, String name, Path file)
+            throws IOException {
+        if (file != null) {
+            parts.add(HttpRequest.BodyPublishers.ofString("--" + boundary
+                    + "\r\nContent-Disposition: form-data; name=\"" + name + "\"; filename=\"" + name
+                    + ".mp4\"\r\nContent-Type: video/mp4\r\n\r\n"));
+            parts.add(HttpRequest.BodyPublishers.ofFile(file));
+            parts.add(HttpRequest.BodyPublishers.ofString("\r\n"));
+        }
     }
 
     /** Видео, уже лежащее в Telegram, по file_id — без повторной загрузки */
