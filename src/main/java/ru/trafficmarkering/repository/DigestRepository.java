@@ -1,6 +1,7 @@
 package ru.trafficmarkering.repository;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import ru.trafficmarkering.dto.admin.DigestStatusDTO;
@@ -18,22 +19,34 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class DigestRepository {
 
-    private static final String ADMIN = """
-            exists (select 1 from users u where u.id = d.user_id and u.role in ('ADMIN', 'SUPER_ADMIN'))
+    // Время привязки исключает восстановление старой автоподписки после отвязки и повторного входа.
+    private static final String VALID_LINK = """
+            (d.linked_at is null or exists (
+                select 1 from studio_profile sp where sp.user_id = d.user_id
+                    and sp.telegram_id = d.telegram_id and sp.telegram_linked_at = d.linked_at))
+            """;
+    private static final String ELIGIBLE = """
+            (exists (select 1 from users u where u.id = d.user_id and u.role in ('ADMIN', 'SUPER_ADMIN'))
+             and
+            """ + VALID_LINK + ")";
+    private static final String LINKED_ADMIN = """
+            from studio_profile sp join users u on u.id = sp.user_id
+            where sp.telegram_id = :chat and sp.telegram_linked_at is not null
+              and u.role in ('ADMIN', 'SUPER_ADMIN')
             """;
     private static final String DUE = """
             d.confirmed_at <= :cutoff and (d.report_day is null or d.report_day < :day
                 or (d.report_day = :day and d.attempts < 3 and d.retry_at <= :now))
             and
-            """ + ADMIN;
+            """ + ELIGIBLE;
 
     private final JdbcClient jdbc;
 
     public DigestStatusDTO status(long owner, String botUsername) {
         return jdbc.sql("""
-                select id, recipient, expires_at from moderation_digest
-                where user_id = ? and (confirmed_at is not null or expires_at > now())
-                """).param(owner).query((rs, i) -> {
+                select id, recipient, expires_at from moderation_digest d
+                where user_id = ? and (confirmed_at is not null or expires_at > now()) and
+                """ + ELIGIBLE).param(owner).query((rs, i) -> {
             String label = rs.getString("recipient");
             Timestamp until = rs.getTimestamp("expires_at");
             if (until == null) {
@@ -46,27 +59,82 @@ public class DigestRepository {
 
     public boolean invite(long owner, byte[] hash, Instant expiresAt) {
         return jdbc.sql("""
-                insert into moderation_digest (user_id, id, invite_hash, expires_at)
-                values (?, ?, ?, ?)
+                insert into moderation_digest as d (user_id, id, invite_hash, expires_at)
+                select id, ?, ?, ? from users where id = ? and role in ('ADMIN', 'SUPER_ADMIN')
                 on conflict (user_id) do update set
                     id = excluded.id, invite_hash = excluded.invite_hash, expires_at = excluded.expires_at,
-                    telegram_id = null, recipient = null
-                where moderation_digest.confirmed_at is null
-                """).params(owner, UUID.randomUUID(), hash, Timestamp.from(expiresAt)).update() == 1;
+                    telegram_id = null, recipient = null, linked_at = null, confirmed_at = null,
+                    report_day = null, attempts = 0, retry_at = null
+                where d.confirmed_at is null or not
+                """ + VALID_LINK).params(UUID.randomUUID(), hash, Timestamp.from(expiresAt), owner).update() == 1;
     }
 
+    /** Погашение ссылки и подтверждение — один UPDATE. Чужой чат требует ручной сверки на сайте. */
     public boolean open(byte[] hash, long chat, String label) {
+        if (chat <= 0) {
+            return false;
+        }
+        try {
+            return jdbc.sql("""
+                    update moderation_digest d set invite_hash = null, telegram_id = :chat, recipient = :label,
+                        linked_at = sp.telegram_linked_at,
+                        confirmed_at = case when sp.telegram_linked_at is not null then now() end,
+                        expires_at = case when sp.telegram_linked_at is null then d.expires_at end
+                    from users u left join studio_profile sp on sp.user_id = u.id and sp.telegram_id = :chat
+                        and not exists (select 1 from moderation_digest existing
+                                        where existing.telegram_id = :chat and existing.confirmed_at is not null)
+                    where u.id = d.user_id and u.role in ('ADMIN', 'SUPER_ADMIN')
+                        and d.invite_hash = :hash and d.expires_at > now()
+                    """).param("chat", chat).param("label", label).param("hash", hash).update() == 1;
+        } catch (DuplicateKeyException conflict) {
+            // Другой администратор одновременно подтвердил этот чат. Не изменяем его подписку.
+            return false;
+        }
+    }
+
+    public boolean linkedAdmin(long chat) {
+        return chat > 0 && jdbc.sql("select exists (select 1 " + LINKED_ADMIN + ")")
+                .param("chat", chat).query(Boolean.class).single();
+    }
+
+    /** Подписка из личного чата бота. Кнопка может быть старой, поэтому повторно проверяем связь и роль. */
+    public boolean connectLinked(long chat, String label) {
+        if (chat <= 0) {
+            return false;
+        }
+        try {
+            return jdbc.sql("""
+                    insert into moderation_digest as d (user_id, id, telegram_id, recipient, confirmed_at, linked_at)
+                    select sp.user_id, :id, sp.telegram_id, :label, now(), sp.telegram_linked_at
+                    """ + LINKED_ADMIN + """
+                      and not exists (select 1 from moderation_digest existing
+                                      where existing.telegram_id = :chat and existing.confirmed_at is not null
+                                        and existing.user_id <> sp.user_id)
+                    on conflict (user_id) do update set
+                        id = excluded.id, invite_hash = null, expires_at = null,
+                        telegram_id = excluded.telegram_id, recipient = excluded.recipient,
+                        confirmed_at = excluded.confirmed_at, linked_at = excluded.linked_at,
+                        report_day = null, attempts = 0, retry_at = null
+                    where d.confirmed_at is null or not
+                    """ + VALID_LINK).param("chat", chat).param("id", UUID.randomUUID())
+                    .param("label", label).update() == 1;
+        } catch (DuplicateKeyException conflict) {
+            return false;
+        }
+    }
+
+    public Optional<Long> recipient(long owner) {
         return jdbc.sql("""
-                update moderation_digest d set invite_hash = null, telegram_id = ?, recipient = ?
-                where invite_hash = ? and expires_at > now() and
-                """ + ADMIN).params(chat, label, hash).update() == 1;
+                select telegram_id from moderation_digest d
+                where user_id = ? and confirmed_at is not null and
+                """ + ELIGIBLE).param(owner).query(Long.class).optional();
     }
 
     public boolean confirm(long owner, UUID id) {
         return jdbc.sql("""
                 update moderation_digest d set confirmed_at = now(), expires_at = null
                 where user_id = ? and id = ? and telegram_id is not null and expires_at > now() and
-                """ + ADMIN).params(owner, id).update() == 1;
+                """ + ELIGIBLE).params(owner, id).update() == 1;
     }
 
     public void disable(long owner) {
@@ -81,11 +149,11 @@ public class DigestRepository {
         return jdbc.sql("""
                 select count(*) from moderation_digest d
                 where telegram_id = ? and confirmed_at is not null and
-                """ + ADMIN).param(chat).query(Long.class).single() == 1;
+                """ + ELIGIBLE).param(chat).query(Long.class).single() == 1;
     }
 
     public void cleanup() {
-        jdbc.sql("delete from moderation_digest d where expires_at <= now() or not " + ADMIN).update();
+        jdbc.sql("delete from moderation_digest d where expires_at <= now() or not " + ELIGIBLE).update();
     }
 
     public List<UUID> due(LocalDate day, Instant cutoff, Instant now) {
