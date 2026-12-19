@@ -14,6 +14,7 @@ public record CampaignBoardDTO(
         UUID id,
         @Schema(description = "Короткий номер для публичных ссылок") String publicId,
         String title,
+        @Schema(description = "Публичное название организации для этого оффера", maxLength = 100) String organizationName,
         @Schema(description = "Временная ссылка на фотографию; null — фото не загружено") String photoUrl,
         @Schema(description = "Ставка за 1000 просмотров, в центах; при ставках по тематикам — наибольшая из них") Long ratePerThousandKopecks,
         @Schema(description = "Ставки по тематикам роликов; пусто — одна ставка на все ролики") List<CampaignContentRateDTO> contentRates,
@@ -40,7 +41,7 @@ public record CampaignBoardDTO(
 ) {
     /** Карточка доски для гостя: без ФИО заказчика, общего бюджета с потраченным и числа откликов. */
     public CampaignBoardDTO forGuest() {
-        return new CampaignBoardDTO(id, publicId, title, photoUrl, ratePerThousandKopecks, contentRates,
+        return new CampaignBoardDTO(id, publicId, title, organizationName, photoUrl, ratePerThousandKopecks, contentRates,
                 null, null, remainingKopecks, platforms, viewRegion, viewRegionDescription,
                 minVideoSeconds, minPaidViews, maxPaidViews, maxVideosPerCreator, startsAt, endsAt, materialsCount, paymentModel,
                 linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, null, customerCompany, null, createdAt);
@@ -61,6 +62,7 @@ public record CampaignBoardDTO(
                 campaign.getId(),
                 campaign.getPublicId(),
                 campaign.getTitle(),
+                campaign.getOrganizationName(),
                 photoUrl,
                 campaign.getRatePerThousandKopecks(),
                 campaign.getContentRates().stream().map(CampaignContentRateDTO::from).toList(),

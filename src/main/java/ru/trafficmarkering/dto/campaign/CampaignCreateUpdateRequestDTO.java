@@ -35,6 +35,10 @@ public class CampaignCreateUpdateRequestDTO {
     @Schema(description = "Заголовок объявления; обязателен для запуска", example = "Обзор приложения для доставки еды")
     private String title;
 
+    @Size(max = 100, message = "Название организации не длиннее 100 символов")
+    @Schema(description = "Публичное название организации для этого оффера. При обновлении null сохраняет название, пустая строка сбрасывает его")
+    private String organizationName;
+
     @Schema(description = "Что нужно снять: формат, хронометраж, требования; обязательно для запуска")
     private String description;
 

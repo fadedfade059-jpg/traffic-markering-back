@@ -64,6 +64,9 @@ public class Campaign {
     @Column
     private String title;
 
+    @Column(name = "organization_name", length = 100)
+    private String organizationName;
+
     @Column(columnDefinition = "TEXT")
     private String description;
 

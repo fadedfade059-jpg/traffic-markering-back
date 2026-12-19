@@ -310,6 +310,10 @@ class CampaignServiceImpl implements CampaignService {
 
     private void apply(Campaign campaign, CampaignCreateUpdateRequestDTO request) {
         campaign.setTitle(trimToNull(request.getTitle()));
+        // Сохранение старым клиентом не должно сбрасывать подпись баннера.
+        if (request.getOrganizationName() != null) {
+            campaign.setOrganizationName(trimToNull(request.getOrganizationName().strip()));
+        }
         campaign.setDescription(trimToNull(request.getDescription()));
         // Клиенты до появления правил не отправляют это поле даже при полном обновлении.
         if (request.getCreatorRules() != null) {
