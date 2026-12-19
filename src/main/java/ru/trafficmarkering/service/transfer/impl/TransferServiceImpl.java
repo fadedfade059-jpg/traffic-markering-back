@@ -25,6 +25,7 @@ import ru.trafficmarkering.repository.GetterTransfer;
 import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.earnings.impl.PayoutFunding;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.transfer.TransferService;
@@ -66,6 +67,7 @@ class TransferServiceImpl implements TransferService {
     private final UsdtRateService usdtRateService;
     private final CommissionProperties commissionProperties;
     private final ReferralRewardService referralRewardService;
+    private final PayoutFunding funding;
 
     @Override
     @Transactional
@@ -207,6 +209,7 @@ class TransferServiceImpl implements TransferService {
         Wallet wallet = ledger.lockWallet(customer);
         WalletTransaction transaction = ledger.post(wallet, WalletTransactionType.WITHDRAWAL, -request.getAmountKopecks(),
                 WalletTransactionStatus.SENT, null, actor, trimToNull(request.getComment()));
+        funding.reserve(transaction);
         return detail(transaction, sentTransfer(transaction, address, usdtRate, actor, request));
     }
 

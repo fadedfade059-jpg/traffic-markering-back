@@ -38,6 +38,7 @@ import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.earnings.EarningsService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
+import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.wallet.OperationReader;
 import ru.trafficmarkering.service.wallet.WalletLedger;
@@ -76,6 +77,7 @@ class EarningsServiceImpl implements EarningsService {
     private final CampaignAccrualService campaignAccrualService;
     private final PayoutFunding funding;
     private final GetterCampaign getterCampaign;
+    private final ReferralRewardService referralRewardService;
 
     /** Окно удержания в днях: в кошелёк уезжают только просмотры, снятые не позже чем N дней назад */
     @Value("${earnings.hold-days:7}")
@@ -197,6 +199,7 @@ class EarningsServiceImpl implements EarningsService {
         transfer.confirm();
         saverTransfer.save(transfer);
         transaction.setStatus(WalletTransactionStatus.CONFIRMED);
+        referralRewardService.reward(transaction, transfer);
         return detail(transaction);
     }
 

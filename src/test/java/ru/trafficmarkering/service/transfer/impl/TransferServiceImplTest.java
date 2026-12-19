@@ -29,6 +29,7 @@ import ru.trafficmarkering.repository.SaverWallet;
 import ru.trafficmarkering.repository.SaverWalletTransaction;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.transfer.TransferService;
+import ru.trafficmarkering.service.earnings.impl.PayoutFunding;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.storage.FileStorage;
@@ -66,12 +67,13 @@ class TransferServiceImplTest {
     private final FileStorage fileStorage = mock(FileStorage.class);
     private final UsdtRateService usdtRateService = mock(UsdtRateService.class);
     private final ReferralRewardService referralRewardService = mock(ReferralRewardService.class);
+    private final PayoutFunding funding = mock(PayoutFunding.class);
 
     private final TransferServiceImpl service = new TransferServiceImpl(
             WalletLedgerTestSupport.ledger(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction),
             WalletLedgerTestSupport.reader(getterTransfer, fileStorage),
             getterWalletTransaction, getterTransfer, saverTransfer, walletService, currentUserService, usdtRateService,
-            new CommissionProperties(), referralRewardService);
+            new CommissionProperties(), referralRewardService, funding);
 
     private final User creator = User.builder().id(1L).username("anna@traffic.ru").name("Аня").role(Role.CREATOR).build();
     private final User customer = User.builder().id(3L).username("customer@traffic.ru").name("Заказчик").role(Role.CUSTOMER).build();
@@ -354,6 +356,7 @@ class TransferServiceImplTest {
         OperationDetailDTO detail = service.withdraw(3L, operation(400_00L).tronAddress(" " + TRON + " ").build());
 
         assertThat(customerWallet.balance()).isEqualTo(600_00L);
+        verify(funding).reserve(any(WalletTransaction.class));
         assertThat(detail.transaction().type()).isEqualTo("WITHDRAWAL");
         assertThat(detail.transaction().status()).isEqualTo("SENT");
         assertThat(detail.transaction().destination().label()).isEqualTo("TRON · " + TRON);

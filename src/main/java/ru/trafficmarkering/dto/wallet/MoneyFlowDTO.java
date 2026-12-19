@@ -22,11 +22,14 @@ public record MoneyFlowDTO(FlowPointDTO source, FlowPointDTO destination) {
                     FlowPointDTO.creatorWallet(owner));
             case PAYOUT -> new MoneyFlowDTO(FlowPointDTO.creatorWallet(owner),
                     transfer != null ? FlowPointDTO.payout(transfer.getNetwork(), address) : FlowPointDTO.external());
-            case REFERRAL_REWARD -> new MoneyFlowDTO(FlowPointDTO.partnerProgram(), FlowPointDTO.customerWallet(owner));
-            case ADMIN_CREDIT -> new MoneyFlowDTO(FlowPointDTO.admin(transaction.getActor()),
-                    owner != null && owner.getRole() == Role.CREATOR
-                            ? FlowPointDTO.creatorWallet(owner)
-                            : FlowPointDTO.customerWallet(owner));
+            case REFERRAL_REWARD -> new MoneyFlowDTO(FlowPointDTO.partnerProgram(), wallet(owner));
+            case ADMIN_CREDIT -> new MoneyFlowDTO(FlowPointDTO.admin(transaction.getActor()), wallet(owner));
         };
+    }
+
+    private static FlowPointDTO wallet(User owner) {
+        return owner != null && owner.getRole() == Role.CREATOR
+                ? FlowPointDTO.creatorWallet(owner)
+                : FlowPointDTO.customerWallet(owner);
     }
 }

@@ -9,10 +9,10 @@ import ru.trafficmarkering.model.wallet.WalletTransaction;
 import java.sql.Timestamp;
 import java.time.Instant;
 
-/** Связь между начислениями за ролики и заявками, без отдельного денежного баланса. */
+/** Состав выплат креаторам и выводов заказчиков. Сам баланс остаётся единым. */
 @Component
 @RequiredArgsConstructor
-class PayoutFunding {
+public class PayoutFunding {
     private final JdbcTemplate db;
 
     void recordCredit(WalletTransaction credit, Application application) {
@@ -27,7 +27,7 @@ class PayoutFunding {
      * равна остатку после списания, предыдущая часть — именно эта выплата. Так в расчёт не попадут
      * деньги на другие расходы. Отменённые и отклонённые резервы снова доступны.
      */
-    Instant reserve(WalletTransaction payout) {
+    public Instant reserve(WalletTransaction payout) {
         long left = payout.getBalanceAfterKopecks();
         long before = left - payout.amount();
         Timestamp approved = db.queryForObject("""
@@ -37,11 +37,16 @@ class PayoutFunding {
                     WHERE p.wallet_id = ? AND p.status NOT IN ('CANCELLED','REJECTED')
                     GROUP BY f.credit_id
                 ), available AS (
-                    SELECT c.id, c.amount_kopecks - coalesce(a.used, 0) AS remaining
+                    -- RELEASE возвращает прежде зарезервированный бюджет, не создавая новый источник.
+                    -- Пополнение появляется в балансе после подтверждения, иногда позже нового бонуса.
+                    SELECT c.id, c.amount_kopecks - coalesce(a.used, 0) AS remaining,
+                           coalesce(t.confirmed_at, c.created_at) AS available_at
                     FROM wallet_transaction c LEFT JOIN allocated a ON a.credit_id = c.id
+                    LEFT JOIN transfer t ON t.transaction_id = c.id AND c.type = 'TOP_UP'
                     WHERE c.wallet_id = ? AND c.amount_kopecks > 0 AND c.status IN ('DONE','CONFIRMED')
+                      AND c.type <> 'RELEASE'
                 ), slices AS (
-                    SELECT id, remaining, sum(remaining) OVER (ORDER BY id DESC) AS stop
+                    SELECT id, remaining, sum(remaining) OVER (ORDER BY available_at DESC, id DESC) AS stop
                     FROM available WHERE remaining > 0
                 ), reserved AS (
                     INSERT INTO payout_funding(payout_id, credit_id, amount_kopecks)

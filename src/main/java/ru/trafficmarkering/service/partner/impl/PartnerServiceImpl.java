@@ -25,6 +25,12 @@ import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.partner.PartnerService;
 import ru.trafficmarkering.util.PublicIdGenerator;
 
+import ru.trafficmarkering.repository.PartnerProgress;
+import ru.trafficmarkering.service.partner.PartnerLevels;
+import org.springframework.transaction.annotation.Isolation;
+
+import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -35,8 +41,6 @@ import java.util.stream.Collectors;
 @Log4j2
 class PartnerServiceImpl implements PartnerService {
 
-    static final int RECENT_REWARDS = 20;
-
     private final GetterPartner getterPartner;
     private final SaverPartner saverPartner;
     private final GetterReferralReward getterReferralReward;
@@ -44,26 +48,40 @@ class PartnerServiceImpl implements PartnerService {
     private final UserRepository userRepository;
     private final CurrentUserService currentUserService;
     private final CommissionProperties commissionProperties;
+    private final PartnerProgress progress;
+
+    private User account() {
+        User user = currentUserService.require();
+        if (user.getRole() != Role.CREATOR && !user.getRole().implies(Role.CUSTOMER)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Партнёрская программа недоступна");
+        }
+        return user;
+    }
+
+    private static Role accountRole(User user) {
+        return user.getRole() == Role.CREATOR ? Role.CREATOR : Role.CUSTOMER;
+    }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PartnerDTO my() {
-        User customer = currentUserService.require(Role.CUSTOMER);
+        User customer = account();
         return getterPartner.getByUserId(customer.getId())
                 .map(this::toDTO)
-                .orElseGet(this::inactive);
+                .orElseGet(() -> summary(customer, null, List.of(), List.of(), Map.of()));
     }
 
     @Override
     @Transactional
     public PartnerDTO activate() {
-        User customer = currentUserService.require(Role.CUSTOMER);
+        User customer = account();
+        progress.lockAccount(customer.getId());
         Partner partner = getterPartner.getByUserId(customer.getId()).orElseGet(() -> {
             Partner created = saverPartner.save(Partner.builder()
-                    .user(customer)
+                    .user(customer).ownerRole(accountRole(customer))
                     .code(PublicIdGenerator.generateUnique(getterPartner::existsByCode))
                     .build());
-            log.info("Рекламодатель {} подключил партнёрскую программу, код {}", customer.getUsername(), created.getCode());
+            log.info("Подключена партнёрская программа для пользователя {}", customer.getId());
             return created;
         });
         return toDTO(partner);
@@ -94,40 +112,46 @@ class PartnerServiceImpl implements PartnerService {
 
     @Override
     public boolean isPartner(User user) {
-        return user.getRole().implies(Role.CUSTOMER) && getterPartner.getByUserId(user.getId()).isPresent();
-    }
-
-    private PartnerDTO inactive() {
-        return new PartnerDTO(false, null, null, commissionProperties.getPercent(),
-                commissionProperties.getPartnerSharePercent(), 0, 0, 0L, List.of(), List.of());
+        return (user.getRole() == Role.CREATOR || user.getRole().implies(Role.CUSTOMER))
+                && getterPartner.getByUserId(user.getId()).isPresent();
     }
 
     private PartnerDTO toDTO(Partner partner) {
         List<User> referrals = userRepository
                 .findAllByReferredByIdAndVerifiedAtIsNotNullOrderByCreatedAtDesc(partner.getId());
-        List<ReferralReward> rewards = getterReferralReward.getByPartnerId(partner.getId());
-        Map<Long, List<ReferralReward>> rewardsByReferral = rewards.stream()
-                .collect(Collectors.groupingBy(reward -> reward.getReferral().getId()));
-        return new PartnerDTO(
-                true,
-                partner.getCode(),
-                partner.getCreatedAt() != null ? partner.getCreatedAt().toString() : null,
-                commissionProperties.getPercent(),
-                commissionProperties.getPartnerSharePercent(),
-                referrals.size(),
-                rewardsByReferral.size(),
-                rewards.stream().mapToLong(ReferralReward::reward).sum(),
-                referrals.stream()
-                        .map(referral -> referralDTO(referral, rewardsByReferral.getOrDefault(referral.getId(), List.of())))
-                        .toList(),
-                rewards.stream().limit(RECENT_REWARDS).map(PartnerRewardDTO::from).toList());
+        return summary(partner.getUser(), partner, referrals, getterReferralReward.getByPartnerId(partner.getId()),
+                progress.activations(partner.getId()));
     }
 
-    private PartnerReferralDTO referralDTO(User referral, List<ReferralReward> rewards) {
-        return new PartnerReferralDTO(
-                referral.getName(),
-                referral.getCreatedAt() != null ? referral.getCreatedAt().toString() : null,
-                rewards.stream().mapToLong(ReferralReward::reward).sum(),
-                rewards.size());
+    private PartnerDTO summary(User user, Partner partner, List<User> users,
+                               List<ReferralReward> rewards, Map<Long, Instant> activations) {
+        Map<Long, List<ReferralReward>> byUser = rewards.stream()
+                .collect(Collectors.groupingBy(r -> r.getReferral().getId()));
+        List<PartnerReferralDTO> referrals = users.stream().map(u -> {
+            List<ReferralReward> earned = byUser.getOrDefault(u.getId(), List.of());
+            Instant date = activations.get(u.getId());
+            return new PartnerReferralDTO(u.getName(), u.getVerifiedAt().toString(),
+                    earned.stream().mapToLong(ReferralReward::reward).sum(), earned.size(),
+                    u.getId().toString(), u.invitationRole(), date != null ? date.toString() : null);
+        }).toList();
+        var creators = group(Role.CREATOR, referrals, false);
+        var advertisers = group(Role.CUSTOMER, referrals, partner != null && partner.isLegacyCustomerRate());
+        return new PartnerDTO(partner != null, partner == null ? null : partner.getCode(),
+                partner != null && partner.getCreatedAt() != null ? partner.getCreatedAt().toString() : null,
+                commissionProperties.getPercent(), BigDecimal.valueOf(advertisers.rateBps(), 2),
+                referrals.size(), creators.activeCount() + advertisers.activeCount(),
+                rewards.stream().mapToLong(ReferralReward::reward).sum(), referrals,
+                rewards.stream().map(PartnerRewardDTO::from).toList(), user.getName(),
+                partner == null ? accountRole(user) : partner.getOwnerRole(),
+                byUser.size(), List.of(creators, advertisers));
+    }
+
+    private PartnerDTO.Group group(Role role, List<PartnerReferralDTO> all, boolean legacy) {
+        var users = all.stream().filter(r -> r.role() == role).toList();
+        int active = (int) users.stream().filter(r -> r.activeAt() != null).count();
+        return new PartnerDTO.Group(role, active, users.size(),
+                (int) users.stream().filter(r -> r.earnedKopecks() > 0).count(),
+                users.stream().mapToLong(PartnerReferralDTO::earnedKopecks).sum(),
+                PartnerLevels.rate(role, active, legacy), legacy, PartnerLevels.levels(role));
     }
 }

@@ -20,6 +20,7 @@ import ru.trafficmarkering.model.fraud.FraudStatus;
 import ru.trafficmarkering.model.fraud.TrustLevel;
 import ru.trafficmarkering.repository.GetterViewSnapshot;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
+import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import org.springframework.test.util.ReflectionTestUtils;
 import ru.trafficmarkering.model.application.ApplicationStatus;
@@ -81,6 +82,7 @@ class EarningsServiceImplTest {
     private final CreatorTrustService creatorTrustService = mock(CreatorTrustService.class);
     private final FraudProperties fraudProperties = new FraudProperties();
     private final UsdtRateService usdtRateService = mock(UsdtRateService.class);
+    private final ReferralRewardService referrals = mock(ReferralRewardService.class);
 
     private final WalletLedger ledger = WalletLedgerTestSupport.ledger(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction);
     private final EarningsServiceImpl service = new EarningsServiceImpl(ledger,
@@ -88,7 +90,7 @@ class EarningsServiceImplTest {
             getterTransfer, saverTransfer, getterApplication, saverApplication, currentUserService,
             getterViewSnapshot, creatorTrustService, fraudProperties, usdtRateService, new CommissionProperties(),
             mock(CampaignAccrualService.class), mock(PayoutFunding.class),
-            mock(ru.trafficmarkering.repository.GetterCampaign.class));
+            mock(ru.trafficmarkering.repository.GetterCampaign.class), referrals);
 
     private final User creator = User.builder().id(1L).username("anna@traffic.ru").name("Аня").role(Role.CREATOR).build();
     private final Wallet wallet = Wallet.builder().id(10L).user(creator).balanceKopecks(7_000_00L).build();
@@ -235,6 +237,7 @@ class EarningsServiceImplTest {
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
 
+        verify(referrals, never()).reward(any(), any());
         pending.setStatus(WalletTransactionStatus.SENT);
         Transfer transfer = Transfer.builder().transaction(pending).tronAddress(TRON).build();
         when(getterTransfer.getByTransactionId(100L)).thenReturn(Optional.of(transfer));
@@ -242,6 +245,7 @@ class EarningsServiceImplTest {
         OperationDetailDTO detail = service.confirmPayout("PO000100");
 
         assertThat(detail.transaction().status()).isEqualTo("CONFIRMED");
+        verify(referrals).reward(pending, transfer);
         assertThat(transfer.getConfirmedAt()).isNotNull();
         assertThat(transfer.getClosedAt()).isNotNull();
     }

@@ -19,7 +19,7 @@ import java.util.Map;
 
 @RestController
 @RequiredArgsConstructor
-@Tag(name = "Partner", description = "Партнёрская программа: рекламодатель приглашает других и получает долю комиссии платформы с них")
+@Tag(name = "Partner", description = "Партнёрская программа: две группы приглашённых с отдельными ставками от комиссии Offer")
 public class PartnerController {
 
     private final PartnerService partnerService;
@@ -33,7 +33,7 @@ public class PartnerController {
     }
 
     @Operation(summary = "Стать партнёром",
-            description = "Заводит партнёра с кодом приглашения и открывает вкладку «Рефералка»; повторный вызов ничего не меняет",
+            description = "Создаёт одну ссылку для приглашения обеих ролей; повторный вызов ничего не меняет",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/api/partner")
     public ResponseEntity<PartnerDTO> activatePartner() {

@@ -8,11 +8,15 @@ import ru.trafficmarkering.model.wallet.WalletTransaction;
 public record PartnerRewardDTO(
         @Schema(description = "Публичный номер начисления в кошельке партнёра", example = "K7Q2M9XA") String publicId,
         @Schema(description = "Кто из приглашённых принёс начисление") String referralName,
-        @Schema(description = "Операция приглашённого: TOP_UP или WITHDRAWAL") String sourceType,
+        @Schema(description = "Операция приглашённого: TOP_UP, WITHDRAWAL или PAYOUT") String sourceType,
         @Schema(description = "Человекочитаемая операция", example = "Пополнение") String sourceTypeDescription,
         @Schema(description = "Комиссия платформы с операции, в центах") long commissionKopecks,
         @Schema(description = "Доля партнёра, в центах") long rewardKopecks,
-        String createdAt
+        String createdAt,
+        String referralId,
+        ru.trafficmarkering.model.Role role,
+        int rateBps,
+        String sourcePublicId
 ) {
     public static PartnerRewardDTO from(ReferralReward reward) {
         WalletTransaction source = reward.getSourceTransaction();
@@ -23,6 +27,10 @@ public record PartnerRewardDTO(
                 source.getType().getDescription(),
                 reward.getCommissionKopecks(),
                 reward.reward(),
-                reward.getCreatedAt() != null ? reward.getCreatedAt().toString() : null);
+                reward.getCreatedAt() != null ? reward.getCreatedAt().toString() : null,
+                reward.getReferral().getId().toString(),
+                reward.getReferral().invitationRole(),
+                reward.getRateBps(),
+                source.getPublicId());
     }
 }
