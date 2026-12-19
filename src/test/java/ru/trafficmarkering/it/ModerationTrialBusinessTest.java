@@ -29,7 +29,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -100,20 +100,23 @@ class ModerationTrialBusinessTest extends BusinessTest {
         Path video = Path.of("clip.mp4");
         when(fetcher.download(anyString(), anyString())).thenReturn(Optional.of(recording));
         when(fetcher.fetch(Platform.TIKTOK, VIDEO)).thenReturn(Optional.of(video));
-        when(client.sendVideo(eq(chat), eq(recording), anyString(), anyString(), isNull(), isNull()))
-                .thenReturn(message(10));
-        when(client.sendVideo(eq(chat), eq(video), anyString(), anyString(), any(), isNull()))
-                .thenReturn(message(11));
+        var clip = new TelegramClient.RichVideo(null, video);
+        var stats = new TelegramClient.RichVideo(null, recording);
+        when(client.sendReview(eq(chat), eq(clip), eq(stats), anyString(), any()))
+                .thenReturn(new TelegramClient.RichDelivery(11L, "CLIP", "STATS"));
+        when(client.editReview(eq(chat), eq(11L), eq("CLIP"), eq("STATS"), anyString())).thenReturn(true);
         when(client.sendMessage(eq(chat), anyString(), any(), eq(11L))).thenReturn(message(12));
 
         long id = submit(Map.of("campaignId", campaign, "moderatorUsername", username, "videoUrl", VIDEO,
                 "views", 2000, "statsRecordingKey", "stats-recordings/stats.mp4"));
-        var sent = inOrder(client);
-        sent.verify(client).sendVideo(eq(chat), eq(recording), anyString(), anyString(), isNull(), isNull());
-        sent.verify(client).sendVideo(eq(chat), eq(video), anyString(),
+        verify(client).sendReview(eq(chat), eq(clip), eq(stats),
                 argThat(caption -> caption.contains("Без начислений") && caption.contains("Проверить звук")
-                        && !caption.contains("Публичный бриф")),
-                argThat(keyboard -> keyboard != null && keyboard.toString().contains("cut:" + id)), isNull());
+                        && caption.contains("2 — запись экрана") && !caption.contains("Публичный бриф")),
+                argThat(keyboard -> keyboard != null && keyboard.toString().contains("cut:" + id)));
+        verify(client, never()).sendVideo(eq(chat), any(), anyString(), anyString(), any(), any());
+        verify(client, never()).sendMessage(eq(chat), anyString(), any(), any());
+        assertThat(jdbc.queryForMap("select message_id, stats_message_id from moderation_assignment where id = ?", id))
+                .containsEntry("message_id", 11L).containsEntry("stats_message_id", 11L);
         assertThat(latest().path("payoutKopecks").asLong()).isEqualTo(300);
         postAs(superAdmin(), request, TESTS).andExpect(status().isConflict());
         assertThat(queue.ownsActive(id, chat + 1)).isFalse();
@@ -130,6 +133,9 @@ class ModerationTrialBusinessTest extends BusinessTest {
         callback("apply:" + id + ":13", 14);
         await().untilAsserted(() -> assertThat(latest().path("status").asText()).isEqualTo("APPROVED"));
         JsonNode result = latest();
+        verify(client, timeout(5000)).editReview(eq(chat), eq(11L), eq("CLIP"), eq("STATS"),
+                argThat(caption -> caption.contains("Принято со снижением на 20%") && caption.contains("Нет звука")
+                        && !caption.contains("Ответьте до")));
         assertThat(result.path("payoutReductionPercent").asInt()).isEqualTo(20);
         assertThat(result.path("reason").asText()).isEqualTo("Нет звука");
         assertThat(result.path("payoutKopecks").asLong()).isEqualTo(240);

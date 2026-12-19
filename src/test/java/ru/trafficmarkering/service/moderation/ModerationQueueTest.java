@@ -31,6 +31,8 @@ import ru.trafficmarkering.service.application.ApplicationService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.storage.FileStorage;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
+import ru.trafficmarkering.service.studio.telegram.TelegramClient.RichDelivery;
+import ru.trafficmarkering.service.studio.telegram.TelegramClient.RichVideo;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException;
 
 import java.nio.file.Path;
@@ -50,7 +52,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -561,79 +563,210 @@ class ModerationQueueTest {
                 "https://storage.example/stats.mp4?sig=1", statsFileId);
     }
 
-    @Test
-    @DisplayName("Запись статистики уходит видео перед карточкой, её file_id запоминается")
-    void statsRecordingSentBeforeCard() {
-        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+    private ModerationAssignment waitingForDelivery() {
+        var active = assignment(moderator(), UUID.randomUUID());
         active.setMessageId(null);
         when(assignments.findById(11L)).thenReturn(Optional.of(active));
-        Path stats = Path.of("/tmp/moderation-test/stats.mp4");
+        return active;
+    }
+
+    @Test
+    @DisplayName("Ролик, запись, текст и кнопки в одном сообщении, оба file_id сохранены")
+    void mixedSourcesProduceOneCard() {
+        var active = waitingForDelivery();
+        Path stats = Path.of("stats.mp4");
         when(fetcher.download("https://storage.example/stats.mp4?sig=1", "A1B2C3D4-stats.mp4"))
                 .thenReturn(Optional.of(stats));
-        when(client.sendVideo(eq(CHAT), eq(stats), eq("A1B2C3D4-stats.mp4"), contains("Статистика ролика"), isNull(), isNull()))
-                .thenReturn(message("{\"message_id\":54,\"video\":{\"file_id\":\"STATS-1\"}}"));
-        when(client.sendVideoById(eq(CHAT), eq("FILE-1"), contains("Запись статистики"), any()))
-                .thenReturn(message("{\"message_id\":55}"));
+        var video = new RichVideo("FILE-1", null);
+        var recording = new RichVideo(null, stats);
+        when(client.sendReview(eq(CHAT), eq(video), eq(recording), anyString(), any()))
+                .thenReturn(new RichDelivery(55L, "FILE-1", "STATS-1"));
 
         queue.send(claimWithStats(null));
 
-        var order = inOrder(client);
-        order.verify(client).sendVideo(eq(CHAT), eq(stats), anyString(), anyString(), isNull(), isNull());
-        order.verify(client).sendVideoById(eq(CHAT), eq("FILE-1"), anyString(), any());
+        ArgumentCaptor<String> caption = ArgumentCaptor.forClass(String.class);
+        verify(client).sendReview(eq(CHAT), eq(video), eq(recording), caption.capture(),
+                eq(ModerationCard.decisionKeyboard(11L)));
+        assertThat(caption.getValue()).contains("1 — ролик · 2 — запись экрана", "Сверьте аккаунт", "Ответьте до")
+                .doesNotContain("выше", "storage.example");
+        verifyNoMoreInteractions(client);
         assertThat(active.getMessageId()).isEqualTo(55L);
-        assertThat(active.getStatsMessageId()).isEqualTo(54L);
+        assertThat(active.getStatsMessageId()).isEqualTo(55L);
+        assertThat(active.getVideoFileId()).isEqualTo("FILE-1");
         assertThat(active.getStatsFileId()).isEqualTo("STATS-1");
         verify(fetcher).cleanup(stats);
     }
 
     @Test
-    @DisplayName("Запись статистики уже в Telegram — уходит по file_id без скачивания")
-    void statsRecordingByFileId() {
-        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
-        when(assignments.findById(11L)).thenReturn(Optional.of(active));
-        when(client.sendVideoById(eq(CHAT), eq("STATS-1"), contains("Статистика ролика"), isNull()))
-                .thenReturn(message("{\"message_id\":54}"));
-        when(client.sendVideoById(eq(CHAT), eq("FILE-1"), anyString(), any()))
-                .thenReturn(message("{\"message_id\":55}"));
+    @DisplayName("При повторной выдаче не скачиваем файлы, по истечении времени карточку удаляем один раз")
+    void cachedPairExpiresTogether() {
+        var active = waitingForDelivery();
+        when(client.sendReview(eq(CHAT), eq(new RichVideo("FILE-1", null)), eq(new RichVideo("STATS-1", null)),
+                anyString(), any())).thenReturn(new RichDelivery(55L, "FILE-1", "STATS-1"));
 
         queue.send(claimWithStats("STATS-1"));
-
-        assertThat(active.getStatsMessageId()).isEqualTo(54L);
         assertThat(active.getStatsFileId()).isEqualTo("STATS-1");
+        onlyReview(active);
+        active.setExpiresAt(Instant.now().minusSeconds(1));
+        when(applications.getById(active.getApplicationId()))
+                .thenReturn(Optional.of(application(active.getApplicationId(), ApplicationStatus.PENDING)));
+
+        queue.tick();
+
+        assertThat(active.getStatus()).isEqualTo(Status.EXPIRED);
+        verify(client).deleteMessage(CHAT, 55L);
         verifyNoInteractions(fetcher);
     }
 
     @Test
-    @DisplayName("Запись статистики не скачалась — менеджер получает ссылку на неё")
+    @DisplayName("При устаревшем кэше обновляем файлы и повторяем отправку пары")
+    void pairReplacesStaleIds() {
+        var active = waitingForDelivery();
+        Path video = Path.of("video.mp4");
+        Path stats = Path.of("stats.mp4");
+        when(fetcher.fetch(any(), anyString())).thenReturn(Optional.of(video));
+        when(fetcher.download(anyString(), anyString())).thenReturn(Optional.of(stats));
+        when(client.sendReview(eq(CHAT), any(), any(), anyString(), any()))
+                .thenThrow(new TelegramException(400, "wrong file identifier"))
+                .thenReturn(new RichDelivery(55L, "FILE-2", "STATS-2"));
+
+        queue.send(claimWithStats("STATS-1"));
+
+        verify(client).sendReview(eq(CHAT), eq(new RichVideo(null, video)), eq(new RichVideo(null, stats)), anyString(), any());
+        verify(fetcher).cleanup(video);
+        verify(fetcher).cleanup(stats);
+        assertThat(active.getVideoFileId()).isEqualTo("FILE-2");
+        assertThat(active.getStatsFileId()).isEqualTo("STATS-2");
+    }
+
+    @Test
+    @DisplayName("Если Bot API не поддерживает sendRichMessage, запись доступна по ссылке в подписи ролика")
+    void unsupportedRichMessagesKeepRecordingLinkInVideoCaption() {
+        var active = waitingForDelivery();
+        when(client.sendReview(eq(CHAT), any(), any(), anyString(), any()))
+                .thenThrow(new TelegramException(404, "Not Found"));
+        when(client.sendVideoById(eq(CHAT), eq("FILE-1"), contains("https://storage.example/stats.mp4?sig=1"), any()))
+                .thenReturn(message("{\"message_id\":55}"));
+
+        queue.send(claimWithStats("STATS-1"));
+
+        verify(client).sendReview(eq(CHAT), any(), any(), anyString(), any());
+        verify(client).sendVideoById(eq(CHAT), eq("FILE-1"), contains("Открыть запись экрана"),
+                eq(ModerationCard.decisionKeyboard(11L)));
+        verifyNoMoreInteractions(client);
+        assertThat(active.getMessageId()).isEqualTo(55L);
+        assertThat(active.getStatsMessageId()).isNull();
+        assertThat(active.getVideoFileId()).isEqualTo("FILE-1");
+        verifyNoInteractions(fetcher);
+    }
+
+    @Test
+    @DisplayName("При недоступной записи — только ролик со ссылкой на запись")
     void statsRecordingFallsBackToLink() {
-        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
-        when(assignments.findById(11L)).thenReturn(Optional.of(active));
-        when(fetcher.download(anyString(), anyString())).thenReturn(Optional.empty());
-        when(client.sendMessage(eq(CHAT), contains("https://storage.example/stats.mp4?sig=1"), isNull(), isNull()))
-                .thenReturn(message("{\"message_id\":54}"));
-        when(client.sendVideoById(eq(CHAT), eq("FILE-1"), anyString(), any()))
+        var active = waitingForDelivery();
+        when(client.sendVideoById(eq(CHAT), eq("FILE-1"), contains("https://storage.example/stats.mp4?sig=1"), any()))
                 .thenReturn(message("{\"message_id\":55}"));
 
         queue.send(claimWithStats(null));
 
-        assertThat(active.getStatsMessageId()).isEqualTo(54L);
+        assertThat(active.getMessageId()).isEqualTo(55L);
+        assertThat(active.getStatsMessageId()).isNull();
         assertThat(active.getStatsFileId()).isNull();
+        verify(client).sendVideoById(eq(CHAT), eq("FILE-1"), contains("Открыть запись экрана"), any());
+        verifyNoMoreInteractions(client);
     }
 
     @Test
-    @DisplayName("Менеджер заблокировал бота на записи статистики — заявка не уходит, менеджер на паузе")
-    void blockedBotOnStatsPausesModerator() {
-        Moderator moderator = moderator();
-        ModerationAssignment active = assignment(moderator, UUID.randomUUID());
-        when(assignments.findById(11L)).thenReturn(Optional.of(active));
-        when(client.sendVideoById(eq(CHAT), eq("STATS-1"), anyString(), isNull()))
+    @DisplayName("При недоступном ролике — запись с кнопками и ссылкой на публикацию")
+    void recordingOnlyUsesVideoCaptionOnClose() {
+        var active = waitingForDelivery();
+        var claim = claimWithStats("STATS-1");
+        when(client.sendVideoById(eq(CHAT), eq("STATS-1"), contains("Открыть ролик"), any()))
+                .thenReturn(message("{\"message_id\":55}"));
+
+        queue.send(new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, claim.card(), claim.platform(),
+                claim.videoUrl(), null, claim.statsUrl(), claim.statsFileId()));
+
+        assertThat(active.getWithVideo()).isFalse();
+        assertThat(active.getVideoFileId()).isNull();
+        assertThat(active.getStatsFileId()).isEqualTo("STATS-1");
+        verify(client).sendVideoById(eq(CHAT), eq("STATS-1"), contains("Вложение — запись экрана"),
+                eq(ModerationCard.decisionKeyboard(11L)));
+        verifyNoMoreInteractions(client);
+        onlyReview(active);
+        when(applications.getById(active.getApplicationId()))
+                .thenReturn(Optional.of(application(active.getApplicationId(), ApplicationStatus.APPROVED)));
+        when(client.editCaption(eq(CHAT), eq(55L), anyString(), isNull())).thenReturn(true);
+
+        queue.tick();
+
+        verify(client).editCaption(eq(CHAT), eq(55L), contains("Решено на сайте"), isNull());
+    }
+
+    @Test
+    @DisplayName("Нет ни одного файла — оба материала по ссылкам в одной карточке")
+    void bothLinksInOneMessage() {
+        var active = waitingForDelivery();
+        var claim = claimWithStats(null);
+        when(client.sendMessage(eq(CHAT), contains(claim.statsUrl()), any(), isNull()))
+                .thenReturn(message("{\"message_id\":55}"));
+
+        queue.send(new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, claim.card(), claim.platform(),
+                claim.videoUrl(), null, claim.statsUrl(), null));
+
+        verify(client).sendMessage(eq(CHAT), contains(claim.videoUrl()), eq(ModerationCard.decisionKeyboard(11L)), isNull());
+        verifyNoMoreInteractions(client);
+        assertThat(active.getMessageId()).isEqualTo(55L);
+        assertThat(active.getWithVideo()).isFalse();
+        assertThat(active.getStatsMessageId()).isNull();
+    }
+
+    @Test
+    @DisplayName("Тайм-аут после отправки не вызывает отправку второй карточки")
+    void uncertainFailureDoesNotDuplicateDelivery() {
+        var active = waitingForDelivery();
+        when(client.sendReview(eq(CHAT), any(), any(), anyString(), any()))
+                .thenThrow(new TelegramException(0, "timeout"));
+
+        queue.send(claimWithStats("STATS-1"));
+
+        assertThat(active.getStatus()).isEqualTo(Status.FAILED);
+        verify(client).sendReview(eq(CHAT), any(), any(), anyString(), any());
+        verifyNoMoreInteractions(client);
+        assertThat(active.getModerator().isPaused()).isFalse();
+    }
+
+    @Test
+    @DisplayName("При закрытии карточки с двумя файлами без file_id снимаем клавиатуру")
+    void richDeliveryWithoutFileIdsStillDisablesButtons() {
+        var active = waitingForDelivery();
+        when(client.sendReview(eq(CHAT), any(), any(), anyString(), any()))
+                .thenReturn(new RichDelivery(55L, null, null));
+        queue.send(claimWithStats("STATS-1"));
+        onlyReview(active);
+        when(applications.getById(active.getApplicationId()))
+                .thenReturn(Optional.of(application(active.getApplicationId(), ApplicationStatus.APPROVED)));
+
+        queue.tick();
+
+        verify(client).editMarkup(CHAT, 55L, null);
+        verify(client, never()).editReview(anyLong(), anyLong(), any(), any(), anyString());
+        verify(client, never()).editCaption(anyLong(), anyLong(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("Менеджер заблокировал бота — заявка не уходит, менеджер на паузе")
+    void blockedBotOnPairPausesModerator() {
+        var active = waitingForDelivery();
+        when(client.sendReview(eq(CHAT), any(), any(), anyString(), any()))
                 .thenThrow(new TelegramException(403, "bot was blocked by the user"));
 
         queue.send(claimWithStats("STATS-1"));
 
         assertThat(active.getStatus()).isEqualTo(Status.FAILED);
-        assertThat(moderator.isPaused()).isTrue();
-        verify(client, never()).sendVideoById(eq(CHAT), eq("FILE-1"), anyString(), any());
+        assertThat(active.getModerator().isPaused()).isTrue();
+        verify(client).sendReview(eq(CHAT), any(), any(), anyString(), any());
+        verifyNoMoreInteractions(client);
     }
 
     @Test

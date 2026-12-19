@@ -34,7 +34,8 @@ final class ModerationCard {
             "Ролик недоступен или удалён",
             "Ролик выложен не с аккаунта креатора",
             "Низкое качество ролика",
-            "Запрещённый контент");
+            "Запрещённый контент",
+            "На записи не видны профиль и статистика ролика");
 
     record History(long approved, long rejected, long reduced) {
     }
@@ -75,17 +76,30 @@ final class ModerationCard {
     private ModerationCard() {
     }
 
-    static String text(Data data, Instant expiresAt, ZoneOffset offset, boolean videoAttached) {
+    /** Какие вложения действительно доступны в самой карточке. */
+    enum Media {
+        BOTH, VIDEO, RECORDING, LINKS;
+
+        boolean hasVideo() {
+            return this == BOTH || this == VIDEO;
+        }
+
+        boolean hasRecording() {
+            return this == BOTH || this == RECORDING;
+        }
+    }
+
+    static String text(Data data, Instant expiresAt, ZoneOffset offset, Media media, String statsUrl) {
         String deadline = "\n⏳ Ответьте до " + TIME.format(expiresAt.atOffset(offset))
                 + (data.trial() ? " — потом тест завершится." : " — потом заявка уйдёт другому менеджеру.");
-        return render(data, videoAttached, deadline, true);
+        return render(data, media, statsUrl, deadline, true);
     }
 
-    static String closed(Data data, boolean videoAttached, String verdict) {
-        return render(data, videoAttached, "\n" + verdict, false);
+    static String closed(Data data, Media media, String verdict) {
+        return render(data, media, null, "\n" + verdict, false);
     }
 
-    private static String render(Data data, boolean videoAttached, String footer, boolean pending) {
+    private static String render(Data data, Media media, String statsUrl, String footer, boolean pending) {
         StringBuilder head = new StringBuilder();
         if (data.trial()) {
             head.append("🧪 <b>ТЕСТ · Без начислений</b>\n");
@@ -100,7 +114,7 @@ final class ModerationCard {
         if (data.contentTopic() != null || (data.rateKopecks() != null && data.rateKopecks() > 0)) {
             List<String> parts = new ArrayList<>();
             if (data.contentTopic() != null) {
-                parts.add("Тематика: " + escape(data.contentTopic()));
+                parts.add("Тематика: " + escape(shorten(data.contentTopic(), 64)));
             }
             if (data.rateKopecks() != null && data.rateKopecks() > 0) {
                 parts.add(MoneyUtil.formatRubles(data.rateKopecks()) + " за 1000");
@@ -134,16 +148,21 @@ final class ModerationCard {
                     .append(" (").append(data.fraudScore()).append(")\n");
         }
         if (data.videoUrl() != null) {
-            head.append("<a href=\"").append(escape(data.videoUrl()).replace("\"", "&quot;")).append("\">")
-                    .append(videoAttached ? "Ролик на площадке" : "▶️ Открыть ролик").append("</a>");
-            if (!videoAttached) {
+            head.append(link(data.videoUrl(), media.hasVideo() ? "Ролик на площадке" : "▶️ Открыть ролик"));
+            if (pending && !media.hasVideo()) {
                 head.append(" — видео не удалось загрузить в Telegram");
             }
             head.append('\n');
         }
-
-        if (data.statsRecordingKey() != null) {
-            head.append("📊 Запись статистики выше — сверьте просмотры, гео и возраст.\n");
+        if (media == Media.BOTH) {
+            head.append("🎬 1 — ролик · 2 — запись экрана\n");
+        } else if (media == Media.RECORDING) {
+            head.append("📊 Вложение — запись экрана\n");
+        } else if (statsUrl != null) {
+            head.append("📊 ").append(link(statsUrl, "Открыть запись экрана")).append(" · ссылка на час\n");
+        }
+        if (pending && data.statsRecordingKey() != null) {
+            head.append("Сверьте аккаунт, просмотры, гео и возраст.\n");
         }
 
         if (data.memo() != null && !data.memo().isBlank()) {
@@ -172,10 +191,8 @@ final class ModerationCard {
         return text.substring(0, end).stripTrailing() + "…";
     }
 
-    /** Подпись к записи статистики; карточка ролика приходит следом */
-    static String statsCaption(Data data) {
-        return (data.trial() ? "🧪 ТЕСТ · " : "") + "📊 <b>Статистика ролика</b> · <code>" + escape(data.publicId()) + "</code>\n"
-                + "Запись экрана от креатора: просмотры, география и возраст зрителей. Карточка ролика — следующим сообщением.";
+    private static String link(String url, String title) {
+        return "<a href=\"" + escape(url).replace("\"", "&quot;") + "\">" + title + "</a>";
     }
 
     static String verdict(ApplicationStatus decision, String reason, Integer percent) {

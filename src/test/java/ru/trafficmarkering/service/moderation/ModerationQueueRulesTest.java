@@ -80,12 +80,35 @@ class ModerationQueueRulesTest {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания ".repeat(20), "Требование ".repeat(300),
                 "Креатор", "TikTok", "https://www.tiktok.com/@user/video/1234567890123456789", "Юмор", 15_000L,
                 FraudStatus.SUSPICIOUS, 40, "stats-recordings/s.mp4", 12500L, 750L, false, new ModerationCard.History(10, 4, 2), false);
-        String text = ModerationCard.text(data, Instant.parse("2026-11-26T11:35:00Z"), ZoneOffset.ofHours(3), true);
+        String text = ModerationCard.text(data, Instant.parse("2026-11-26T11:35:00Z"), ZoneOffset.ofHours(3), ModerationCard.Media.BOTH, null);
         String visible = text.replaceAll("<[^>]+>", "").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
         assertTrue(visible.length() <= ModerationCard.CAPTION_LIMIT, "длина подписи " + visible.length());
         assertTrue(text.contains("14:35"), "срок показан во времени менеджера");
         assertTrue(text.contains("Подозрение на накрутку"));
         assertTrue(text.contains("10 одобрено · 4 отклонено · 2 со снижением"));
+    }
+
+    @Test
+    void recordingFallbackEscapesSignedUrlAndKeepsCaptionWithinLimit() {
+        var data = new ModerationCard.Data("A1B2C3D4", "A".repeat(150), "🎼 & <гео>".repeat(100),
+                "К".repeat(100), "TikTok", "https://www.tiktok.com/@user/video/1", "Т".repeat(200), 350L,
+                FraudStatus.SUSPICIOUS, 45, "stats-recordings/s.mp4", 10000L, 3500L, false,
+                new ModerationCard.History(10, 4, 2), true);
+        String url = "https://storage.example/stats?sig=1&name=\"clip\"";
+        String text = ModerationCard.text(data, Instant.now(), ZoneOffset.UTC, ModerationCard.Media.LINKS, url);
+        assertTrue(text.contains("sig=1&amp;name=&quot;clip&quot;"));
+        assertTrue(text.contains("Открыть ролик") && text.contains("Открыть запись экрана"));
+        assertFalse(text.contains("выше"));
+        String visible = text.replaceAll("<[^>]+>", "").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
+        assertTrue(visible.length() <= ModerationCard.CAPTION_LIMIT);
+        assertFalse(ModerationCard.closed(data, ModerationCard.Media.LINKS, "Отклонено").contains("storage.example"));
+    }
+
+    @Test
+    void recordingRejectionReasonDoesNotShiftExistingCallbacks() {
+        assertEquals("Запрещённый контент", ModerationCard.REASONS.get(5));
+        assertEquals("На записи не видны профиль и статистика ролика", ModerationCard.REASONS.get(6));
+        assertTrue(ModerationCard.reasonsKeyboard(27).toString().contains("rj:27:6"));
     }
 
     @Test
@@ -95,7 +118,7 @@ class ModerationQueueRulesTest {
         var application = ru.trafficmarkering.model.application.Application.builder()
                 .publicId("NGX11C41").campaign(campaign)
                 .creator(ru.trafficmarkering.model.User.builder().name("Алексей").build()).build();
-        String empty = ModerationCard.text(ModerationCard.Data.of(application, 0, null), Instant.now(), ZoneOffset.UTC, false);
+        String empty = ModerationCard.text(ModerationCard.Data.of(application, 0, null), Instant.now(), ZoneOffset.UTC, ModerationCard.Media.LINKS, null);
         assertTrue(empty.contains("нет замера"));
         assertFalse(empty.contains("Памятка") || empty.contains("Требования") || empty.contains("из брифа"));
         campaign.setModerationMemo("Проверить <гео> & звук\nПервые 15 секунд");
@@ -105,7 +128,7 @@ class ModerationQueueRulesTest {
                 .views(12534L).build());
         application.setBillingViews(12500L);
         application.setBaseRateKopecks(60L);
-        String card = ModerationCard.text(ModerationCard.Data.of(application, 750, null), Instant.now(), ZoneOffset.UTC, true);
+        String card = ModerationCard.text(ModerationCard.Data.of(application, 750, null), Instant.now(), ZoneOffset.UTC, ModerationCard.Media.VIDEO, null);
         assertTrue(card.contains("12\u00a0534"));
         assertTrue(card.contains("7,50\u00a0$"));
         assertTrue(card.contains("Проверить &lt;гео&gt; &amp; звук\nПервые 15 секунд"));
@@ -116,7 +139,7 @@ class ModerationQueueRulesTest {
     void closedCardDropsDeadlineAndShowsVerdict() {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания", null, "Креатор", "TikTok",
                 "https://www.tiktok.com/@user/video/1", null, null, FraudStatus.CLEAN, 0, null, null, 0L, false, null, false);
-        String closed = ModerationCard.closed(data, true, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>", null));
+        String closed = ModerationCard.closed(data, ModerationCard.Media.VIDEO, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>", null));
         assertFalse(closed.contains("Ответьте до"));
         assertTrue(closed.endsWith("❌ <b>Отклонено</b>: Нет &lt;интеграции&gt;"));
     }

@@ -115,9 +115,13 @@ public class ModerationAssignment {
     @Column(name = "video_file_id", length = 256)
     private String videoFileId;
 
-    /** Сообщение с записью статистики, отправленное перед карточкой */
+    /** Совпадает с messageId для встроенной записи. У старых карточек это id отдельного сообщения. */
     @Column(name = "stats_message_id")
     private Long statsMessageId;
+
+    public Long separateStatsMessageId() {
+        return statsMessageId != null && !statsMessageId.equals(messageId) ? statsMessageId : null;
+    }
 
     /** file_id записи статистики в Telegram: следующему менеджеру не качаем заново */
     @Column(name = "stats_file_id", length = 256)
