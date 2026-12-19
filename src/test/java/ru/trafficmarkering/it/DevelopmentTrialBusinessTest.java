@@ -22,7 +22,11 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@TestPropertySource(properties = "RAILWAY_ENVIRONMENT_NAME=development")
+@TestPropertySource(properties = {
+        "RAILWAY_ENVIRONMENT_NAME=development",
+        "TOPGIFT_CAMPAIGN_IDS=35cf980e-5976-4617-948e-ed859bb63163",
+        "TOPGIFT_BRIDGE_KEY=" + TopgiftRegistryBusinessTest.KEY
+})
 class DevelopmentTrialBusinessTest extends BusinessTest {
 
     private static final String TESTS = "/api/superadmin/moderation/tests";
@@ -31,6 +35,23 @@ class DevelopmentTrialBusinessTest extends BusinessTest {
 
     @MockBean private ModerationTelegram telegram;
     @MockBean private ModerationVideoFetcher fetcher;
+
+    @Test
+    void botDuplicateIsVisibleToTestAdminWithoutScrapingOrSendingAnyVideo() {
+        String admin = staff(Role.ADMIN);
+        when(telegram.enabled()).thenReturn(true);
+        var item = Map.of("platform", "TIKTOK", "publicationId", "7111111111111111222",
+                "publishedAt", java.time.Instant.now().minusSeconds(10).toString());
+        call(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/api/integrations/topgift/claim")
+                        .header("X-Topgift-Key", TopgiftRegistryBusinessTest.KEY), null,
+                Map.of("requestId", "test-bot-trial", "posts", java.util.List.of(item))).andExpect(status().isOk());
+        var body = Map.of("campaignId", "35cf980e-5976-4617-948e-ed859bb63163", "moderatorUsername", "demo_mod",
+                "videoUrl", "https://www.tiktok.com/@demo/video/7111111111111111222?share=123");
+        var response = read(postAs(admin, body, TESTS).andExpect(status().isConflict()));
+        assertThat(response.path("message").asText()).contains("уже подан в TopGift");
+        assertThat(read(getAs(admin, TESTS))).isEmpty();
+    }
 
     @Test
     void adminCanChooseRecipientAndManageOnlyOwnTrials() {

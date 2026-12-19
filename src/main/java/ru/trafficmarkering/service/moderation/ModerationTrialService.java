@@ -23,6 +23,7 @@ import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.repository.ModeratorRepository;
 import ru.trafficmarkering.service.application.impl.StatsRecordings;
 import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.topgift.TopgiftRegistry;
 import ru.trafficmarkering.util.PayoutCalculator;
 import ru.trafficmarkering.util.SnapshotPayout;
 
@@ -46,6 +47,7 @@ public class ModerationTrialService {
     private final ModerationTelegram telegram;
     private final ModerationQueue queue;
     private final TrialVideoResolver videos;
+    private final TopgiftRegistry topgiftRegistry;
     private final TransactionTemplate tx;
 
     private record Submission(ModerationTrialDTO dto, ModerationQueue.Claim claim) {
@@ -75,6 +77,10 @@ public class ModerationTrialService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Выберите менеджера из списка");
         }
         String stats = request.statsRecordingKey() == null ? null : StatsRecordings.requireKey(request.statsRecordingKey());
+        // На тестовом сервере можно воспроизвести блокировку даже без своего аккаунта или ролика.
+        if (access.requiredRole() == Role.ADMIN) {
+            topgiftRegistry.checkLink(request.campaignId(), request.videoUrl());
+        }
         // Счётчик площадки запрашиваем вне транзакции. Тестовые просмотры никогда не попадут в расчётный контур.
         var video = videos.resolve(request.videoUrl(), request.views());
         Submission submission;

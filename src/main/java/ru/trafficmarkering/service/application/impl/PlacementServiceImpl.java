@@ -39,6 +39,7 @@ import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.notify.ApplicationNotifications;
+import ru.trafficmarkering.service.topgift.TopgiftRegistry;
 import ru.trafficmarkering.service.views.ViewsSyncService;
 import ru.trafficmarkering.util.SnapshotPayout;
 
@@ -86,6 +87,7 @@ class PlacementServiceImpl implements PlacementService {
     private final CampaignAccrualService campaignAccrualService;
     private final ApplicationNotifications notifications;
     private final PlacementFinalizer placementFinalizer;
+    private final TopgiftRegistry topgiftRegistry;
 
     @Override
     @Transactional
@@ -126,6 +128,8 @@ class PlacementServiceImpl implements PlacementService {
         ApplicationViewSnapshot snapshot = viewsSyncService.captureNow(application.getId()).snapshot();
         requirePublishedAfterTaking(application);
         requireNotOlderThanMaxAge(application, Instant.now());
+        // Предупреждаем до загрузки доказательств, но расчёт не занимает ролик в боте.
+        topgiftRegistry.check(campaign.getId(), application.getVideoUrl(), application.getVideoPublishedAt());
         if (application.link().state().selected()) {
             profileLinkChecker.check(application);
         }
@@ -175,6 +179,9 @@ class PlacementServiceImpl implements PlacementService {
             application.promo().resubmit(proofKey, Placements.proofUrl(request.getPromoCommentUrl()));
         }
 
+        // После расчёта креатор мог подать ролик через бота. Фиксируем право на публикацию вместе с заявкой.
+        topgiftRegistry.claim(campaign.getId(), application.getId(), application.getVideoUrl(),
+                application.getVideoPublishedAt());
         application.setStatsRecordingKey(statsRecordingKey);
         application.setBillingSnapshot(snapshot);
         application.setBillingViews(billableViews(application, snapshot));
@@ -446,7 +453,7 @@ class PlacementServiceImpl implements PlacementService {
 
     /**
      * Ролик старше недели не принимаем: ровно 7 дней — ещё можно, позже — нет.
-     * Дату не отдала площадка — проверить нечем, подачу не блокируем (ролик всё равно смотрит модерация).
+     * Если дата неизвестна, решение о допустимости подачи принимает проверка конкретного оффера.
      */
     static void requireNotOlderThanMaxAge(Application application, Instant now) {
         Instant published = application.getVideoPublishedAt();
