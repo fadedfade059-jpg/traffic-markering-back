@@ -66,6 +66,7 @@ public class ModerationBot {
     private final ModeratorRoster roster;
     private final ModerationProperties properties;
     private final ModerationDigest digest;
+    private final PayoutBot payouts;
     private final Map<Long, Boolean> seenUpdates = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, false) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Long, Boolean> eldest) {
@@ -80,7 +81,8 @@ public class ModerationBot {
     });
 
     public ModerationBot(ModerationTelegram telegram, ModerationQueue queue, ModeratorRoster roster,
-                         ModerationProperties properties, ModerationDigest digest) {
+                         ModerationProperties properties, ModerationDigest digest, PayoutBot payouts) {
+        this.payouts = payouts;
         this.digest = digest;
         this.properties = properties;
         this.telegram = telegram;
@@ -145,8 +147,15 @@ public class ModerationBot {
             }
         }
 
+        String argument = text.contains(" ") ? text.substring(text.indexOf(' ') + 1).strip() : "";
+        if (payouts.message(chatId, command, argument, message)) {
+            return;
+        }
         Optional<Moderator> found = access(from, chatId);
         if (found.isEmpty()) {
+            if ("/start".equals(command) && payouts.start(chatId)) {
+                return;
+            }
             deny(chatId, from);
             return;
         }
@@ -250,6 +259,10 @@ public class ModerationBot {
         if (telegramId <= 0 || telegramId != chatId
                 || !"private".equals(query.path("message").path("chat").path("type").asText())) {
             client().answerCallback(callbackId, "Только в личном чате с ботом");
+            return;
+        }
+        if (data.startsWith("pay:")) {
+            payouts.callback(callbackId, chatId, messageId, data);
             return;
         }
         if (data.startsWith(ModerationDigest.CALLBACK)) {

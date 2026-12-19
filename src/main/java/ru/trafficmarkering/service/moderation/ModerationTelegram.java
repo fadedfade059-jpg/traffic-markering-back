@@ -123,6 +123,7 @@ public class ModerationTelegram {
                     "max_connections", 20));
             client.call("setMyCommands", Map.of("commands", List.of(
                     Map.of("command", "start", "description", "Начать и статус"),
+                    Map.of("command", "payouts", "description", "Выплаты креаторам"),
                     Map.of("command", "hours", "description", "Часы, когда приходят заявки"),
                     Map.of("command", "on", "description", "Активен — принимать заявки"),
                     Map.of("command", "off", "description", "Неактивен — заявки не приходят"),

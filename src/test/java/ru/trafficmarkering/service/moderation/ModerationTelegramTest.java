@@ -114,7 +114,7 @@ class ModerationTelegramTest {
         assertThat(webhook.path("secret_token").asText()).isEqualTo(telegram.webhookSecret());
         assertThat(webhook.path("allowed_updates").toString()).isEqualTo("[\"message\",\"callback_query\"]");
         assertThat(bodies.get("setMyCommands").path("commands").findValuesAsText("command"))
-                .containsExactly("start", "hours", "on", "off", "stats", "digest", "digest_off", "help");
+                .containsExactly("start", "payouts", "hours", "on", "off", "stats", "digest", "digest_off", "help");
         assertThat(telegram.username()).isEqualTo("offer_mod_bot");
         verify(pack).loadWith(telegram.client());
     }

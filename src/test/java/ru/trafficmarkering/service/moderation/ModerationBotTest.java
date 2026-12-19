@@ -52,7 +52,7 @@ class ModerationBotTest {
     @BeforeEach
     void setUp() {
         when(telegram.client()).thenReturn(client);
-        bot = new ModerationBot(telegram, queue, roster, properties, mock(ModerationDigest.class));
+        bot = new ModerationBot(telegram, queue, roster, properties, mock(ModerationDigest.class), mock(PayoutBot.class));
         moderator = Moderator.builder().id(7L).username("ivan_moder").telegramId(TG).chatId(CHAT)
                 .utcOffset("+00:00").workFrom(0).workTo(0).build();
         when(roster.access(eq(TG), any(), any(), anyLong())).thenAnswer(inv -> Optional.of(moderator));
