@@ -579,13 +579,33 @@ class EarningsServiceImplTest {
     }
 
     @Test
-    void creditAccruedCapsMaturedViewsForNewCreator() {
+    void creditAccruedPaysAllMaturedViewsForNewCreator() {
         ReflectionTestUtils.setField(service, "holdDays", 7);
         fraudProperties.setNewCreatorMaxPayableViews(5_000L);
         when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.NEW);
         Campaign campaign = campaign();
         campaign.setRatePerThousandKopecks(100_00L);
-        Application application = application(campaign, 500_00L, 0L);
+        Application application = application(campaign, 2_000_00L, 0L);
+        Instant now = Instant.now();
+        when(getterViewSnapshot.getByApplicationId(application.getId())).thenReturn(List.of(
+                snapshot(application, now.minus(Duration.ofHours(1)), 40_000L),
+                snapshot(application, now.minus(Duration.ofDays(8)), 20_000L)));
+        when(getterApplication.getCreditable()).thenReturn(List.of(application));
+        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(application));
+
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 2_000_00L);
+    }
+
+    @Test
+    void creditAccruedCapsMaturedViewsForRestrictedCreator() {
+        ReflectionTestUtils.setField(service, "holdDays", 7);
+        fraudProperties.setNewCreatorMaxPayableViews(5_000L);
+        when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.RESTRICTED);
+        Campaign campaign = campaign();
+        campaign.setRatePerThousandKopecks(100_00L);
+        Application application = application(campaign, 2_000_00L, 0L);
+        application.setFraudStatus(FraudStatus.VERIFIED);
         Instant now = Instant.now();
         when(getterViewSnapshot.getByApplicationId(application.getId())).thenReturn(List.of(
                 snapshot(application, now.minus(Duration.ofHours(1)), 40_000L),

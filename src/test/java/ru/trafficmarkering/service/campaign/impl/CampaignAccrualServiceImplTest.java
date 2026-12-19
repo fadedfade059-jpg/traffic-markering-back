@@ -49,7 +49,7 @@ class CampaignAccrualServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        // По умолчанию креатор проверенный: потолок новичка проверяется отдельными тестами
+        // По умолчанию креатор проверенный: лимит для ограниченного креатора проверяется отдельными тестами
         when(creatorTrustService.levelsOf(any())).thenReturn(Map.of(creator.getId(), TrustLevel.TRUSTED));
     }
 
@@ -91,6 +91,8 @@ class CampaignAccrualServiceImplTest {
 
         assertEquals(0L, service.previewApproval(pending));
         pending.setViews(30_000L);
+        assertEquals(1_800L, service.previewApproval(pending));
+        when(creatorTrustService.levelsOf(any())).thenReturn(Map.of(creator.getId(), TrustLevel.RESTRICTED));
         assertEquals(120L, service.previewApproval(pending));
         pending.setFraudStatus(FraudStatus.FRAUD);
         assertEquals(0L, service.previewApproval(pending));
@@ -330,8 +332,7 @@ class CampaignAccrualServiceImplTest {
     }
 
     @Test
-    void recalculate_capsNewCreatorPayableViews() {
-        // Новичку платят не больше потолка из настроек, проверенному — за всё
+    void recalculate_capsOnlyRestrictedCreatorPayableViews() {
         fraudProperties.setNewCreatorMaxPayableViews(10_000L);
         when(creatorTrustService.levelsOf(any())).thenReturn(Map.of(creator.getId(), TrustLevel.NEW));
         Campaign campaign = campaign(100_00, 100_000_00);
@@ -340,6 +341,10 @@ class CampaignAccrualServiceImplTest {
 
         service.recalculate(campaign);
 
+        assertEquals(25_000_00L, viral.getAccruedKopecks().longValue());
+
+        when(creatorTrustService.levelsOf(any())).thenReturn(Map.of(creator.getId(), TrustLevel.RESTRICTED));
+        service.recalculate(campaign);
         assertEquals(1_000_00L, viral.getAccruedKopecks().longValue());
 
         when(creatorTrustService.levelsOf(any())).thenReturn(Map.of(creator.getId(), TrustLevel.TRUSTED));

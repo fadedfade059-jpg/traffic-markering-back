@@ -191,7 +191,7 @@ public class Application {
     @JoinColumn(name = "billing_snapshot_id")
     private ApplicationViewSnapshot billingSnapshot;
 
-    /** Оплачиваемые просмотры работы: из снимка при подаче, с учётом округления и потолка новичка */
+    /** Оплачиваемые просмотры работы: из снимка при подаче, с учётом округления и ограничения по репутации */
     @Column(name = "billing_views")
     private Long billingViews;
 

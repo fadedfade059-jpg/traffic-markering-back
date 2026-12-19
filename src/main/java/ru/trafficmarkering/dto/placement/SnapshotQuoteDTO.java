@@ -16,8 +16,8 @@ public record SnapshotQuoteDTO(
         @Schema(description = "Когда ролик опубликован, ISO-8601; null — площадка не отдала") String videoPublishedAt,
 
         @Schema(description = "Все просмотры ролика на момент снимка") Long views,
-        @Schema(description = "Оплачиваемые просмотры: после потолка новичка, округлены вниз до сотен") Long billableViews,
-        @Schema(description = "Просмотры урезаны потолком для новых креаторов") boolean cappedForNewCreator,
+        @Schema(description = "Оплачиваемые просмотры: с учётом ограничений по репутации, округлены вниз до сотен") Long billableViews,
+        @Schema(description = "Сработал лимит для креатора со статусом RESTRICTED") boolean cappedForNewCreator,
         @Schema(description = "Порог оплаты объявления; null — без порога") Long minPaidViews,
         @Schema(description = "Ролик не дотянул до порога оплаты: сумма 0") boolean belowMinPaidViews,
         @Schema(description = "Потолок оплачиваемых просмотров за ролик; null — без потолка") Long maxPaidViews,

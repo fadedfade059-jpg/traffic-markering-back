@@ -129,8 +129,8 @@ class FraudBusinessTest extends CreatorFlowSupport {
         Actor creator = newCreator();
         Actor admin = newStaff(Role.ADMIN);
         UUID applicationId = approvedWithViews(customer, creator, campaignId, 60_000L);
-        // Новичку оплачивается не больше 50 000 просмотров ролика
-        assertThat(myApplication(creator, applicationId).get("accruedKopecks").asLong()).isEqualTo(500_000L);
+        // Для новичка применяются только условия кампании.
+        assertThat(myApplication(creator, applicationId).get("accruedKopecks").asLong()).isEqualTo(600_000L);
 
         // Анализатор узнал дату публикации — ролик старше объявления
         jdbc.update("update application set video_published_at = ? where id = ?", ago(Duration.ofDays(3)), applicationId);

@@ -154,7 +154,7 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
         return PayoutCalculator.afterReduction(amount, application.getPayoutReductionPercent());
     }
 
-    /** Новичкам и ограниченным креаторам оплачиваемые просмотры одного ролика режутся потолком. */
+    /** Дополнительный лимит действует только для авторов со статусом RESTRICTED. */
     private long payableViews(Application application, TrustLevel level) {
         long views = application.totalViews();
         if (level.capsPayableViews()) {
