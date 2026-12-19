@@ -127,6 +127,8 @@ public class ModerationTelegram {
                     Map.of("command", "on", "description", "Активен — принимать заявки"),
                     Map.of("command", "off", "description", "Неактивен — заявки не приходят"),
                     Map.of("command", "stats", "description", "Сколько проверено"),
+                    Map.of("command", "digest", "description", "Сводка и выбор периода для администратора"),
+                    Map.of("command", "digest_off", "description", "Отключить сводку"),
                     Map.of("command", "help", "description", "Как это работает"))));
             JsonNode me = client.call("getMe", Map.of());
             username = me.path("username").asText(username);

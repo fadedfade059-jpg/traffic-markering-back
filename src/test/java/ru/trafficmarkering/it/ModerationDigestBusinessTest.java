@@ -150,6 +150,60 @@ class ModerationDigestBusinessTest extends BusinessTest {
         deleteAs(admin, API).andExpect(status().isNoContent());
     }
 
+    @Test
+    void dateRangeOnSiteRequiresOwnConfirmationAndDoesNotConsumeDailyDelivery() {
+        String admin = staff(Role.ADMIN);
+        String url = API + "/send";
+        var range = Map.of("from", "2024-02-28", "to", "2024-03-01");
+        postAs(creator(), range, url).andExpect(status().isForbidden());
+        postAs(admin, range, url).andExpect(status().isConflict());
+        postAs(admin, null, CONFIRM, pending(admin)).andExpect(status().isOk());
+        postAs(staff(Role.ADMIN), range, url).andExpect(status().isConflict());
+        postAs(admin, Map.of("from", "2025-01-02", "to", "2025-01-01"), url).andExpect(status().isBadRequest());
+        postAs(admin, Map.of("to", "2025-01-01"), url).andExpect(status().isBadRequest());
+        postAs(admin, Map.of("from", "2025-01-01", "to", "2099-01-01"), url).andExpect(status().isBadRequest());
+        postAs(admin, range, url).andExpect(status().isNoContent());
+        verify(client).sendMessage(eq(chat), contains("28.02.2024 – 01.03.2024"), any(), isNull());
+        digest.dispatch(ten);
+        verify(client, times(2)).sendMessage(eq(chat), contains("Offer ·"), any(), isNull());
+        deleteAs(admin, API).andExpect(status().isNoContent());
+    }
+
+    @Test
+    void linkedAdminCanSubscribeAndSelectDatesWithoutBeingAModerator() {
+        String admin = staff(Role.ADMIN);
+        long owner = read(getAs(admin, "/api/auth/me")).required("id").asLong();
+        jdbc.update("""
+                insert into studio_profile (user_id, telegram_id, telegram_linked_at)
+                values (?, ?, now()) on conflict (user_id) do update set
+                    telegram_id = excluded.telegram_id, telegram_linked_at = excluded.telegram_linked_at
+                """, owner, chat);
+        webhook(chat, "/digest");
+        verify(client, timeout(5000)).sendMessage(eq(chat), contains("Подключить сводку"), any(), isNull());
+        callback(chat, chat, "connect");
+        verify(client, timeout(5000)).sendMessage(eq(chat), contains("Сводка подключена"), any(), isNull());
+        assertThat(read(getAs(admin, API)).required("recipient").asText()).contains("ivan_test");
+        webhook(chat, "/digest 01.01.2025 20.01.2025");
+        verify(client, timeout(5000)).sendMessage(eq(chat), contains("01.01.2025 – 20.01.2025"), any(), isNull());
+        callback(chat, chat, "7");
+        verify(client, timeout(5000)).sendMessage(eq(chat), contains("за неполный день"), any(), isNull());
+        callback(chat + 1, chat, "today");
+        verify(client, timeout(5000)).answerCallback(any(), contains("Только в личном чате"));
+        webhook(chat, "/digest 31.02.2025");
+        verify(client, timeout(5000)).sendMessage(eq(chat), contains("ДД.ММ.ГГГГ"), any(), isNull());
+        verify(client, times(2)).sendMessage(eq(chat), contains("Offer ·"), any(), isNull());
+        deleteAs(admin, API).andExpect(status().isNoContent());
+    }
+
+    private void callback(long actor, long target, String action) {
+        call(post(ModerationTelegram.WEBHOOK_PATH).header("X-Telegram-Bot-Api-Secret-Token", "digest-test"),
+                null, Map.of("update_id", ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE),
+                        "callback_query", Map.of("id", "sample-" + action, "data", "digest:" + action,
+                                "from", Map.of("id", actor, "username", "ivan_test"),
+                                "message", Map.of("message_id", 9L, "chat", Map.of("type", "private", "id", target)))))
+                .andExpect(status().isOk());
+    }
+
     private String start(String token) {
         String url = read(postAs(token, null, API + "/start").andExpect(status().isOk())).required("url").asText();
         assertThat(url).startsWith("https://t.me/digest_test_bot?start=digest_");

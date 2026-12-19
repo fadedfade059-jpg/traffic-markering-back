@@ -241,6 +241,17 @@ public class ModerationBot {
         long chatId = query.path("message").path("chat").path("id").asLong();
         long messageId = query.path("message").path("message_id").asLong();
 
+        if (data.startsWith(ModerationDigest.CALLBACK)) {
+            if (telegramId > 0 && telegramId == chatId
+                    && "private".equals(query.path("message").path("chat").path("type").asText())) {
+                digest.callback(callbackId, chatId, from.path("username").asText(null),
+                        data.substring(ModerationDigest.CALLBACK.length()));
+            } else {
+                client().answerCallback(callbackId, "Только в личном чате с ботом");
+            }
+            return;
+        }
+
         Optional<Moderator> found = access(from, chatId);
         if (found.isEmpty()) {
             client().answerCallback(callbackId, "Вас нет в списке менеджеров");
@@ -448,7 +459,8 @@ public class ModerationBot {
                 + "Включиться снова — /on.\n"
                 + "• «Снизить выплату» — ответьте процентом и причиной, проверьте расчёт и подтвердите.\n"
                 + "• «Отклонить» просит причину: выберите готовую или напишите свою — её увидит креатор.\n\n"
-                + "/on — активен, /off — неактивен (перерыв), /hours — часы приёма, /stats — статистика.";
+                + "/on — активен, /off — неактивен (перерыв), /hours — часы приёма, /stats — статистика.\n"
+                + "/digest — сводка для администратора и выбор периода.";
     }
 
     private String holdLabel() {

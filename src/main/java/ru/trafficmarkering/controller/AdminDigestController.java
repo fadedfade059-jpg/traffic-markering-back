@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -24,6 +25,7 @@ import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.moderation.ModerationDigest;
 import ru.trafficmarkering.service.moderation.ModerationTelegram;
 
+import java.time.LocalDate;
 import java.util.Map;
 import java.util.UUID;
 
@@ -63,6 +65,15 @@ public class AdminDigestController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Этот чат уже получает сводку. Для отключения отправьте /digest_off в бот.");
         }
         return subscriptions.status(owner, telegram.username());
+    }
+
+    public record SendDigestRequest(LocalDate from, LocalDate to) {}
+
+    @Operation(summary = "Отправить в свой подтверждённый Telegram сводку за 1–365 дней по Москве включительно")
+    @PostMapping("/send")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void sendDigest(@RequestBody SendDigestRequest request) {
+        digest.sendRequested(users.require(Role.ADMIN).getId(), request.from(), request.to());
     }
 
     @Operation(summary = "Отключить свою сводку или отменить привязку")

@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.moderation;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -21,24 +22,26 @@ import java.security.NoSuchAlgorithmException;
 import java.text.NumberFormat;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.UUID;
 
+import static ru.trafficmarkering.service.moderation.DigestPeriod.MOSCOW;
+import static ru.trafficmarkering.service.studio.telegram.TelegramClient.button;
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.escape;
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.keyboard;
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.urlButton;
 
-/** Сводка доступна только в личном чате, который администратор подтвердил на сайте. */
+/** Сводка доступна в личном чате администратора после проверки получателя. */
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class ModerationDigest {
 
-    private static final ZoneId MOSCOW = ZoneId.of("Europe/Moscow");
+    static final String CALLBACK = "digest:";
     private static final String PREFIX = "digest_";
 
     private final ModerationTelegram telegram;
@@ -74,35 +77,127 @@ public class ModerationDigest {
     boolean handle(long chat, String username, String command, String argument) {
         if ("/start".equals(command) && argument.startsWith(PREFIX)) {
             String secret = argument.substring(PREFIX.length());
-            String label = username != null && username.matches("[A-Za-z0-9_]{1,32}")
-                    ? "@" + username + " (ID " + chat + ")" : "Telegram ID " + chat;
-            boolean ok = secret.matches("[a-f0-9]{32}") && subscriptions.open(hash(secret), chat, label);
-            reply(chat, ok ? "Вернитесь в «Аналитику» и подтвердите получателя <b>" + label + "</b>. "
-                    + "Сводка придёт в 10:00 МСК. Проверить после подключения — /digest. Отменить — /digest_off."
-                    : "Ссылка устарела или уже использована. Запросите новую в «Аналитике».");
+            String label = label(chat, username);
+            try {
+                boolean ok = secret.matches("[a-f0-9]{32}") && subscriptions.open(hash(secret), chat, label);
+                if (!ok) {
+                    reply(chat, "Ссылка устарела или уже использована. Запросите новую в «Аналитике».");
+                } else if (subscriptions.subscribed(chat)) {
+                    connected(chat);
+                } else {
+                    reply(chat, "Вернитесь в «Аналитику» и подтвердите получателя <b>" + label + "</b>. "
+                            + "После подключения выберите период командой /digest.");
+                }
+            } catch (DuplicateKeyException e) {
+                reply(chat, "Этот чат уже получает сводку. Выберите период командой /digest.");
+            }
         } else if ("/digest_off".equals(command)) {
             subscriptions.optOut(chat);
             reply(chat, "В этом чате ежедневная сводка отключена.");
         } else if ("/digest".equals(command)) {
-            if (subscriptions.subscribed(chat)) {
-                String text = report(LocalDate.now(MOSCOW).minusDays(1));
-                if (subscriptions.subscribed(chat)) {
-                    reply(chat, text);
-                }
-            } else {
-                reply(chat, "Подключите этот чат в разделе «Аналитика» на сайте.");
-            }
+            requestedInChat(chat, argument);
         } else {
             return false;
         }
         return true;
     }
 
+    private static String label(long chat, String username) {
+        return username != null && username.matches("[A-Za-z0-9_]{1,32}")
+                ? "@" + username + " (ID " + chat + ")" : "Telegram ID " + chat;
+    }
+
+    void callback(String id, long chat, String username, String action) {
+        telegram.client().answerCallback(id, null);
+        if ("connect".equals(action)) {
+            try {
+                if (subscriptions.subscribed(chat) || subscriptions.connectLinked(chat, label(chat, username))) {
+                    connected(chat);
+                    return;
+                }
+            } catch (DuplicateKeyException ignored) {
+                // Подключение уже произошло в другой сессии, не переназначаем чат.
+            }
+            reply(chat, "Проверьте получателя в разделе «Аналитика» на сайте.");
+            return;
+        }
+        requestedInChat(chat, action);
+    }
+
+    private void connected(long chat) {
+        send(chat, "Сводка подключена. Ежедневно в 10:00 МСК пришлю данные за вчера. "
+                + "Чтобы получить отчёт сейчас, выберите период. Отключить — /digest_off.", true, false);
+    }
+
+    private void requestedInChat(long chat, String argument) {
+        if (!subscriptions.subscribed(chat)) {
+            if (subscriptions.linkedAdmin(chat)) {
+                send(chat, "Этот Telegram привязан к администратору Offer. Подключить сводку в личном чате? "
+                        + "Ежедневные отчёты приходят в 10:00 МСК. Период можно выбрать в любое время.", false, true);
+            } else {
+                reply(chat, "Подключите этот чат в разделе «Аналитика» на сайте.");
+            }
+            return;
+        }
+        LocalDate today = LocalDate.now(MOSCOW);
+        DigestPeriod period;
+        try {
+            period = DigestPeriod.parse(argument, today);
+        } catch (IllegalArgumentException e) {
+            String sample = new DigestPeriod(today.minusDays(6), today).title().replace(" – ", " ");
+            String hint = "custom".equals(argument) ? "" : escape(e.getMessage()) + "\n";
+            send(chat, hint + "Отправьте команду с одной датой или диапазоном, например\n<code>/digest "
+                    + sample + "</code>\nДо 365 дней включительно по Москве. Сегодняшний день ещё не завершён.", true, false);
+            return;
+        }
+        String text = report(period);
+        if (subscriptions.subscribed(chat)) {
+            send(chat, text, true, false);
+        }
+    }
+
+    /** Не принимаем chat_id от клиента. Проверяем владельца и получателя до и после расчёта. */
+    public void sendRequested(long owner, LocalDate from, LocalDate to) {
+        DigestPeriod period;
+        try {
+            period = DigestPeriod.checked(from, to, LocalDate.now(MOSCOW));
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+        if (!telegram.enabled()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Бот модерации не подключён.");
+        }
+        Long chat = subscriptions.recipient(owner).orElseThrow(() ->
+                new ResponseStatusException(HttpStatus.CONFLICT, "Сначала подключите сводку в Telegram."));
+        String text = report(period);
+        if (subscriptions.recipient(owner).filter(chat::equals).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Получатель изменился. Обновите статус подписки.");
+        }
+        try {
+            send(chat, text, true, false);
+        } catch (ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Telegram не подтвердил доставку. Проверьте чат с ботом.");
+        }
+    }
+
     private void reply(long chat, String text) {
-        Object button = siteUrl != null && siteUrl.startsWith("https://")
-                ? keyboard(List.of(List.of(urlButton("Открыть аналитику",
-                siteUrl.replaceAll("/+$", "") + CabinetTab.DASHBOARD.getPath())))) : null;
-        telegram.client().sendMessage(chat, text, button, null);
+        send(chat, text, false, false);
+    }
+
+    private void send(long chat, String text, boolean periods, boolean connect) {
+        List<List<Map<String, Object>>> rows = new ArrayList<>();
+        if (connect) {
+            rows.add(List.of(button("Подключить сводку", CALLBACK + "connect")));
+        }
+        if (periods) {
+            rows.add(List.of(button("Сегодня", CALLBACK + "today"), button("Вчера", CALLBACK + "yesterday")));
+            rows.add(List.of(button("7 дней", CALLBACK + "7"), button("30 дней", CALLBACK + "30"),
+                    button("Свои даты", CALLBACK + "custom")));
+        }
+        if (siteUrl != null && siteUrl.startsWith("https://")) {
+            rows.add(List.of(urlButton("Открыть аналитику", siteUrl.replaceAll("/+$", "") + CabinetTab.DASHBOARD.getPath())));
+        }
+        telegram.client().sendMessage(chat, text, rows.isEmpty() ? null : keyboard(rows), null);
     }
 
     @Async
@@ -124,11 +219,11 @@ public class ModerationDigest {
         if (due.isEmpty()) {
             return;
         }
-        String text = report(day);
+        String text = report(new DigestPeriod(day, day));
         for (UUID id : due) {
             subscriptions.claim(id, day, cutoff, now).ifPresent(chat -> {
                 try {
-                    reply(chat, text);
+                    send(chat, text, true, false);
                     subscriptions.sent(id, day);
                 } catch (RuntimeException e) {
                     // Без имён, токенов, адресов и содержимого сводки в логах.
@@ -138,19 +233,30 @@ public class ModerationDigest {
         }
     }
 
-    private String report(LocalDate day) {
-        Instant from = day.atStartOfDay(MOSCOW).toInstant();
-        Instant to = day.plusDays(1).atStartOfDay(MOSCOW).toInstant();
-        return format(day, analytics.summary(from, to, MOSCOW), traffic.countVisits(from, to));
+    private String report(DigestPeriod period) {
+        Instant from = period.start();
+        Instant to = period.end();
+        Instant now = Instant.now();
+        boolean current = period.last().equals(now.atZone(MOSCOW).toLocalDate());
+        if (current) {
+            to = now;
+        }
+        return format(period, analytics.summary(from, to, MOSCOW), traffic.countVisits(from, to))
+                + (current ? "\n<i>Сегодня данные за неполный день.</i>" : "");
     }
 
     static String format(LocalDate day, VideoAnalyticsDTO data, long visits) {
+        return format(new DigestPeriod(day, day), data, visits);
+    }
+
+    private static String format(DigestPeriod period, VideoAnalyticsDTO data, long visits) {
+        String span = period.first().equals(period.last()) ? "за день" : "за период";
         var n = NumberFormat.getIntegerInstance(Locale.forLanguageTag("ru-RU"));
         var total = data.total();
         StringBuilder text = new StringBuilder("📊 <b>Offer · ")
-                .append(day.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))).append(" · МСК</b>\n")
-                .append("Переходов по ссылкам за день — ").append(n.format(visits))
-                .append("\n\n<b>Ролики за день</b>\nПодано ").append(n.format(total.submitted()))
+                .append(period.title()).append(" · МСК</b>\n")
+                .append("Переходов по ссылкам ").append(span).append(" — ").append(n.format(visits))
+                .append("\n\n<b>Ролики ").append(span).append("</b>\nПодано ").append(n.format(total.submitted()))
                 .append(" · Авторов ").append(n.format(total.creators())).append("\n")
                 .append("Одобрено ").append(n.format(total.approved()))
                 .append(", из них со снижением ").append(n.format(total.reduced()))
@@ -160,7 +266,7 @@ public class ModerationDigest {
                 .append(", у одобренных ").append(n.format(total.approvedViews()))
                 .append("\n<i>Статусы и просмотры на момент отчёта.</i>")
                 .append("\n\n<b>Активных привязок сейчас</b> · ").append(n.format(data.activeAccounts()))
-                .append("\nИз них новых за день — ").append(n.format(data.newAccounts()));
+                .append("\nИз них новых ").append(span).append(" — ").append(n.format(data.newAccounts()));
         for (var row : data.platforms()) {
             text.append("\n").append(row.platform().getDescription()).append(" · ")
                     .append(n.format(row.activeAccounts())).append(" акк. · ")
@@ -169,7 +275,7 @@ public class ModerationDigest {
         }
         text.append("\n\n<b>Офферы</b> · Активно сейчас ").append(n.format(data.activeCampaigns()));
         if (total.submitted() > 0) {
-            text.append("\nБольше всего заявок за день");
+            text.append("\nБольше всего заявок ").append(span);
             data.campaigns().stream().filter(c -> c.metrics().submitted() > 0).limit(5).forEach(c ->
                     text.append("\n").append(escape(shortTitle(c.title()))).append(" · ")
                             .append(n.format(c.metrics().submitted())).append(" видео · ")
