@@ -24,7 +24,8 @@ class CreatorPartnerBusinessTest extends CreatorFlowSupport {
         Actor root = newCustomer();
         Actor owner = invitedCreator(activate(root));
         Actor author = invitedCreator(activate(owner));
-        UUID app = submittedApplication(author, launchCampaign(brand));
+        UUID campaign = launchCampaign(brand);
+        UUID app = submittedApplication(author, campaign);
         decide(brand, app, "APPROVED", null).andExpect(status().isOk());
         assertThat(summary(owner).path("activeCount").asInt()).isZero();
         postViews(app, 30_000L, null).andExpect(status().isOk());
@@ -46,6 +47,14 @@ class CreatorPartnerBusinessTest extends CreatorFlowSupport {
         assertThat(profile.at("/rewards/0/rateBps").asInt()).isEqualTo(500);
         assertThat(profile.path("earnedKopecks").asLong()).isEqualTo(1_500L);
         assertThat(getAs(owner.token(), "/api/earnings").json().path("balanceKopecks").asLong()).isEqualTo(1_500L);
+        String offer = jdbc.queryForObject("SELECT public_id FROM campaign WHERE id = ?", String.class, campaign);
+        JsonNode offers = getAs(superAdmin(), "/api/admin/analytics/referrals")
+                .andExpect(status().isOk()).json().required("offers");
+        JsonNode report = java.util.stream.StreamSupport.stream(offers.spliterator(), false)
+                .filter(row -> offer.equals(row.path("publicId").asText())).findFirst().orElseThrow().required("money");
+        assertThat(report.required("commissionKopecks").asLong()).isEqualTo(30_000L);
+        assertThat(report.required("rewardKopecks").asLong()).isEqualTo(1_500L);
+        assertThat(report.required("netKopecks").asLong()).isEqualTo(28_500L);
         confirm(owner, send(owner, 1_500L));
         assertThat(summary(root).path("rewards")).isEmpty();
         assertThat(summary(root).path("activeCount").asInt()).isZero();
