@@ -22,8 +22,10 @@ public record TrafficLinkDTO(String code, String name, boolean enabled, Instant 
                                 long creatorsWithVideos, long creatorsWithApprovedVideos,
                                 long submittedVideos, long approvedVideos, long videoViews,
                                 long advertisersWithCampaigns, long advertisersWithActiveCampaigns,
-                                long campaigns, long activeCampaigns, long campaignVideos, long campaignViews) {
+                                long campaigns, long activeCampaigns, long campaignVideos, long campaignViews,
+                                long invitedCreators, long activatedCreators,
+                                long invitedAdvertisers, long activatedAdvertisers) {
         public static final TrafficFunnel EMPTY = new TrafficFunnel(
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 }

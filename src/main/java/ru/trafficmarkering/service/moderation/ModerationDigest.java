@@ -10,12 +10,15 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.admin.DigestInviteDTO;
+import ru.trafficmarkering.dto.admin.ReferralAnalyticsDTO;
+import ru.trafficmarkering.service.admin.ReferralAnalytics;
 import ru.trafficmarkering.dto.admin.VideoAnalyticsDTO;
 import ru.trafficmarkering.model.CabinetTab;
 import ru.trafficmarkering.repository.DigestRepository;
 import ru.trafficmarkering.service.admin.TrafficLinkService;
 import ru.trafficmarkering.service.admin.VideoAnalyticsService;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -48,6 +51,7 @@ public class ModerationDigest {
     private final DigestRepository subscriptions;
     private final VideoAnalyticsService analytics;
     private final TrafficLinkService traffic;
+    private final ReferralAnalytics referrals;
 
     @Value("${studio.site-url}")
     private String siteUrl;
@@ -152,9 +156,9 @@ public class ModerationDigest {
                     + sample + "</code>\nДо 365 дней включительно по Москве. Сегодняшний день ещё не завершён.", true, false);
             return;
         }
-        String text = report(period);
+        Summary summary = report(period);
         if (subscriptions.subscribed(chat)) {
-            send(chat, text, true, false);
+            send(chat, summary.text(subscriptions.maySeeFinance(chat)), true, false);
         }
     }
 
@@ -171,12 +175,12 @@ public class ModerationDigest {
         }
         Long chat = subscriptions.recipient(owner).orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.CONFLICT, "Сначала подключите сводку в Telegram."));
-        String text = report(period);
+        Summary summary = report(period);
         if (subscriptions.recipient(owner).filter(chat::equals).isEmpty()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Получатель изменился. Обновите статус подписки.");
         }
         try {
-            send(chat, text, true, false);
+            send(chat, summary.text(subscriptions.maySeeFinance(chat)), true, false);
         } catch (ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException e) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Telegram не подтвердил доставку. Проверьте чат с ботом.");
         }
@@ -221,11 +225,11 @@ public class ModerationDigest {
         if (due.isEmpty()) {
             return;
         }
-        String text = report(new DigestPeriod(day, day));
+        Summary summary = report(new DigestPeriod(day, day));
         for (UUID id : due) {
             subscriptions.claim(id, day, cutoff, now).ifPresent(chat -> {
                 try {
-                    send(chat, text, true, false);
+                    send(chat, summary.text(subscriptions.maySeeFinance(chat)), true, false);
                     subscriptions.sent(id, day);
                 } catch (RuntimeException e) {
                     // Без имён, токенов, адресов и содержимого сводки в логах.
@@ -235,7 +239,33 @@ public class ModerationDigest {
         }
     }
 
-    private String report(DigestPeriod period) {
+    record Summary(String common, ReferralAnalyticsDTO report) {
+        String text(boolean finance) {
+            var total = report.total();
+            StringBuilder result = new StringBuilder(common)
+                    .append("\n\n<b>Партнёрская программа</b>\nРегистраций ").append(total.registered())
+                    .append(" · Первых действий ").append(total.activated())
+                    .append("\nПринесли доход ").append(total.rewardedPeople())
+                    .append(" · Начислений ").append(total.rewards());
+            long creators = report.roles().stream().filter(row -> "CREATOR".equals(row.referralRole()))
+                    .mapToLong(row -> row.counts().activated()).sum();
+            result.append("\nПервый ролик с начислением · ").append(creators)
+                    .append("\nПервое пополнение · ").append(total.activated() - creators);
+            if (finance) {
+                var money = total.money();
+                result.append("\nКомиссия по начислениям ").append(usd(money.commissionKopecks()))
+                        .append(" · Партнёрам ").append(usd(money.rewardKopecks()))
+                        .append(" · Остаток Offer ").append(usd(money.netKopecks()));
+            }
+            return result.append("\n\n/digest — за вчера · /digest_off — отключить").toString();
+        }
+
+        private static String usd(long cents) {
+            return BigDecimal.valueOf(cents, 2).toPlainString().replace('.', ',') + " $";
+        }
+    }
+
+    private Summary report(DigestPeriod period) {
         Instant from = period.start();
         Instant to = period.end();
         Instant now = Instant.now();
@@ -243,8 +273,9 @@ public class ModerationDigest {
         if (current) {
             to = now;
         }
-        return format(period, analytics.summary(from, to, MOSCOW), traffic.countVisits(from, to))
+        String common = format(period, analytics.summary(from, to, MOSCOW), traffic.countVisits(from, to))
                 + (current ? "\n<i>Сегодня данные за неполный день.</i>" : "");
+        return new Summary(common, referrals.summary(from, to));
     }
 
     static String format(LocalDate day, VideoAnalyticsDTO data, long visits) {
@@ -283,7 +314,7 @@ public class ModerationDigest {
                             .append(n.format(c.metrics().submitted())).append(" видео · ")
                             .append(n.format(c.metrics().views())).append(" просм."));
         }
-        return text.append("\n\n/digest — за вчера · /digest_off — отключить").toString();
+        return text.toString();
     }
 
     private static String shortTitle(String title) {

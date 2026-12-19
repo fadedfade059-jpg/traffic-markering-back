@@ -147,6 +147,14 @@ public class DigestRepository {
         jdbc.sql("delete from moderation_digest where telegram_id = ?").param(chat).update();
     }
 
+    /** Проверяем фактического владельца подтверждённой подписки, не роль из старой сессии. */
+    public boolean maySeeFinance(long chat) {
+        return jdbc.sql("""
+                select exists (select 1 from moderation_digest d join users u on u.id = d.user_id
+                    where d.telegram_id = ? and d.confirmed_at is not null and u.role = 'SUPER_ADMIN' and
+                """ + VALID_LINK + ")").param(chat).query(Boolean.class).single();
+    }
+
     public boolean subscribed(long chat) {
         return jdbc.sql("""
                 select count(*) from moderation_digest d

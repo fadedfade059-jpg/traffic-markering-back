@@ -3,6 +3,8 @@ package ru.trafficmarkering.service.moderation;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import ru.trafficmarkering.dto.admin.VideoAnalyticsDTO;
+import ru.trafficmarkering.dto.admin.ReferralAnalyticsDTO;
+import ru.trafficmarkering.service.admin.ReferralAnalytics;
 import ru.trafficmarkering.dto.admin.VideoAnalyticsDTO.CampaignRow;
 import ru.trafficmarkering.dto.admin.VideoAnalyticsDTO.PlatformRow;
 import ru.trafficmarkering.dto.admin.VideoAnalyticsDTO.VideoMetrics;
@@ -40,7 +42,8 @@ class ModerationDigestTest {
     private final DigestRepository subscriptions = mock(DigestRepository.class);
     private final VideoAnalyticsService analytics = mock(VideoAnalyticsService.class);
     private final TrafficLinkService traffic = mock(TrafficLinkService.class);
-    private final ModerationDigest digest = new ModerationDigest(telegram, subscriptions, analytics, traffic);
+    private final ReferralAnalytics referrals = mock(ReferralAnalytics.class);
+    private final ModerationDigest digest = new ModerationDigest(telegram, subscriptions, analytics, traffic, referrals);
 
     @Test
     void reportsCalendarDayAndChecksEachRecipientAgainBeforeSending() {
@@ -57,6 +60,7 @@ class ModerationDigestTest {
         when(subscriptions.claim(active, DAY, now, now)).thenReturn(Optional.of(123L));
         when(analytics.summary(from, to, MSK)).thenReturn(data(VideoMetrics.ZERO, List.of()));
         when(traffic.countVisits(from, to)).thenReturn(41L);
+        when(referrals.summary(from, to)).thenReturn(referralSummary());
         digest.dispatch(now);
         verify(subscriptions).claim(removed, DAY, now, now);
         verify(client).sendMessage(eq(123L), contains("Переходов по ссылкам за день — 41"),
@@ -81,6 +85,20 @@ class ModerationDigestTest {
         assertThat(digest.handle(1L, null, "/off", "")).isFalse();
         assertThat(digest.handle(1L, null, "/stats", "")).isFalse();
         verifyNoInteractions(telegram, subscriptions, analytics, traffic);
+    }
+
+    private ReferralAnalyticsDTO referralSummary() {
+        var counts = new ReferralAnalyticsDTO.Counts(9, 3, 1, 2, ReferralAnalyticsDTO.Money.of(1000, 50));
+        return new ReferralAnalyticsDTO(null, Instant.EPOCH, counts,
+                List.of(new ReferralAnalyticsDTO.ByRole("CREATOR", "CREATOR", counts)), List.of(), List.of(), null);
+    }
+
+    @Test
+    void sameDigestHidesFinancialAmountsUnlessSubscriptionAllowsThem() {
+        var summary = new ModerationDigest.Summary("Сводка", referralSummary());
+        assertThat(summary.text(false)).contains("Регистраций 9", "Первый ролик с начислением · 3", "Первое пополнение · 0")
+                .doesNotContain("$", "Комиссия", "Остаток");
+        assertThat(summary.text(true)).contains("Комиссия по начислениям 10,00 $", "Партнёрам 0,50 $", "Остаток Offer 9,50 $");
     }
 
     private VideoAnalyticsDTO data(VideoMetrics total, List<CampaignRow> campaigns) {

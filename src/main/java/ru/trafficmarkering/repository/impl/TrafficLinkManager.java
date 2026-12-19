@@ -43,6 +43,15 @@ class TrafficLinkManager implements GetterTrafficLinks, SaverTrafficLinks {
                            count(*) FILTER (WHERE role = 'CREATOR' AND returned_after_day) AS returned_creators,
                            count(*) FILTER (WHERE role = 'CUSTOMER' AND returned_after_day) AS returned_advertisers
                     FROM cohort GROUP BY code
+                ), referrals AS (
+                    SELECT c.code,
+                           count(*) FILTER (WHERE c.role = 'CREATOR') AS invited_creators,
+                           count(a.referral_id) FILTER (WHERE c.role = 'CREATOR') AS activated_creators,
+                           count(*) FILTER (WHERE c.role = 'CUSTOMER') AS invited_advertisers,
+                           count(a.referral_id) FILTER (WHERE c.role = 'CUSTOMER') AS activated_advertisers
+                    FROM cohort c JOIN users u ON u.id = c.user_id AND u.referred_by IS NOT NULL
+                    LEFT JOIN referral_activation a ON a.referral_id = c.user_id
+                    GROUP BY c.code
                 ), accounts AS (
                     SELECT c.code, count(DISTINCT c.user_id) AS connected
                     FROM cohort c JOIN social_account s USING (user_id)
@@ -81,6 +90,7 @@ class TrafficLinkManager implements GetterTrafficLinks, SaverTrafficLinks {
                 )
                 SELECT * FROM traffic_link l LEFT JOIN visits USING (code)
                     LEFT JOIN registrations USING (code) LEFT JOIN accounts USING (code)
+                    LEFT JOIN referrals USING (code)
                     LEFT JOIN authors USING (code) LEFT JOIN customers USING (code) LEFT JOIN received USING (code)
                 ORDER BY l.created_at DESC, l.code
                 """, (rs, row) -> new TrafficLinkDTO(
@@ -92,7 +102,9 @@ class TrafficLinkManager implements GetterTrafficLinks, SaverTrafficLinks {
                         rs.getLong("connected"), rs.getLong("took_offer"), rs.getLong("sent"), rs.getLong("accepted"),
                         rs.getLong("videos"), rs.getLong("approved_videos"), rs.getLong("video_views"),
                         rs.getLong("owners"), rs.getLong("running"), rs.getLong("campaigns"),
-                        rs.getLong("active_campaigns"), rs.getLong("campaign_videos"), rs.getLong("campaign_views")), null),
+                        rs.getLong("active_campaigns"), rs.getLong("campaign_videos"), rs.getLong("campaign_views"),
+                        rs.getLong("invited_creators"), rs.getLong("activated_creators"),
+                        rs.getLong("invited_advertisers"), rs.getLong("activated_advertisers")), null),
                 since == null ? null : Timestamp.from(since), method.name());
     }
 
