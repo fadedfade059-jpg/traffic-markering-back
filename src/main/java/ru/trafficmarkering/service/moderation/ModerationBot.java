@@ -65,6 +65,7 @@ public class ModerationBot {
     private final ModerationQueue queue;
     private final ModeratorRoster roster;
     private final ModerationProperties properties;
+    private final ModerationDigest digest;
     private final Map<Long, Boolean> seenUpdates = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, false) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Long, Boolean> eldest) {
@@ -79,7 +80,8 @@ public class ModerationBot {
     });
 
     public ModerationBot(ModerationTelegram telegram, ModerationQueue queue, ModeratorRoster roster,
-                         ModerationProperties properties) {
+                         ModerationProperties properties, ModerationDigest digest) {
+        this.digest = digest;
         this.properties = properties;
         this.telegram = telegram;
         this.queue = queue;
@@ -128,20 +130,25 @@ public class ModerationBot {
         }
         long chatId = chat.path("id").asLong();
         JsonNode from = message.path("from");
-        Optional<Moderator> found = access(from, chatId);
-        if (found.isEmpty()) {
-            deny(chatId, from);
-            return;
-        }
-        Moderator moderator = found.get();
         String text = message.path("text").asText("").strip();
         String command = "";
         if (text.startsWith("/")) {
             int space = text.indexOf(' ');
             command = (space < 0 ? text : text.substring(0, space)).toLowerCase(Locale.ROOT);
             command = command.contains("@") ? command.substring(0, command.indexOf('@')) : command;
+            if (chatId > 0 && chatId == from.path("id").asLong()
+                    && digest.handle(chatId, from.path("username").asText(null), command,
+                    space < 0 ? "" : text.substring(space + 1).strip())) {
+                return;
+            }
         }
 
+        Optional<Moderator> found = access(from, chatId);
+        if (found.isEmpty()) {
+            deny(chatId, from);
+            return;
+        }
+        Moderator moderator = found.get();
         if (command.isEmpty() && !text.isEmpty()) {
             JsonNode prompt = message.path("reply_to_message");
             if (prompt.path("text").asText("").startsWith(REDUCTION_PROMPT)) {
