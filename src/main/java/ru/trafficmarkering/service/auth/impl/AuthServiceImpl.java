@@ -62,7 +62,7 @@ class AuthServiceImpl implements AuthService {
         String email = User.normalizeEmail(request.getEmail());
         String name = request.getName().trim();
 
-        User user = userRepository.findByUsername(email).orElse(null);
+        User user = userRepository.findForRegistration(email).orElse(null);
         if (user != null && user.getVerifiedAt() != null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Пользователь с такой почтой уже зарегистрирован. Войдите по коду.");
@@ -103,9 +103,11 @@ class AuthServiceImpl implements AuthService {
         String email = User.normalizeEmail(rawEmail);
         String code = rawCode == null ? "" : rawCode.trim();
 
+        // Тот же порядок блокировок, что при регистрации: сначала пользователь, затем код.
+        var existing = userRepository.findForRegistration(email);
         consumeCode(email, code);
 
-        User user = userRepository.findByUsername(email)
+        User user = existing
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Аккаунт с этой почтой не найден. Зарегистрируйтесь."));
         if (user.getVerifiedAt() == null) {

@@ -122,7 +122,7 @@ class AuthServiceImplTest {
     void verifyReturnsTokenAndMarksCodeUsed() {
         LoginCode code = freshCode("123456");
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(code));
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(verifiedUser(Role.CREATOR)));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.of(verifiedUser(Role.CREATOR)));
         when(jwtTokenService.createToken(EMAIL, Role.CREATOR, "Аня")).thenReturn("jwt");
 
         AuthResponseDTO response = authService.verify(EMAIL, " 123456 ");
@@ -166,7 +166,7 @@ class AuthServiceImplTest {
     void verifyMarksFreshlyRegisteredUserAsVerified() {
         User user = User.builder().id(1L).username(EMAIL).name("Аня").role(Role.CUSTOMER).build();
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(freshCode("123456")));
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(user));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.of(user));
         when(jwtTokenService.createToken(EMAIL, Role.CUSTOMER, "Аня")).thenReturn("jwt");
 
         authService.verify(EMAIL, "123456");
@@ -177,7 +177,7 @@ class AuthServiceImplTest {
 
     @Test
     void registerCreatesUserWithProfileAndSendsCode() {
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.empty());
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
         authService.register(RegisterRequestDTO.builder().email(EMAIL).name(" Аня ").role(Role.CREATOR).build());
@@ -195,7 +195,7 @@ class AuthServiceImplTest {
     void registerRemembersPartnerWhoInvitedCustomer() {
         Partner partner = Partner.builder().id(5L).code("K7Q2M9XA").build();
         when(partnerService.findByCode(" k7q2m9xa ")).thenReturn(Optional.of(partner));
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.empty());
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
         UUID eventId = UUID.randomUUID();
@@ -213,7 +213,7 @@ class AuthServiceImplTest {
     void registerRemembersPartnerWhoInvitedCreator() {
         Partner partner = Partner.builder().id(5L).code("K7Q2M9XA").build();
         when(partnerService.findByCode("K7Q2M9XA")).thenReturn(Optional.of(partner));
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.empty());
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
         authService.register(RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CREATOR)
@@ -227,7 +227,7 @@ class AuthServiceImplTest {
 
     @Test
     void registerWithUnknownInvitationStillCreatesCustomer() {
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.empty());
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
         authService.register(RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CUSTOMER)
@@ -243,7 +243,7 @@ class AuthServiceImplTest {
     @Test
     void registerRejectsStaffEmailEvenIfUnverified() {
         User staff = User.builder().id(7L).username(EMAIL).name("Финансист").role(Role.FINANCE_MANAGER).build();
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(staff));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.of(staff));
 
         assertThatThrownBy(() -> authService.register(
                 RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CUSTOMER).build()))
@@ -256,7 +256,7 @@ class AuthServiceImplTest {
 
     @Test
     void registerRejectsVerifiedEmail() {
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(verifiedUser(Role.CUSTOMER)));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.of(verifiedUser(Role.CUSTOMER)));
 
         assertThatThrownBy(() -> authService.register(
                 RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CREATOR).build()))
@@ -269,7 +269,7 @@ class AuthServiceImplTest {
     @Test
     void registerOverwritesUnverifiedUser() {
         User stale = User.builder().id(1L).username(EMAIL).name("Кто-то").role(Role.CUSTOMER).build();
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(stale));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.of(stale));
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
         authService.register(RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CREATOR).build());
