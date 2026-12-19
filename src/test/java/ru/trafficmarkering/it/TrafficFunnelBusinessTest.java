@@ -51,9 +51,9 @@ class TrafficFunnelBusinessTest extends CreatorFlowSupport {
         assertThat(report.required("periodVisits").asInt()).isEqualTo(4);
         assertThat(report.toString()).doesNotContain(author.email(), advertiser.email(), "userId", "eventId");
         assertThat(funnel(report)).isEqualTo(new TrafficFunnel(
-                2, 1, 0, 0, 0, 0, 1, 2, 1, 1, 4, 2, 335, 1, 1, 2, 1, 4, 830));
+                2, 1, 0, 0, 0, 0, 1, 2, 1, 1, 4, 2, 335, 1, 1, 2, 1, 4, 830, 0, 0, 0, 0));
         assertThat(funnel(row(other, ""))).isEqualTo(new TrafficFunnel(
-                1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 500, 0, 0, 0, 0, 0, 0));
+                1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     }
 
     @Test
