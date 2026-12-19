@@ -9,5 +9,6 @@ CREATE TABLE traffic_registration (
     user_id BIGINT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
     role VARCHAR(32) NOT NULL CHECK (role IN ('CREATOR', 'CUSTOMER')),
     registered_at TIMESTAMPTZ NOT NULL,
+    via_telegram BOOLEAN NOT NULL,
     returned_after_day BOOLEAN NOT NULL DEFAULT FALSE
 );

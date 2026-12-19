@@ -16,6 +16,7 @@ public record TrafficLinkDTO(String code, String name, boolean enabled, Instant 
 
     /** Счётчики людей и объектов разделены. Знаменатель конверсии в регистрацию — periodVisits. */
     public record TrafficFunnel(long creatorRegistrations, long advertiserRegistrations,
+                                long telegramCreators, long telegramAdvertisers,
                                 long returnedCreators, long returnedAdvertisers,
                                 long creatorsWithAccounts, long creatorsWithApplications,
                                 long creatorsWithVideos, long creatorsWithApprovedVideos,
@@ -23,6 +24,6 @@ public record TrafficLinkDTO(String code, String name, boolean enabled, Instant 
                                 long advertisersWithCampaigns, long advertisersWithActiveCampaigns,
                                 long campaigns, long activeCampaigns, long campaignVideos, long campaignViews) {
         public static final TrafficFunnel EMPTY = new TrafficFunnel(
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 }

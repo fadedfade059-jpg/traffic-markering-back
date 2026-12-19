@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.service.auth.telegram.TelegramIdentity;
 
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -73,12 +74,13 @@ public class TrafficRegistrationStore {
         if (eventId == null || verifiedAt == null || !Role.selfRegistrable().contains(user.getRole())) {
             return;
         }
+        // Фиксируем способ при создании. Впоследствии пользователь Telegram может добавить почту.
         jdbc.update("""
-                INSERT INTO traffic_registration (event_id, user_id, role, registered_at)
-                SELECT event_id, ?, ?, ? FROM traffic_visit
+                INSERT INTO traffic_registration (event_id, user_id, role, registered_at, via_telegram)
+                SELECT event_id, ?, ?, ?, ? FROM traffic_visit
                 WHERE event_id = ? AND visited_at BETWEEN ? AND ?
                 ON CONFLICT DO NOTHING
-                """, user.getId(), user.getRole().name(), Timestamp.from(verifiedAt), eventId,
-                Timestamp.from(verifiedAt.minus(WINDOW)), Timestamp.from(verifiedAt));
+                """, user.getId(), user.getRole().name(), Timestamp.from(verifiedAt), TelegramIdentity.telegramOnly(user),
+                eventId, Timestamp.from(verifiedAt.minus(WINDOW)), Timestamp.from(verifiedAt));
     }
 }

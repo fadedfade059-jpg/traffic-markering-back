@@ -51,9 +51,9 @@ class TrafficFunnelBusinessTest extends CreatorFlowSupport {
         assertThat(report.required("periodVisits").asInt()).isEqualTo(4);
         assertThat(report.toString()).doesNotContain(author.email(), advertiser.email(), "userId", "eventId");
         assertThat(funnel(report)).isEqualTo(new TrafficFunnel(
-                2, 1, 0, 0, 1, 2, 1, 1, 4, 2, 335, 1, 1, 2, 1, 4, 830));
+                2, 1, 0, 0, 0, 0, 1, 2, 1, 1, 4, 2, 335, 1, 1, 2, 1, 4, 830));
         assertThat(funnel(row(other, ""))).isEqualTo(new TrafficFunnel(
-                1, 0, 0, 0, 0, 1, 1, 0, 1, 0, 500, 0, 0, 0, 0, 0, 0));
+                1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 500, 0, 0, 0, 0, 0, 0));
     }
 
     @Test
@@ -130,8 +130,8 @@ class TrafficFunnelBusinessTest extends CreatorFlowSupport {
         UUID eventId = click(source);
         jdbc.update("update traffic_visit set visited_at=now()-(? * interval '1 day') where event_id=?", daysAgo, eventId);
         jdbc.update("""
-                insert into traffic_registration (event_id, user_id, role, registered_at)
-                select ?, id, role, now() from users where id=?
+                insert into traffic_registration (event_id, user_id, role, registered_at, via_telegram)
+                select ?, id, role, now(), false from users where id=?
                 """, eventId, user.id());
     }
 

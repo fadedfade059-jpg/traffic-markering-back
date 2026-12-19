@@ -32,12 +32,14 @@ class TrafficLinkManager implements GetterTrafficLinks, SaverTrafficLinks {
                     SELECT code, count(*) AS total_visits, count(*) FILTER (WHERE visited_at >= since) AS period_visits
                     FROM traffic_visit CROSS JOIN bounds GROUP BY code
                 ), cohort AS (
-                    SELECT v.code, r.user_id, r.role, r.registered_at, r.returned_after_day
+                    SELECT v.code, r.user_id, r.role, r.registered_at, r.via_telegram, r.returned_after_day
                     FROM traffic_registration r JOIN traffic_visit v USING (event_id) CROSS JOIN bounds
                     WHERE v.visited_at >= since AND v.visited_at > now() - interval '12 months'
                 ), registrations AS (
                     SELECT code, count(*) FILTER (WHERE role = 'CREATOR') AS creators,
                            count(*) FILTER (WHERE role = 'CUSTOMER') AS advertisers,
+                           count(*) FILTER (WHERE role = 'CREATOR' AND via_telegram) AS tg_creators,
+                           count(*) FILTER (WHERE role = 'CUSTOMER' AND via_telegram) AS tg_advertisers,
                            count(*) FILTER (WHERE role = 'CREATOR' AND returned_after_day) AS returned_creators,
                            count(*) FILTER (WHERE role = 'CUSTOMER' AND returned_after_day) AS returned_advertisers
                     FROM cohort GROUP BY code
@@ -83,6 +85,7 @@ class TrafficLinkManager implements GetterTrafficLinks, SaverTrafficLinks {
                 rs.getString("code"), rs.getString("name"), rs.getBoolean("enabled"),
                 rs.getTimestamp("created_at").toInstant(), rs.getLong("total_visits"), rs.getLong("period_visits"),
                 new TrafficFunnel(rs.getLong("creators"), rs.getLong("advertisers"),
+                        rs.getLong("tg_creators"), rs.getLong("tg_advertisers"),
                         rs.getLong("returned_creators"), rs.getLong("returned_advertisers"),
                         rs.getLong("connected"), rs.getLong("took_offer"), rs.getLong("sent"), rs.getLong("accepted"),
                         rs.getLong("videos"), rs.getLong("approved_videos"), rs.getLong("video_views"),

@@ -26,7 +26,7 @@ class TrafficRegistrationBusinessTest extends BusinessTest {
         verifyEmail(email);
         assertThat(attribution(email)).containsExactly(eventId);
         assertThat(jdbc.queryForObject("""
-                SELECT r.role = 'CREATOR' AND r.registered_at = u.verified_at AND u.pending_traffic_event_id IS NULL
+                SELECT r.role = 'CREATOR' AND NOT r.via_telegram AND r.registered_at = u.verified_at AND u.pending_traffic_event_id IS NULL
                 FROM traffic_registration r JOIN users u ON u.id = r.user_id WHERE r.event_id = ?
                 """, Boolean.class, eventId)).isTrue();
 
@@ -65,8 +65,17 @@ class TrafficRegistrationBusinessTest extends BusinessTest {
         assertThat(telegram.webApp(launch, "cu", null, first.toString()).status()).isEqualTo("DONE");
         assertThat(telegram.webApp(launch, "cr", null, second.toString()).status()).isEqualTo("DONE");
         assertThat(attribution("tg:" + telegramId)).containsExactly(first);
-        assertThat(jdbc.queryForObject("SELECT role FROM traffic_registration WHERE event_id = ?", String.class, first))
+        assertThat(jdbc.queryForObject("SELECT role FROM traffic_registration WHERE via_telegram AND event_id = ?", String.class, first))
                 .isEqualTo("CUSTOMER");
+        String source = jdbc.queryForObject("SELECT code FROM traffic_visit WHERE event_id = ?", String.class, first);
+        for (var link : getAs(superAdmin(), "/api/admin/traffic-links").andExpect(status().isOk()).json()) {
+            if (link.required("code").asText().equals(source)) {
+                assertThat(link.required("funnel").required("telegramAdvertisers").asInt()).isOne();
+                assertThat(link.required("funnel").required("telegramCreators").asInt()).isZero();
+                return;
+            }
+        }
+        throw new AssertionError("Нет ссылки Telegram");
     }
 
     private UUID visit() {
