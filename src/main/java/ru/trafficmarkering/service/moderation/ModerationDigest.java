@@ -81,7 +81,9 @@ public class ModerationDigest {
             try {
                 boolean ok = secret.matches("[a-f0-9]{32}") && subscriptions.open(hash(secret), chat, label);
                 if (!ok) {
-                    reply(chat, "Ссылка устарела или уже использована. Запросите новую в «Аналитике».");
+                    reply(chat, subscriptions.subscribed(chat)
+                            ? "Этот чат уже получает сводку. Новая привязка не создана. Для смены подписки — /digest_off."
+                            : "Ссылка устарела или уже использована. Запросите новую в «Аналитике».");
                 } else if (subscriptions.subscribed(chat)) {
                     connected(chat);
                 } else {

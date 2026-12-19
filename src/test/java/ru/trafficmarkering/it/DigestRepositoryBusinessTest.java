@@ -117,9 +117,13 @@ class DigestRepositoryBusinessTest extends BusinessTest {
         assertThat(subscriptions.confirm(other, subscriptions.status(other, "bot").pendingId())).isTrue();
         assertThat(subscriptions.connectLinked(chat, label)).isFalse();
         assertThat(subscriptions.invite(owner, hash, tomorrow)).isTrue();
-        assertThat(subscriptions.open(hash, chat, label)).isTrue();
+        assertThat(subscriptions.open(hash, chat, label)).isFalse();
         assertThat(subscriptions.recipient(owner)).isEmpty();
+        assertThat(subscriptions.status(owner, "bot").pendingId()).isNull();
         assertThat(subscriptions.recipient(other)).contains(chat);
+        // Ошибочное открытие в занятом чате не расходует приглашение.
+        assertThat(subscriptions.open(hash, chat + 2, "free")).isTrue();
+        assertThat(subscriptions.status(owner, "bot").pendingRecipient()).isEqualTo("free");
     }
 
     private long linkedUser(Role role, long telegramId) {

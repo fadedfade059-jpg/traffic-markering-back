@@ -81,10 +81,12 @@ public class DigestRepository {
                         confirmed_at = case when sp.telegram_linked_at is not null then now() end,
                         expires_at = case when sp.telegram_linked_at is null then d.expires_at end
                     from users u left join studio_profile sp on sp.user_id = u.id and sp.telegram_id = :chat
-                        and not exists (select 1 from moderation_digest existing
-                                        where existing.telegram_id = :chat and existing.confirmed_at is not null)
                     where u.id = d.user_id and u.role in ('ADMIN', 'SUPER_ADMIN')
                         and d.invite_hash = :hash and d.expires_at > now()
+                        -- Проверяем саму подписку, а не только возможность автоподтверждения.
+                        -- Занятый чат не должен стать вторым ожидающим получателем.
+                        and not exists (select 1 from moderation_digest existing
+                                        where existing.telegram_id = :chat and existing.confirmed_at is not null)
                     """).param("chat", chat).param("label", label).param("hash", hash).update() == 1;
         } catch (DuplicateKeyException conflict) {
             // Другой администратор одновременно подтвердил этот чат. Не изменяем его подписку.

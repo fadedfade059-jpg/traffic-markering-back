@@ -97,9 +97,12 @@ class ModerationDigestBusinessTest extends BusinessTest {
         String current = pending(admin);
         postAs(admin, null, CONFIRM, stale).andExpect(status().isConflict());
         postAs(admin, null, CONFIRM, current).andExpect(status().isOk());
-        String conflict = pending(other);
-        postAs(other, null, CONFIRM, conflict).andExpect(status().isConflict());
+        webhook(chat, start(other));
+        verify(client, timeout(5000)).sendMessage(eq(chat), contains("Новая привязка не создана"), any(), isNull());
+        verify(client, never()).sendMessage(eq(chat), contains("Сводка подключена"), any(), isNull());
+        assertThat(read(getAs(other, API)).path("pendingId").asText("")).isEmpty();
         deleteAs(admin, API).andExpect(status().isNoContent());
+        String conflict = pending(other);
         jdbc.update("update moderation_digest set expires_at = now() - interval '1 minute' where telegram_id = ?", chat);
         postAs(other, null, CONFIRM, conflict).andExpect(status().isConflict());
         assertThat(read(getAs(other, API)).path("pendingId").asText("")).isEmpty();
@@ -107,6 +110,19 @@ class ModerationDigestBusinessTest extends BusinessTest {
         verify(client, never()).sendMessage(eq(chat), contains("Offer ·"), any(), isNull());
         when(telegram.username()).thenReturn(null);
         postAs(admin, null, API + "/start").andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void simultaneousPendingInvitesOnlyAllowOneOwnerToConfirm() {
+        String first = staff(Role.ADMIN);
+        String second = staff(Role.ADMIN);
+        String firstId = pending(first);
+        String secondId = pending(second);
+        postAs(first, null, CONFIRM, firstId).andExpect(status().isOk());
+        postAs(second, null, CONFIRM, secondId).andExpect(status().isConflict());
+        assertThat(read(getAs(second, API)).path("recipient").asText("")).isEmpty();
+        deleteAs(first, API).andExpect(status().isNoContent());
+        deleteAs(second, API).andExpect(status().isNoContent());
     }
 
     @Test
