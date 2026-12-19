@@ -98,6 +98,20 @@ class PayoutAlertsTest {
     }
 
     @Test
+    void reminderUsesVideoApprovalEvenWhenWithdrawalWasJustSubmitted() {
+        db.update("update transfer set payout_approved_at = ?", Timestamp.from(CREATED.minusSeconds(144 * 3600)));
+        alerts.dispatch(at(0));
+        alerts.dispatch(at(23 * 3600L));
+        alerts.dispatch(at(24 * 3600L));
+        var text = ArgumentCaptor.forClass(String.class);
+        verify(client, times(3)).sendMessage(eq(101L), text.capture(), any(), isNull());
+        assertThat(text.getAllValues()).satisfiesExactly(
+                s -> assertThat(s).contains("суток", "Подана: 27.03.2026", "Одобрение ролика: 21.03.2026", "Срок: 28.03.2026"),
+                s -> assertThat(s).contains("час"),
+                s -> assertThat(s).contains("Срок выплаты истёк"));
+    }
+
+    @Test
     void sendsOnlyCurrentReminderAtEachThresholdWithoutClosingPayout() {
         for (long hours : new long[]{0, 144, 167, 168}) {
             if (hours > 0) {

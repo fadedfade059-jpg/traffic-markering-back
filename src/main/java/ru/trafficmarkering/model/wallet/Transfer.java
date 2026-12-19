@@ -47,6 +47,9 @@ public class Transfer {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @jakarta.persistence.Transient
+    private boolean trial;
+
     @ToString.Exclude
     @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "transaction_id", nullable = false, unique = true)
@@ -83,9 +86,16 @@ public class Transfer {
     @Column(name = "claimed_at")
     private Instant claimedAt;
 
+    /** Самая ранняя проверка среди роликов, из которых собрана сумма этой выплаты. */
+    @Column(name = "payout_approved_at", updatable = false)
+    private Instant payoutApprovedAt;
+
     public Instant payoutDueAt() {
-        return transaction != null && transaction.getType() == WalletTransactionType.PAYOUT
-                && transaction.getCreatedAt() != null ? transaction.getCreatedAt().plusSeconds(7 * 86400L) : null;
+        if (transaction == null || transaction.getType() != WalletTransactionType.PAYOUT) {
+            return null;
+        }
+        Instant start = payoutApprovedAt != null ? payoutApprovedAt : transaction.getCreatedAt();
+        return start == null ? null : start.plusSeconds(7 * 86400L);
     }
 
     @Column(name = "finance_comment", columnDefinition = "TEXT")

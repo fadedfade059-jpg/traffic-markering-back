@@ -37,11 +37,11 @@ public class PayoutAlerts {
     // статус заявки, роль и текущую привязку. После простоя нужна лишь актуальная стадия.
     private static final String CLAIM = """
             with pending as (
-                select w.id as transaction_id, a.user_id as creator_id, w.public_id, w.created_at, t.network,
+                select w.id as transaction_id, a.user_id as creator_id, w.public_id, w.created_at, t.payout_approved_at, t.network,
                        abs(w.amount_kopecks) as gross, t.commission_kopecks, t.network_fee_kopecks,
-                       case when w.created_at + interval '168 hours' <= :now then 3
-                            when w.created_at + interval '167 hours' <= :now then 2
-                            when w.created_at + interval '144 hours' <= :now then 1
+                       case when coalesce(t.payout_approved_at, w.created_at) + interval '168 hours' <= :now then 3
+                            when coalesce(t.payout_approved_at, w.created_at) + interval '167 hours' <= :now then 2
+                            when coalesce(t.payout_approved_at, w.created_at) + interval '144 hours' <= :now then 1
                             else 0 end as stage
                 from wallet_transaction w join transfer t on t.transaction_id = w.id join wallet a on a.id = w.wallet_id
                 where w.type = 'PAYOUT' and w.status = 'PENDING'
@@ -96,6 +96,7 @@ public class PayoutAlerts {
                                 rs.getLong("telegram_id"), rs.getString("public_id"), rs.getString("network"),
                                 Transfer.payoutNetKopecks(rs.getLong("gross"), rs.getLong("commission_kopecks"),
                                         rs.getLong("network_fee_kopecks")), rs.getTimestamp("created_at").toInstant(),
+                                rs.getTimestamp("payout_approved_at") == null ? null : rs.getTimestamp("payout_approved_at").toInstant(),
                                 rs.getInt("stage"), rs.getInt("attempts")))
                         .optional().orElse(null);
                 if (alert == null) {
@@ -127,8 +128,8 @@ public class PayoutAlerts {
         }
     }
 
-    private record Alert(long transactionId, long userId, long chat, String publicId, String network,
-                         long net, Instant created, int stage, int attempts) {
+    record Alert(long transactionId, long userId, long chat, String publicId, String network,
+                         long net, Instant created, Instant approved, int stage, int attempts) {
         String text() {
             String title = switch (stage) {
                 case 0 -> "Новая заявка на выплату";
@@ -139,7 +140,8 @@ public class PayoutAlerts {
             return "<b>" + title + "</b> · <code>" + escape(publicId) + "</code>"
                     + "\nК переводу: <b>" + MoneyUtil.kopecksToString(net).replace('.', ',') + " USDT</b> · " + escape(network)
                     + "\nПодана: " + MOSCOW.format(created) + " МСК"
-                    + "\nСрок: " + MOSCOW.format(created.plus(Duration.ofDays(7))) + " МСК";
+                    + (approved == null ? "" : "\nОдобрение ролика: " + MOSCOW.format(approved) + " МСК")
+                    + "\nСрок: " + MOSCOW.format((approved == null ? created : approved).plus(Duration.ofDays(7))) + " МСК";
         }
     }
 }

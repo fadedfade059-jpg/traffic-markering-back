@@ -26,6 +26,8 @@ public record OperationRowDTO(
         Long claimedById,
         String claimedByName,
         String claimedAt,
+        boolean trial,
+        @Schema(description = "Самое раннее одобрение ролика в выплате, ISO-8601") String approvedAt,
         @Schema(description = "Крайний срок отправки выплаты креатору, ISO-8601") String dueAt
 ) {
     public static OperationRowDTO from(WalletTransaction transaction, Transfer transfer) {
@@ -55,6 +57,8 @@ public record OperationRowDTO(
                 claimedBy != null ? claimedBy.getId() : null,
                 claimedBy != null ? claimedBy.getName() : null,
                 payout != null && payout.getClaimedAt() != null ? payout.getClaimedAt().toString() : null,
+                payout != null && payout.isTrial(),
+                payout != null && payout.getPayoutApprovedAt() != null ? payout.getPayoutApprovedAt().toString() : null,
                 dueAt != null ? dueAt.toString() : null);
     }
 }
