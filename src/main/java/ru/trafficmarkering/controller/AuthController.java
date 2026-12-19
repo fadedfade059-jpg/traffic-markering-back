@@ -93,8 +93,9 @@ public class AuthController {
     public ResponseEntity<TelegramAuthStartDTO> telegramStart(
             @Valid @RequestBody(required = false) TelegramAuthStartRequestDTO request,
             @RequestHeader(value = HttpHeaders.USER_AGENT, required = false) String userAgent) {
-        TelegramAuthStartRequestDTO body = request == null ? new TelegramAuthStartRequestDTO(null, null) : request;
-        return ResponseEntity.ok(telegramAuthService.start(body.role(), body.referralCode(), describeClient(userAgent)));
+        TelegramAuthStartRequestDTO body = request == null ? new TelegramAuthStartRequestDTO(null, null, null) : request;
+        return ResponseEntity.ok(telegramAuthService.start(body.role(), body.referralCode(),
+                describeClient(userAgent), body.trafficEventId()));
     }
 
     @Operation(summary = "Вход из мини-приложения Telegram",
@@ -103,7 +104,7 @@ public class AuthController {
     @PostMapping("/telegram/webapp")
     public ResponseEntity<TelegramWebAppDTO> telegramWebApp(@Valid @RequestBody TelegramWebAppRequestDTO request) {
         return ResponseEntity.ok(telegramAuthService.webApp(telegramInitData.verify(request.initData()),
-                request.action(), request.referralCode()));
+                request.action(), request.referralCode(), request.trafficEventId()));
     }
 
     @Operation(summary = "Вход через Telegram: результат",

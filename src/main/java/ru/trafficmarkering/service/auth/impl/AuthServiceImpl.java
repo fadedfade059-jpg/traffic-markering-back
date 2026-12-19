@@ -14,6 +14,7 @@ import ru.trafficmarkering.model.LoginCode;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.repository.LoginCodeStore;
+import ru.trafficmarkering.repository.TrafficRegistrationStore;
 import ru.trafficmarkering.repository.UserRepository;
 import ru.trafficmarkering.service.auth.AuthService;
 import ru.trafficmarkering.service.auth.CurrentUserService;
@@ -48,6 +49,7 @@ class AuthServiceImpl implements AuthService {
     private final AccountProvisioningService accountProvisioningService;
     private final PartnerService partnerService;
     private final FileStorage fileStorage;
+    private final TrafficRegistrationStore registrations;
 
     @Override
     @Transactional
@@ -74,6 +76,7 @@ class AuthServiceImpl implements AuthService {
         }
         user.setName(name);
         user.setRole(role);
+        user.setPendingTrafficEventId(TrafficRegistrationStore.parseEvent(request.getTrafficEventId()));
         user.setReferredBy(role == Role.CUSTOMER
                 ? partnerService.findByCode(request.getReferralCode()).orElse(null)
                 : null);
@@ -107,6 +110,8 @@ class AuthServiceImpl implements AuthService {
                         "Аккаунт с этой почтой не найден. Зарегистрируйтесь."));
         if (user.getVerifiedAt() == null) {
             user.setVerifiedAt(Instant.now());
+            registrations.record(user, user.getPendingTrafficEventId());
+            user.setPendingTrafficEventId(null);
             user = userRepository.save(user);
         }
 

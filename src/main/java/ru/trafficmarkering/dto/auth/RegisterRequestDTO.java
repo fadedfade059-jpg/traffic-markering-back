@@ -40,4 +40,7 @@ public class RegisterRequestDTO {
     @Schema(description = "Код приглашения партнёра из ссылки; неизвестный код не мешает регистрации",
             example = "K7Q2M9XA")
     private String referralCode;
+
+    @Schema(description = "UUID перехода по ссылке источника. Учитывается только для новой учётки в течение 30 дней")
+    private String trafficEventId;
 }

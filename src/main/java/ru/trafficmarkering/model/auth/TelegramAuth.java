@@ -14,6 +14,7 @@ import lombok.Setter;
 import ru.trafficmarkering.model.Role;
 
 import java.time.Instant;
+import java.util.UUID;
 
 @Entity
 @Table(name = "telegram_auth")
@@ -46,6 +47,9 @@ public class TelegramAuth {
 
     @Column(name = "referral_code", length = 64)
     private String referralCode;
+
+    @Column(name = "traffic_event_id")
+    private UUID trafficEventId;
 
     @Column(name = "telegram_id")
     private Long telegramId;

@@ -1,5 +1,6 @@
 package ru.trafficmarkering.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -24,6 +25,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Entity
@@ -52,6 +54,11 @@ public class User {
 
     @Column(name = "verified_at")
     private Instant verifiedAt;
+
+    @JsonIgnore
+    @ToString.Exclude
+    @Column(name = "pending_traffic_event_id")
+    private UUID pendingTrafficEventId;
 
     /** Ключ аватарки в хранилище; null — аватарки нет, в кабинете показывается буква имени. */
     @Column(name = "avatar_key")

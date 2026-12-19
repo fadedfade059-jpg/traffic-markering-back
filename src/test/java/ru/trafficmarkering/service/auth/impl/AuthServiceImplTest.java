@@ -14,6 +14,7 @@ import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.partner.Partner;
 import ru.trafficmarkering.repository.LoginCodeStore;
+import ru.trafficmarkering.repository.TrafficRegistrationStore;
 import ru.trafficmarkering.repository.UserRepository;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.auth.JwtTokenService;
@@ -24,6 +25,7 @@ import ru.trafficmarkering.service.user.AccountProvisioningService;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -59,7 +61,7 @@ class AuthServiceImplTest {
         partnerService = mock(PartnerService.class);
         authService = new AuthServiceImpl(userRepository, loginCodeStore, emailService, jwtTokenService,
                 currentUserService, accountProvisioningService, partnerService,
-                mock(ru.trafficmarkering.service.storage.FileStorage.class));
+                mock(ru.trafficmarkering.service.storage.FileStorage.class), mock(TrafficRegistrationStore.class));
         when(partnerService.findByCode(any())).thenReturn(Optional.empty());
         when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
         when(loginCodeStore.save(any(LoginCode.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -196,12 +198,14 @@ class AuthServiceImplTest {
         when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
+        UUID eventId = UUID.randomUUID();
         authService.register(RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CUSTOMER)
-                .referralCode(" k7q2m9xa ").build());
+                .referralCode(" k7q2m9xa ").trafficEventId(eventId.toString()).build());
 
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(saved.capture());
         assertThat(saved.getValue().getReferredBy()).isSameAs(partner);
+        assertThat(saved.getValue().getPendingTrafficEventId()).isEqualTo(eventId);
     }
 
     @Test
