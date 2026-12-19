@@ -56,6 +56,15 @@ class AdminPayoutTrialBusinessTest extends BusinessTest {
     }
 
     @Test
+    void testNotificationFollowsThePayoutOnlyBinding() {
+        jdbc.update("insert into payout_chat_binding(user_id,telegram_id) values (?,?)", adminId, chat + 1);
+        create("TON", 8650);
+        new PayoutTrialAlerts(jdbc, telegram).dispatch();
+        verify(client).sendMessage(eq(chat + 1), contains("ТЕСТ"), any(), any());
+        verify(client, never()).sendMessage(eq(chat), anyString(), any(), any());
+    }
+
+    @Test
     void privateTrialCanSimulateAllThreeRemindersWithoutAdvancingTheSubmissionDate() {
         var notices = new PayoutTrialAlerts(jdbc, telegram);
         var code = create("TON", 8650);

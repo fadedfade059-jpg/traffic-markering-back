@@ -62,6 +62,104 @@ class PayoutBotBusinessTest extends BusinessTest {
         jdbc.update("update wallet_transaction set created_at = now() - interval '6 days' where public_id = ?", id);
     }
 
+    private static final String LINK = "/api/finance/payout-bot/link";
+    private static final String CONFIRM = "/api/finance/payout-bot/confirm";
+
+    private String invite(String token) {
+        return postAs(token, null, LINK).andExpect(status().isOk()).json().required("start").asText();
+    }
+
+    private void startChat(long target, String command) {
+        bot.handle(json.valueToTree(Map.of("message", Map.of("message_id", 9, "text", "/start " + command,
+                "chat", Map.of("id", target, "type", "private"), "from", Map.of("id", target)))));
+    }
+
+    private String openChat(long target, String start) {
+        clearInvocations(client);
+        startChat(target, start);
+        var text = ArgumentCaptor.forClass(String.class);
+        verify(client).sendMessage(eq(target), text.capture(), any(), any());
+        var matcher = java.util.regex.Pattern.compile("<code>([0-9]{8})</code>").matcher(text.getValue());
+        assertThat(matcher.find()).isTrue();
+        return matcher.group(1);
+    }
+
+    @Test
+    void connectModerationBotWithoutChangingAnotherAccountsOnlyTelegramLogin() {
+        when(telegram.username()).thenReturn("moderation_test_bot");
+        String admin = staff(Role.ADMIN);
+        long adminId = getAs(admin, "/api/auth/me").json().required("id").asLong();
+        long owner = getAs(creator, "/api/auth/me").json().required("id").asLong();
+        long otherChat = chat + 1;
+        jdbc.update("""
+                insert into studio_profile (user_id, telegram_id, telegram_linked_at)
+                values (?, ?, now()) on conflict (user_id) do update set
+                telegram_id = excluded.telegram_id, telegram_linked_at = excluded.telegram_linked_at
+                """, owner, otherChat);
+        postAs(creator, null, LINK).andExpect(status().isForbidden());
+        String start = invite(admin);
+        assertThat(start).matches("paylink_[a-f0-9]{32}");
+        String code = openChat(otherChat, start);
+        assertThat(desk.finance(otherChat)).isEmpty();
+        getAs(admin, "/api/finance/payout-bot").andExpect(status().isOk(),
+                org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.awaitingCode").value(true));
+        postAs(finance, Map.of("code", code), CONFIRM).andExpect(status().isConflict());
+        postAs(admin, Map.of("code", "00000000"), CONFIRM).andExpect(status().isBadRequest());
+        assertThat(desk.finance(otherChat)).isEmpty();
+        postAs(admin, Map.of("code", code), CONFIRM).andExpect(status().isOk());
+        postAs(admin, Map.of("code", code), CONFIRM).andExpect(status().isConflict());
+        assertThat(desk.actor(otherChat).getId()).isEqualTo(adminId);
+        assertThat(jdbc.queryForObject("select user_id from studio_profile where telegram_id = ?",
+                Long.class, otherChat)).isEqualTo(owner);
+        // Личная выплата владельца Telegram исключена и при прямом вызове кнопки.
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> desk.take(otherChat, id))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(operation().at("/transfer/claimedById").isMissingNode()
+                || operation().at("/transfer/claimedById").isNull()).isTrue();
+        deleteAs(admin, LINK).andExpect(status().isOk());
+        assertThat(desk.finance(otherChat)).isEmpty();
+        assertThat(jdbc.queryForObject("select user_id from studio_profile where telegram_id = ?",
+                Long.class, otherChat)).isEqualTo(owner);
+    }
+
+    @Test
+    void newChatCanUseReceiptsButDisconnectRevokesPromptsAndDoesNotRestoreTheOldChat() {
+        when(telegram.username()).thenReturn("moderation_test_bot");
+        jdbc.update("update studio_profile set telegram_id = ? where user_id = ?", chat + 2, managerId);
+        deleteAs(finance, LINK).andExpect(status().isOk());
+        assertThat(desk.finance(chat + 2)).isEmpty();
+        String code = openChat(chat, invite(finance));
+        postAs(finance, Map.of("code", code), CONFIRM).andExpect(status().isOk());
+        clearInvocations(client);
+        String confirmation = prepareConfirmation("/payouts");
+        deleteAs(finance, LINK).andExpect(status().isOk());
+        callback(chat, confirmation);
+        assertThat(operation().at("/transaction/status").asText()).isEqualTo("PENDING");
+        assertThat(desk.finance(chat + 2)).isEmpty();
+        assertThat(desk.finance(chat)).isEmpty();
+    }
+
+    @Test
+    void payoutLinkIsSingleUseTimeLimitedAndCannotTakeAnotherStaffChat() {
+        when(telegram.username()).thenReturn("moderation_test_bot");
+        String admin = staff(Role.ADMIN);
+        String start = invite(admin);
+        startChat(chat, start);
+        verify(client).sendMessage(eq(chat), contains("другим сотрудником"), any(), any());
+        assertThat(desk.actor(chat).getId()).isEqualTo(managerId);
+        String pin = openChat(chat + 1, start);
+        startChat(chat + 2, start);
+        verify(client).sendMessage(eq(chat + 2), contains("недействительны"), any(), any());
+        for (int i = 0; i < 5; i++) {
+            postAs(admin, Map.of("code", "00000000"), CONFIRM).andExpect(status().isBadRequest());
+        }
+        postAs(admin, Map.of("code", pin), CONFIRM).andExpect(status().isConflict());
+        String expired = openChat(chat + 1, invite(admin));
+        jdbc.update("update payout_chat_challenge set expires_at = now() - interval '1 minute' where telegram_id = ?", chat + 1);
+        postAs(admin, Map.of("code", expired), CONFIRM).andExpect(status().isConflict());
+        assertThat(desk.finance(chat + 1)).isEmpty();
+    }
+
     @Test
     void noTrialOutsideDevelopmentEvenWithFinanceRights() {
         getAs(finance, "/api/finance/payout-bot").andExpect(status().isOk(),

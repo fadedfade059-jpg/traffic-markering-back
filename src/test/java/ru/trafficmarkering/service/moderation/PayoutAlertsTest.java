@@ -67,6 +67,17 @@ class PayoutAlertsTest {
     }
 
     @Test
+    void explicitChatReplacesLegacyAlertsAndCannotReceiveItsLoginOwnersPayout() {
+        db.update("insert into payout_chat_binding(user_id,telegram_id) values (?, 102)", manager);
+        alerts.dispatch(at(0));
+        verifyNoInteractions(client);
+        db.update("update payout_chat_binding set telegram_id = 111 where user_id = ?", manager);
+        alerts.dispatch(at(1));
+        verify(client).sendMessage(eq(111L), anyString(), any(), any());
+        verify(client, never()).sendMessage(eq(101L), anyString(), any(), any());
+    }
+
+    @Test
     void onlyVerifiedPrivateFinanceAccountsReceiveAmountAndNavigation() {
         long boss = user("SUPER_ADMIN", 103, true);
         long admin = user("ADMIN", 104, true);
