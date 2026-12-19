@@ -20,17 +20,14 @@ class ReferralAnalyticsBusinessTest extends CustomerMoneySupport {
         String partner = customer();
         String code = postAs(partner, null, "/api/partner").andExpect(status().isOk()).json().required("code").asText();
         String name = "Партнёр Северный";
-        String invited = register(uniqueEmail("referral-private"), name, Role.CUSTOMER, code);
-        long userId = meId(invited);
-        String source = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-        String label = "Промо " + source;
+        String label = "Промо " + UUID.randomUUID();
+        String source = postAs(superAdmin(), Map.of("name", label), "/api/admin/traffic-links")
+                .andExpect(status().isCreated()).json().required("code").asText();
         UUID event = UUID.randomUUID();
-        jdbc.update("INSERT INTO traffic_link (code,name,name_key) VALUES (?,?,?)", source, label, source);
-        jdbc.update("INSERT INTO traffic_visit (event_id,code) VALUES (?,?)", event, source);
-        jdbc.update("""
-                INSERT INTO traffic_registration(event_id,user_id,role,registered_at,via_telegram)
-                VALUES (?,?,'CUSTOMER',now(),false)
-                """, event, userId);
+        postAs(null, Map.of("eventId", event), "/api/public/traffic-links/{code}/visit", source)
+                .andExpect(status().isNoContent());
+        String invited = register(uniqueEmail("referral-private"), name, Role.CUSTOMER, code, event);
+        long userId = meId(invited);
         assertThat(counts(admin, label).required("activated").asInt()).isZero();
 
         for (int i = 0; i < 2; i++) {
