@@ -65,9 +65,11 @@ class TrafficLinkManager implements GetterTrafficLinks, SaverTrafficLinks {
                 ), offers AS (
                     SELECT c.code, o.id, o.customer_id, o.status = 'ACTIVE' AS active
                     FROM cohort c JOIN campaign o ON o.customer_id = c.user_id
-                    WHERE c.role = 'CUSTOMER' AND o.created_at >= c.registered_at
+                    -- Учитываем текущего владельца. Переданный оффер мог быть создан
+                    -- до его регистрации. Передача возможна только до первого отклика.
+                    WHERE c.role = 'CUSTOMER'
                 ), customers AS (
-                    SELECT code, count(DISTINCT customer_id) AS created,
+                    SELECT code, count(DISTINCT customer_id) AS owners,
                            count(DISTINCT customer_id) FILTER (WHERE active) AS running,
                            count(*) AS campaigns, count(*) FILTER (WHERE active) AS active_campaigns
                     FROM offers GROUP BY code
@@ -89,7 +91,7 @@ class TrafficLinkManager implements GetterTrafficLinks, SaverTrafficLinks {
                         rs.getLong("returned_creators"), rs.getLong("returned_advertisers"),
                         rs.getLong("connected"), rs.getLong("took_offer"), rs.getLong("sent"), rs.getLong("accepted"),
                         rs.getLong("videos"), rs.getLong("approved_videos"), rs.getLong("video_views"),
-                        rs.getLong("created"), rs.getLong("running"), rs.getLong("campaigns"),
+                        rs.getLong("owners"), rs.getLong("running"), rs.getLong("campaigns"),
                         rs.getLong("active_campaigns"), rs.getLong("campaign_videos"), rs.getLong("campaign_views")), null),
                 since == null ? null : Timestamp.from(since), method.name());
     }

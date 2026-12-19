@@ -136,6 +136,41 @@ class VideoAnalyticsBusinessTest extends CreatorFlowSupport {
                 .satisfies(row -> assertThat(row.metrics().submitted()).isEqualTo(2));
     }
 
+    @Test
+    void localMidnightSplitsVolumesButNotDistinctAuthorsAndNeverDiscountsAccruedAmountsTwice() {
+        ZoneId zone = ZoneId.of("Europe/Moscow");
+        LocalDate day = LocalDate.now(zone).minusDays(22);
+        Instant start = day.atStartOfDay(zone).toInstant();
+        Instant midnight = day.plusDays(1).atStartOfDay(zone).toInstant();
+        Instant end = day.plusDays(2).atStartOfDay(zone).toInstant();
+        VideoAnalyticsDTO before = analytics.summary(start, end, zone);
+        UUID campaign = launchCampaign(fundedCustomer(FUNDS));
+        Actor author = newCreator();
+        UUID first = submittedApplication(author, campaign);
+        UUID second = submittedApplication(author, campaign);
+        jdbc.update("""
+                update application set status = 'APPROVED', submitted_at = ?, views = 1700000000,
+                    accrued_kopecks = 701 where id = ?
+                """, Timestamp.from(midnight.minusNanos(1000)), first);
+        jdbc.update("""
+                update application set status = 'COMPLETED', submitted_at = ?, views = 1500000000,
+                    payout_reduction_percent = 50, payout_reduction_reason = 'Частичное выполнение',
+                    accrued_kopecks = 302 where id = ?
+                """, Timestamp.from(midnight), second);
+
+        VideoAnalyticsDTO after = analytics.summary(start, end, zone);
+        assertThat(after.points()).hasSize(2);
+        assertThat(after.points().get(0).metrics().views() - before.points().get(0).metrics().views())
+                .isEqualTo(1_700_000_000L);
+        assertThat(after.points().get(1).metrics().views() - before.points().get(1).metrics().views())
+                .isEqualTo(1_500_000_000L);
+        assertThat(after.total().creators() - before.total().creators()).isOne();
+        assertThat(after.total().accruedKopecks() - before.total().accruedKopecks()).isEqualTo(1003L);
+        assertThat(after.campaigns()).filteredOn(row -> row.campaignId().equals(campaign)).singleElement()
+                .satisfies(row -> assertThat(row.metrics()).isEqualTo(
+                        new VideoMetrics(2, 1, 0, 2, 1, 0, 3_200_000_000L, 3_200_000_000L, 1003L)));
+    }
+
     private VideoMetrics campaignMetrics(JsonNode report, UUID id) {
         return json.convertValue(row(report, "campaigns", "campaignId", id.toString()).required("metrics"),
                 VideoMetrics.class);

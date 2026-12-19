@@ -57,6 +57,32 @@ class TrafficFunnelBusinessTest extends CreatorFlowSupport {
     }
 
     @Test
+    void transferredOfferAndItsVideosBelongOnlyToTheCurrentOwnersSource() {
+        String previousSource = create();
+        String newSource = create();
+        Actor owner = fundedCustomer(FUNDS);
+        track(previousSource, owner, 1);
+        UUID campaign = launchCampaign(owner);
+        Actor recipient = fundedCustomer(FUNDS);
+        track(newSource, recipient, 0);
+        assertThat(funnel(row(previousSource, "")).campaigns()).isOne();
+        postAs(superAdmin(), Map.of("userId", recipient.id(), "budgetKopecks", BUDGET),
+                "/api/superadmin/campaigns/{id}/transfer", campaign).andExpect(status().isOk());
+        video(newCreator(), campaign, "APPROVED", 412);
+
+        TrafficFunnel previous = funnel(row(previousSource, ""));
+        assertThat(previous.advertisersWithCampaigns()).isZero();
+        assertThat(previous.campaignVideos()).isZero();
+        assertThat(previous.campaignViews()).isZero();
+        TrafficFunnel current = funnel(row(newSource, "?days=7"));
+        assertThat(current.advertisersWithCampaigns()).isOne();
+        assertThat(current.advertisersWithActiveCampaigns()).isOne();
+        assertThat(current.campaigns()).isOne();
+        assertThat(current.campaignVideos()).isOne();
+        assertThat(current.campaignViews()).isEqualTo(412L);
+    }
+
+    @Test
     void usesClickDateEvenWhenRegistrationAndVideoAreRecentAndLinkIsPaused() {
         String source = create();
         Actor author = newCreator();
