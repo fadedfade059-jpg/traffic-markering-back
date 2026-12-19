@@ -19,6 +19,41 @@ public class TrafficRegistrationStore {
 
     private final JdbcTemplate jdbc;
 
+    /** Храним один признак возврата, без истории сессий или просмотренных страниц. */
+    public void noteReturn(long userId) {
+        jdbc.update("""
+                UPDATE traffic_registration r SET returned_after_day = TRUE
+                FROM traffic_visit v WHERE r.event_id = v.event_id AND r.user_id = ?
+                  AND NOT r.returned_after_day AND r.registered_at <= now() - interval '24 hours'
+                  AND v.visited_at > now() - interval '12 months'
+                """, userId);
+    }
+
+    public boolean attributed(long userId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM traffic_registration JOIN traffic_visit USING (event_id)
+                               WHERE user_id = ? AND visited_at > now() - interval '12 months')
+                """, Boolean.class, userId));
+    }
+
+    public void revoke(long userId) {
+        jdbc.update("DELETE FROM traffic_registration WHERE user_id = ?", userId);
+    }
+
+    public void expire() {
+        // После удаления связи счётчик анонимных переходов сохраняется.
+        jdbc.update("""
+                DELETE FROM traffic_registration r USING traffic_visit v
+                WHERE r.event_id = v.event_id AND v.visited_at <= now() - interval '12 months'
+                """);
+        jdbc.update("""
+                UPDATE users u SET pending_traffic_event_id = NULL
+                WHERE u.pending_traffic_event_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM traffic_visit v WHERE v.event_id = u.pending_traffic_event_id
+                      AND v.visited_at >= now() - interval '30 days')
+                """);
+    }
+
     /** Метка необязательна, ошибка аналитики в запросе не должна прерывать авторизацию. */
     public static UUID parseEvent(String value) {
         if (value == null || value.length() != 36) {
