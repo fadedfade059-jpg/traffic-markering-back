@@ -88,10 +88,11 @@ class RoleTest {
     @Test
     void customerAndCreatorSeeOnlyTheirOwnCabinet() {
         assertThat(Role.CUSTOMER.tabs()).containsExactly(
-                CabinetTab.OVERVIEW, CabinetTab.CAMPAIGNS, CabinetTab.WALLET, CabinetTab.RATING, CabinetTab.PROFILE);
+                CabinetTab.OVERVIEW, CabinetTab.CAMPAIGNS, CabinetTab.WALLET, CabinetTab.REFERRAL,
+                CabinetTab.RATING, CabinetTab.PROFILE);
         assertThat(Role.CREATOR.tabs()).containsExactly(
                 CabinetTab.OVERVIEW, CabinetTab.BOARD, CabinetTab.APPLICATIONS, CabinetTab.EARNINGS,
-                CabinetTab.STUDIO, CabinetTab.RATING, CabinetTab.PROFILE);
+                CabinetTab.REFERRAL, CabinetTab.STUDIO, CabinetTab.RATING, CabinetTab.PROFILE);
     }
 
     @Test

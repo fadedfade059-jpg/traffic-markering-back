@@ -365,12 +365,14 @@ public class TelegramAuthService {
         String login = TelegramIdentity.login(tg.id());
         User user = users.findByUsername(login).orElse(null);
         if (user == null) {
+            var partner = partners.findByCode(referralCode).orElse(null);
             user = users.save(User.builder()
                     .username(login)
                     .name(tg.displayName())
                     .role(role)
                     .verifiedAt(Instant.now())
-                    .referredBy(role == Role.CUSTOMER ? partners.findByCode(referralCode).orElse(null) : null)
+                    .referredBy(partner)
+                    .referredRole(partner == null ? null : role)
                     .build());
             provisioning.provision(user);
             saveContact(user, tg.username());

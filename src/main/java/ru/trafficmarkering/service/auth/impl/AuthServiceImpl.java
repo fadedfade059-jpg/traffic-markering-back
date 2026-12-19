@@ -77,9 +77,9 @@ class AuthServiceImpl implements AuthService {
         user.setName(name);
         user.setRole(role);
         user.setPendingTrafficEventId(TrafficRegistrationStore.parseEvent(request.getTrafficEventId()));
-        user.setReferredBy(role == Role.CUSTOMER
-                ? partnerService.findByCode(request.getReferralCode()).orElse(null)
-                : null);
+        // Только до подтверждения почты. Повторная отправка формы может изменить выбранную роль.
+        user.setReferredBy(partnerService.findByCode(request.getReferralCode()).orElse(null));
+        user.setReferredRole(user.getReferredBy() == null ? null : role);
         User saved = userRepository.save(user);
         accountProvisioningService.provision(saved);
 
@@ -189,7 +189,7 @@ class AuthServiceImpl implements AuthService {
     private Set<CabinetTab> tabsOf(User user) {
         Set<CabinetTab> tabs = EnumSet.noneOf(CabinetTab.class);
         tabs.addAll(user.getRole().tabs());
-        if (partnerService.isPartner(user)) {
+        if (user.getRole().isAdmin() && partnerService.isPartner(user)) {
             tabs.add(CabinetTab.REFERRAL);
         }
         return tabs;

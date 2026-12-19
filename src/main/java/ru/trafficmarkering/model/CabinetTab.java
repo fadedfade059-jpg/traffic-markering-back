@@ -1,7 +1,6 @@
 package ru.trafficmarkering.model;
 
 public enum CabinetTab {
-    REFERRAL("/app/referral", "Рефералка", "Рефералка", "gift", false),
     OVERVIEW("/app", "Обзор", "Обзор", "chart", true),
     DASHBOARD("/app/admin/dashboard", "Аналитика", "Аналитика", "chart", false),
     BOARD("/app/board", "Офферы", "Офферы", "grid", false),
@@ -9,6 +8,7 @@ public enum CabinetTab {
     APPLICATIONS("/app/applications", "Мои работы", "Работы", "briefcase", false),
     WALLET("/app/wallet", "Финансы", "Финансы", "wallet", false),
     EARNINGS("/app/earnings", "Финансы", "Финансы", "wallet", false),
+    REFERRAL("/app/referral", "Партнёрская программа", "Партнёрам", "gift", true),
     CUSTOMER_WALLETS("/app/finance", "Кошельки заказчиков", "Кошельки", "wallet", true),
     TOP_UPS("/app/finance/top-ups", "Пополнения", "Пополнения", "plus", false),
     PAYOUTS("/app/finance/payouts", "Выплаты", "Выплаты", "download", false),

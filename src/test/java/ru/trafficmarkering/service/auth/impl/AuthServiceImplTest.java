@@ -205,13 +205,14 @@ class AuthServiceImplTest {
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(saved.capture());
         assertThat(saved.getValue().getReferredBy()).isSameAs(partner);
+        assertThat(saved.getValue().getReferredRole()).isEqualTo(Role.CUSTOMER);
         assertThat(saved.getValue().getPendingTrafficEventId()).isEqualTo(eventId);
     }
 
     @Test
-    void registerIgnoresInvitationForCreator() {
-        when(partnerService.findByCode("K7Q2M9XA"))
-                .thenReturn(Optional.of(Partner.builder().id(5L).code("K7Q2M9XA").build()));
+    void registerRemembersPartnerWhoInvitedCreator() {
+        Partner partner = Partner.builder().id(5L).code("K7Q2M9XA").build();
+        when(partnerService.findByCode("K7Q2M9XA")).thenReturn(Optional.of(partner));
         when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
@@ -220,7 +221,8 @@ class AuthServiceImplTest {
 
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(saved.capture());
-        assertThat(saved.getValue().getReferredBy()).isNull();
+        assertThat(saved.getValue().getReferredBy()).isSameAs(partner);
+        assertThat(saved.getValue().getReferredRole()).isEqualTo(Role.CREATOR);
     }
 
     @Test
@@ -234,6 +236,7 @@ class AuthServiceImplTest {
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(saved.capture());
         assertThat(saved.getValue().getReferredBy()).isNull();
+        assertThat(saved.getValue().getReferredRole()).isNull();
         verify(emailService).sendEmail(eq(EMAIL), anyString(), anyString());
     }
 
@@ -284,7 +287,7 @@ class AuthServiceImplTest {
 
         assertThat(me.role()).isEqualTo("CUSTOMER");
         assertThat(me.tabs()).extracting(CabinetTabDTO::key)
-                .containsExactly("OVERVIEW", "CAMPAIGNS", "WALLET", "RATING", "PROFILE");
+                .containsExactly("OVERVIEW", "CAMPAIGNS", "WALLET", "REFERRAL", "RATING", "PROFILE");
         assertThat(me.tabs().get(0).path()).isEqualTo("/app");
         assertThat(me.tabs().get(0).exact()).isTrue();
         assertThat(me.tabs().get(1).label()).isEqualTo("Мои кампании");
@@ -293,16 +296,23 @@ class AuthServiceImplTest {
     }
 
     @Test
-    void meAddsReferralTabForPartnerFirst() {
-        User partner = verifiedUser(Role.CUSTOMER);
+    void creatorCanFindPartnerProgramBeforeActivation() {
+        when(currentUserService.require()).thenReturn(verifiedUser(Role.CREATOR));
+        CurrentUserDTO me = authService.me();
+        assertThat(me.tabs()).extracting(CabinetTabDTO::key)
+                .containsExactly("OVERVIEW", "BOARD", "APPLICATIONS", "EARNINGS", "REFERRAL", "STUDIO", "RATING", "PROFILE");
+        assertThat(me.tabs().get(4).path()).isEqualTo("/app/referral");
+        assertThat(me.tabs().get(4).label()).isEqualTo("Партнёрская программа");
+    }
+
+    @Test
+    void existingStaffPartnersKeepTheirTab() {
+        User partner = verifiedUser(Role.ADMIN);
         when(currentUserService.require()).thenReturn(partner);
         when(partnerService.isPartner(partner)).thenReturn(true);
-
-        CurrentUserDTO me = authService.me();
-
-        assertThat(me.tabs()).extracting(CabinetTabDTO::key)
-                .containsExactly("REFERRAL", "OVERVIEW", "CAMPAIGNS", "WALLET", "RATING", "PROFILE");
-        assertThat(me.tabs().get(0).path()).isEqualTo("/app/referral");
+        assertThat(authService.me().tabs()).extracting(CabinetTabDTO::key).containsOnlyOnce("REFERRAL");
+        when(partnerService.isPartner(partner)).thenReturn(false);
+        assertThat(authService.me().tabs()).extracting(CabinetTabDTO::key).doesNotContain("REFERRAL");
     }
 
     @Test

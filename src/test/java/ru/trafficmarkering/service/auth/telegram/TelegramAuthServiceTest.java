@@ -12,6 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.auth.TelegramAuth;
+import ru.trafficmarkering.model.partner.Partner;
 import ru.trafficmarkering.model.studio.StudioProfile;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterCustomerProfile;
@@ -181,6 +182,42 @@ class TelegramAuthServiceTest {
         assertThat(identity.userOf(555L)).contains(created);
         verify(provisioning).provision(created);
         verify(registrations).record(created, eventId);
+    }
+
+    @Test
+    void siteReferralKeepsFinalTelegramRoleAndSourceWithoutReassigningOnLaterLogin() {
+        UUID eventId = UUID.randomUUID();
+        Partner partner = Partner.builder().id(1L).code("FIRST001").build();
+        when(partners.findByCode("FIRST001")).thenReturn(Optional.of(partner));
+        var start = service.start(Role.CREATOR, partner.getCode(), null, eventId.toString());
+        var opened = service.openFromSite(idOf(start.url()), tg);
+        assertThat(service.decide(opened.authId(), "cr", tg).step()).isEqualTo(Step.SITE_LOGGED_IN);
+        User created = users.findByUsername("tg:555").orElseThrow();
+        assertThat(created.getReferredBy()).isSameAs(partner);
+        assertThat(created.getReferredRole()).isEqualTo(Role.CREATOR);
+        verify(registrations).record(created, eventId);
+
+        Partner other = Partner.builder().id(2L).code("SECOND02").build();
+        when(partners.findByCode("SECOND02")).thenReturn(Optional.of(other));
+        var launch = new TelegramInitData.Launch(tg, null);
+        assertThat(service.webApp(launch, "cu", other.getCode(), null).status()).isEqualTo("DONE");
+        assertThat(created.getReferredBy()).isSameAs(partner);
+        assertThat(created.getReferredRole()).isEqualTo(Role.CREATOR);
+    }
+
+    @Test
+    void bothMiniAppRolesReceiveTheSameInviter() {
+        Partner partner = Partner.builder().id(1L).code("FIRST001").build();
+        when(partners.findByCode(partner.getCode())).thenReturn(Optional.of(partner));
+        var other = new TgUser(777L, "dima", "Дима", null);
+        service.webApp(new TelegramInitData.Launch(tg, null), "cu", partner.getCode(), null);
+        service.webApp(new TelegramInitData.Launch(other, null), "cr", partner.getCode(), null);
+        User customer = users.findByUsername("tg:555").orElseThrow();
+        User creator = users.findByUsername("tg:777").orElseThrow();
+        assertThat(customer.getReferredBy()).isSameAs(partner);
+        assertThat(customer.getReferredRole()).isEqualTo(Role.CUSTOMER);
+        assertThat(creator.getReferredBy()).isSameAs(partner);
+        assertThat(creator.getReferredRole()).isEqualTo(Role.CREATOR);
     }
 
     @Test
