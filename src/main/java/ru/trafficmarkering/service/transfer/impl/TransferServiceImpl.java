@@ -191,7 +191,7 @@ class TransferServiceImpl implements TransferService {
                     "Заявка уже закрыта: " + transaction.getStatus().getDescription().toLowerCase());
         }
         Transfer transfer = requireTransfer(transaction);
-        requireNotCreditedManually(transfer);
+        requireNotCredited(transfer);
         ledger.settle(transaction, WalletTransactionStatus.CONFIRMED);
         transfer.confirm(actor);
         saverTransfer.save(transfer);
@@ -206,11 +206,12 @@ class TransferServiceImpl implements TransferService {
         User customer = walletService.requireCustomer(userId);
         String address = requireTronAddress(request.getTronAddress());
         BigDecimal usdtRate = usdtRateService.current().askPrice();
+        String hash = requireUnusedOutgoingTx(request.getTxId());
         Wallet wallet = ledger.lockWallet(customer);
         WalletTransaction transaction = ledger.post(wallet, WalletTransactionType.WITHDRAWAL, -request.getAmountKopecks(),
                 WalletTransactionStatus.SENT, null, actor, trimToNull(request.getComment()));
         funding.reserve(transaction);
-        return detail(transaction, sentTransfer(transaction, address, usdtRate, actor, request));
+        return detail(transaction, sentTransfer(transaction, address, usdtRate, actor, hash, request));
     }
 
     @Override
@@ -298,14 +299,7 @@ class TransferServiceImpl implements TransferService {
     public OperationDetailDTO markPayoutSent(User actor, String publicId, TransferSentRequestDTO request) {
         Transfer transfer = ownedPayout(actor, publicId, request.getClaimedAt());
         WalletTransaction transaction = transfer.getTransaction();
-        String hash = trimToNull(request.getTxId());
-        if (hash == null || hash.length() > 255 || hash.equalsIgnoreCase("0x")
-                || hash.codePoints().anyMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c))) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите хеш транзакции без пробелов");
-        }
-        if (getterTransfer.payoutTxUsedForUpdate(hash)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Эта транзакция уже указана в другом переводе");
-        }
+        String hash = requireUnusedOutgoingTx(request.getTxId());
         transfer.send(actor, hash, requireProofKeys(request.getProofKeys()),
                 trimToNull(request.getComment()));
         saverTransfer.save(transfer);
@@ -350,8 +344,20 @@ class TransferServiceImpl implements TransferService {
         return detail(transaction, transfer);
     }
 
+    private String requireUnusedOutgoingTx(String txId) {
+        String hash = trimToNull(txId);
+        if (hash == null || hash.length() > 255 || hash.equalsIgnoreCase("0x")
+                || hash.codePoints().anyMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите хеш транзакции без пробелов");
+        }
+        if (getterTransfer.payoutTxUsedForUpdate(hash)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Эта транзакция уже указана в другом переводе");
+        }
+        return hash;
+    }
+
     private Transfer sentTransfer(WalletTransaction transaction, String tronAddress, BigDecimal usdtRate, User actor,
-                                  WalletOperationRequestDTO request) {
+                                  String hash, WalletOperationRequestDTO request) {
         Transfer transfer = Transfer.builder()
                 .transaction(transaction)
                 .tronAddress(tronAddress)
@@ -359,15 +365,15 @@ class TransferServiceImpl implements TransferService {
                 .commissionKopecks(commissionProperties.commissionOf(request.getAmountKopecks()))
                 .expiresAt(Instant.now().plus(WITHDRAWAL_TTL))
                 .build();
-        transfer.send(actor, request.getTxId().trim(), requireProofKeys(request.getProofKeys()), null);
+        transfer.send(actor, hash, requireProofKeys(request.getProofKeys()), null);
         return saverTransfer.save(transfer);
     }
 
     /**
-     * Этот же перевод супер-админ уже зачислил вручную — второе зачисление удвоило бы деньги.
+     * Один перевод может фигурировать в нескольких заявках или в ручном зачислении.
      * Под блокировкой номера транзакции: ручное зачисление, которое идёт в этот же момент, успеет закоммититься и будет видно.
      */
-    private void requireNotCreditedManually(Transfer transfer) {
+    private void requireNotCredited(Transfer transfer) {
         getterTransfer.getCreditedByTxIdForUpdate(transfer.getTxId()).stream()
                 .filter(other -> !other.getId().equals(transfer.getId()))
                 .filter(other -> other.getTransaction().getType() == WalletTransactionType.ADMIN_CREDIT
@@ -375,7 +381,8 @@ class TransferServiceImpl implements TransferService {
                 .findFirst()
                 .ifPresent(other -> {
                     throw new ResponseStatusException(HttpStatus.CONFLICT,
-                            "Транзакция " + transfer.getTxId() + " уже зачислена вручную: операция "
+                            "Транзакция " + transfer.getTxId() + (other.getTransaction().getType() == WalletTransactionType.ADMIN_CREDIT
+                                    ? " уже зачислена вручную: операция " : " уже зачислена: операция ")
                                     + other.getTransaction().getPublicId() + ". Отклоните эту заявку");
                 });
     }

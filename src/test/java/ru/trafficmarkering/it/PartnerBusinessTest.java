@@ -74,6 +74,11 @@ class PartnerBusinessTest extends CustomerMoneySupport {
                 .json().at("/transaction/publicId").asText();
         postAs(invited, null, "/api/wallet/operations/{id}/confirm", withdrawal).andExpect(status().isOk());
         assertThat(balance(partner)).isEqualTo(750L);
+        postAs(finance, Map.of("amountKopecks", 50_000L, "txId", "0xTX-PARTNER",
+                        "proofKeys", List.of(PROOF_KEY), "tronAddress", TRON),
+                "/api/finance/customers/{id}/withdrawal", meId(invited)).andExpect(status().isConflict());
+        assertThat(balance(invited)).isEqualTo(50_000L);
+        assertThat(balance(partner)).isEqualTo(750L);
 
         JsonNode summary = getAs(partner, "/api/partner").andExpect(status().isOk()).json();
         assertThat(summary.get("earnedKopecks").asLong()).isEqualTo(750L);
@@ -127,6 +132,36 @@ class PartnerBusinessTest extends CustomerMoneySupport {
         JsonNode entry = find(tabs, "key", "REFERRAL");
         assertThat(entry.required("path").asText()).isEqualTo("/app/referral");
         assertThat(entry.required("label").asText()).isEqualTo("Партнёрская программа");
+    }
+
+    @Test
+    void topUpCannotPayTwiceUnderAnotherSpellingOrAnotherAccount() {
+        String owner = customer();
+        String code = postAs(owner, null, "/api/partner").json().required("code").asText();
+        String finance = staff(Role.FINANCE_MANAGER);
+        String first = register(uniqueEmail("paid"), "Первый", Role.CUSTOMER, code);
+        String other = register(uniqueEmail("other"), "Второй", Role.CUSTOMER, code);
+        String hash = "ab" + "42".repeat(31);
+        String original = paid(first, "0X" + hash.toUpperCase());
+        String duplicate = paid(other, hash);
+        postAs(finance, null, "/api/finance/top-ups/{id}/confirm", original).andExpect(status().isOk());
+        postAs(finance, null, "/api/finance/top-ups/{id}/confirm", duplicate).andExpect(status().isConflict());
+        postAs(superAdmin(), Map.of("amountKopecks", 100_000L, "txId", hash),
+                "/api/superadmin/users/{id}/wallet-credit", meId(other)).andExpect(status().isConflict());
+        assertThat(balance(first)).isEqualTo(100_000L);
+        assertThat(balance(other)).isZero();
+        assertThat(balance(owner)).isEqualTo(500L);
+        JsonNode profile = getAs(owner, "/api/partner").json();
+        assertThat(profile.required("activeCount").asInt()).isOne();
+        assertThat(profile.required("rewards")).hasSize(1);
+    }
+
+    private String paid(String user, String hash) {
+        String id = postAs(user, Map.of("amountKopecks", 100_000L), "/api/wallet/top-ups")
+                .andExpect(status().isCreated()).json().at("/transaction/publicId").asText();
+        postAs(user, Map.of("txId", hash, "proofKeys", List.of(PROOF_KEY)), "/api/wallet/top-ups/{id}/paid", id)
+                .andExpect(status().isOk());
+        return id;
     }
 
     @Test

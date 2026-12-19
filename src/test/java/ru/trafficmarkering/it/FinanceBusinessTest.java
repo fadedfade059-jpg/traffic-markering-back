@@ -42,7 +42,7 @@ class FinanceBusinessTest extends CustomerMoneySupport {
         assertThat(sent.at("/transfer/commissionKopecks").asLong()).isEqualTo(20_000L);
         assertThat(sent.at("/transfer/transferKopecks").asLong()).isEqualTo(180_000L);
         assertThat(sent.at("/transfer/tronAddress").asText()).isEqualTo(TRON);
-        assertThat(sent.at("/transfer/txId").asText()).isEqualTo("tx-withdrawal");
+        assertThat(sent.at("/transfer/txId").asText()).isEqualTo("tx-withdrawal-200000");
         assertThat(balance(customer)).isEqualTo(300_000L);
 
         postAs(customer, null, "/api/wallet/operations/{id}/confirm", publicId)
@@ -261,7 +261,7 @@ class FinanceBusinessTest extends CustomerMoneySupport {
     private static Map<String, Object> withdrawal(long amountKopecks, String comment) {
         Map<String, Object> body = new HashMap<>();
         body.put("amountKopecks", amountKopecks);
-        body.put("txId", "tx-withdrawal");
+        body.put("txId", "tx-withdrawal-" + amountKopecks);
         body.put("proofKeys", List.of(PROOF_KEY));
         body.put("tronAddress", TRON);
         if (comment != null) {
