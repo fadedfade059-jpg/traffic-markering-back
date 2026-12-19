@@ -1,5 +1,7 @@
 package ru.trafficmarkering.service.auth;
 
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 
@@ -20,12 +22,19 @@ public interface CurrentUserService {
     User require();
 
     /**
-     * Текущий пользователь с проверкой роли. ADMIN проходит любую проверку:
-     * ему открыты и кабинет заказчика, и кабинет креатора.
+     * Текущий пользователь с проверкой роли и её подразумеваемых прав.
      *
      * @throws org.springframework.web.server.ResponseStatusException 401 — не авторизован, 403 — не та роль
      */
     User require(Role role);
+
+    default User requirePayoutManager() {
+        User user = require();
+        if (!user.getRole().canManagePayouts()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Нужны права администратора или финансиста");
+        }
+        return user;
+    }
 
     /**
      * Есть ли у запроса действующий вход. На публичных ручках так отличают гостя:

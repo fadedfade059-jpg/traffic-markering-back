@@ -24,6 +24,16 @@ class RoleTest {
     }
 
     @Test
+    void adminGetsPayoutsWithoutOtherFinanceSections() {
+        for (Role role : Role.values()) {
+            boolean allowed = role == Role.SUPER_ADMIN || role == Role.ADMIN || role == Role.FINANCE_MANAGER;
+            assertThat(role.canManagePayouts()).isEqualTo(allowed);
+            assertThat(role.tabs().contains(CabinetTab.PAYOUTS)).isEqualTo(allowed);
+        }
+        assertThat(Role.ADMIN.tabs()).doesNotContain(CabinetTab.CUSTOMER_WALLETS, CabinetTab.TOP_UPS, CabinetTab.OPERATIONS);
+    }
+
+    @Test
     void plainRolesImplyOnlyThemselves() {
         assertThat(Role.FINANCE_MANAGER.implied()).containsExactly(Role.FINANCE_MANAGER);
         assertThat(Role.CUSTOMER.implies(Role.CREATOR)).isFalse();

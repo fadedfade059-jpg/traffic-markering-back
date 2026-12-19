@@ -20,7 +20,6 @@ import org.springframework.http.HttpStatus;
 import ru.trafficmarkering.dto.transfer.PayoutBotDTO;
 import ru.trafficmarkering.dto.transfer.PayoutReleaseRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferRejectRequestDTO;
-import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.moderation.PayoutDesk;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
@@ -131,22 +130,34 @@ public class FinanceController {
         return ResponseEntity.ok(transferService.payouts());
     }
 
+    @Operation(summary = "Выплата креатору", security = @SecurityRequirement(name = "Bearer"))
+    @GetMapping("/payouts/{publicId}")
+    public OperationDetailDTO financePayout(@PathVariable String publicId) {
+        return transferService.payout(publicId);
+    }
+
+    @Operation(summary = "Отклонить свободную заявку на выплату", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/reject")
+    public OperationDetailDTO rejectPayout(@PathVariable String publicId, @Valid @RequestBody TransferRejectRequestDTO body) {
+        return transferService.rejectPayout(publicId, body);
+    }
+
     @Operation(summary = "Привязка Telegram для выплат", security = @SecurityRequirement(name = "Bearer"))
     @GetMapping("/payout-bot")
     public PayoutBotDTO payoutBot() {
-        return payoutDesk.bot(currentUser.require(Role.FINANCE_MANAGER));
+        return payoutDesk.bot(currentUser.requirePayoutManager());
     }
 
     @Operation(summary = "Взять выплату в работу", security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/claim")
     public OperationDetailDTO claimPayout(@PathVariable String publicId) {
-        return transferService.claimPayout(currentUser.require(Role.FINANCE_MANAGER), publicId);
+        return transferService.claimPayout(currentUser.requirePayoutManager(), publicId);
     }
 
     @Operation(summary = "Вернуть заявку в очередь до перевода", security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/release")
     public OperationDetailDTO releasePayout(@PathVariable String publicId, @Valid @RequestBody PayoutReleaseRequestDTO body) {
-        return transferService.releasePayout(currentUser.require(Role.FINANCE_MANAGER), publicId, body.claimedAt());
+        return transferService.releasePayout(currentUser.requirePayoutManager(), publicId, body.claimedAt());
     }
 
     @Operation(summary = "Отметить выплату отправленной",

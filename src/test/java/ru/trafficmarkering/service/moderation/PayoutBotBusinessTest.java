@@ -83,6 +83,20 @@ class PayoutBotBusinessTest extends BusinessTest {
     }
 
     @Test
+    void adminCanProcessAnotherCreatorsPayoutAndLosesAccessAfterDemotion() {
+        jdbc.update("update users set role = 'ADMIN' where id = ?", managerId);
+        String confirm = prepareConfirmation("/payouts");
+        jdbc.update("update users set role = 'CREATOR' where id = ?", managerId);
+        callback(chat, confirm);
+        assertThat(getAs(creator, "/api/earnings/operations/{id}", id).json().at("/transaction/status").asText())
+                .isEqualTo("PENDING");
+        jdbc.update("update users set role = 'ADMIN' where id = ?", managerId);
+        callback(chat, confirm);
+        assertThat(getAs(creator, "/api/earnings/operations/{id}", id).json().at("/transaction/status").asText())
+                .isEqualTo("SENT");
+    }
+
+    @Test
     void removingTheTelegramLinkInvalidatesTheConfirmationButton() {
         String confirm = prepareConfirmation("/start payouts");
         jdbc.update("update studio_profile set telegram_linked_at = null where user_id = ?", managerId);
@@ -96,7 +110,7 @@ class PayoutBotBusinessTest extends BusinessTest {
     @Test
     void walletDraftIsPreviewOnlyOnDevelopmentAndProductionTicketIsSingleUseAndRevocable() {
         callback(chat, "pay:take:" + id);
-        var card = desk.card(id);
+        var card = desk.card(desk.actor(chat), id);
         assertThat(preview.issue(chat, card)).isEmpty();
         callback(chat, "pay:wallet:" + id + ":" + card.revision());
         verify(client).editMessage(eq(chat), eq(4L), contains("Тестовая среда"), any());
@@ -113,11 +127,11 @@ class PayoutBotBusinessTest extends BusinessTest {
         UUID released = ticket(links.issue(chat, card).orElseThrow());
         callback(chat, "pay:free:" + id + ":" + card.revision());
         callback(chat, "pay:release:" + id + ":" + card.revision());
-        assertThat(desk.card(id).owner()).isNull();
+        assertThat(desk.card(desk.actor(chat), id).owner()).isNull();
         assertThat(links.consume(released)).isEmpty();
         callback(chat, "pay:take:" + id);
         callback(chat, "pay:release:" + id + ":" + card.revision());
-        assertThat(desk.card(id).owner()).isEqualTo(managerId);
+        assertThat(desk.card(desk.actor(chat), id).owner()).isEqualTo(managerId);
         assertThat(operation().at("/transaction/status").asText()).isEqualTo("PENDING");
     }
 
@@ -164,7 +178,7 @@ class PayoutBotBusinessTest extends BusinessTest {
     }
 
     private JsonNode operation() {
-        return getAs(finance, "/api/finance/operations/{id}", id).andExpect(status().isOk()).json();
+        return getAs(superAdmin(), "/api/finance/operations/{id}", id).andExpect(status().isOk()).json();
     }
 
     private Map<String, Object> privateChat() {

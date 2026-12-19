@@ -64,7 +64,7 @@ class PayoutBot {
             }
             String key = proofs.store(message);
             UUID token = desk.prepare(chat, prompt, hash, key);
-            Card card = desk.card(pending.get());
+            Card card = desk.card(desk.actor(chat), pending.get());
             client().sendMessage(chat, "<b>Сверьте отправленный перевод</b>\n" + details(card)
                     + "\nАдрес <code>" + escape(card.address()) + "</code>\nTxID <code>" + escape(hash)
                     + "</code>\n\nПодтверждайте только после отправки USDT. Креатор увидит чек на сайте.",
@@ -95,18 +95,18 @@ class PayoutBot {
             } else {
                 String revision = parts.length == 4 ? parts[3] : "";
                 switch (parts[1]) {
-                    case "view" -> show(chat, message, actor, desk.card(code));
+                    case "view" -> show(chat, message, actor, desk.card(actor, code));
                     case "take" -> {
                         desk.take(chat, code);
-                        show(chat, message, actor, desk.card(code));
+                        show(chat, message, actor, desk.card(actor, code));
                     }
                     case "wallet" -> {
-                        Card card = desk.card(code);
+                        Card card = desk.card(actor, code);
                         card.requireOwner(actor, revision);
                         prepareTransfer(chat, message, card);
                     }
                     case "send" -> {
-                        Card card = desk.card(code);
+                        Card card = desk.card(actor, code);
                         card.requireOwner(actor, revision);
                         JsonNode prompt = client().sendMessage(chat, REQUEST + " <b>" + escape(code)
                                 + "</b> · " + money(card.net()) + " USDT · " + card.network().label()
@@ -116,7 +116,7 @@ class PayoutBot {
                         desk.prompt(chat, card, prompt.required("message_id").asLong());
                     }
                     case "free" -> {
-                        desk.card(code).requireOwner(actor, revision);
+                        desk.card(actor, code).requireOwner(actor, revision);
                         client().editMessage(chat, message, "Вернуть заявку <b>" + escape(code)
                                 + "</b> в очередь? Другой финансист сможет её оплатить. Если перевод уже начат, оставьте заявку за собой.",
                                 keyboard(List.of(List.of(button("Не переводил, вернуть", "pay:release:" + code + ":" + revision)),
@@ -124,11 +124,11 @@ class PayoutBot {
                     }
                     case "release" -> {
                         desk.release(chat, code, revision);
-                        show(chat, message, actor, desk.card(code));
+                        show(chat, message, actor, desk.card(actor, code));
                     }
                     case "confirm" -> {
                         String sent = desk.confirm(chat, UUID.fromString(code));
-                        show(chat, message, actor, desk.card(sent));
+                        show(chat, message, actor, desk.card(actor, sent));
                     }
                     default -> throw PayoutDesk.stale();
                 }

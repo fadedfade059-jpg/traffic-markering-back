@@ -24,7 +24,7 @@ import static ru.trafficmarkering.service.studio.telegram.TelegramClient.button;
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.escape;
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.keyboard;
 
-/** Уведомления о выплатах в личные чаты финансовых менеджеров и супер-админов. */
+/** Уведомления о выплатах в личные чаты финансовых менеджеров и администраторов. */
 @Service
 @Slf4j
 @RequiredArgsConstructor
@@ -37,20 +37,20 @@ public class PayoutAlerts {
     // статус заявки, роль и текущую привязку. После простоя нужна лишь актуальная стадия.
     private static final String CLAIM = """
             with pending as (
-                select w.id as transaction_id, w.public_id, w.created_at, t.network,
+                select w.id as transaction_id, a.user_id as creator_id, w.public_id, w.created_at, t.network,
                        abs(w.amount_kopecks) as gross, t.commission_kopecks, t.network_fee_kopecks,
                        case when w.created_at + interval '168 hours' <= :now then 3
                             when w.created_at + interval '167 hours' <= :now then 2
                             when w.created_at + interval '144 hours' <= :now then 1
                             else 0 end as stage
-                from wallet_transaction w join transfer t on t.transaction_id = w.id
+                from wallet_transaction w join transfer t on t.transaction_id = w.id join wallet a on a.id = w.wallet_id
                 where w.type = 'PAYOUT' and w.status = 'PENDING'
             ), candidate as (
                 select p.*, sp.user_id, sp.telegram_id
                 from pending p cross join studio_profile sp join users u on u.id = sp.user_id
                 left join payout_alert a on a.transaction_id = p.transaction_id and a.user_id = sp.user_id
                 where sp.telegram_id > 0 and sp.telegram_linked_at is not null
-                  and u.role in ('FINANCE_MANAGER', 'SUPER_ADMIN')
+                  and (u.role in ('FINANCE_MANAGER', 'SUPER_ADMIN') or (u.role = 'ADMIN' and u.id <> p.creator_id))
                   and (a.stage is null or a.retry_at <= :now
                        or (a.lease is null and (a.stage < p.stage or a.telegram_id <> sp.telegram_id)))
                 order by p.created_at, p.transaction_id, sp.user_id

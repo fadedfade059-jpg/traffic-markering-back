@@ -69,7 +69,7 @@ class PayoutAlertsTest {
     @Test
     void onlyVerifiedPrivateFinanceAccountsReceiveAmountAndNavigation() {
         long boss = user("SUPER_ADMIN", 103, true);
-        user("ADMIN", 104, true);
+        long admin = user("ADMIN", 104, true);
         user("FINANCE_MANAGER", 105, false);
         user("SUPER_ADMIN", -106, true);
         alerts.dispatch(at(0));
@@ -82,9 +82,18 @@ class PayoutAlertsTest {
                 "27.03.2026 01:15 МСК", "03.04.2026 01:15 МСК").doesNotContain("private-wallet");
         assertThat(buttons.getValue().toString()).contains("pay:view:ABC12345", "pay:list:0");
         verify(client).sendMessage(eq(103L), eq(text.getValue()), eq(buttons.getValue()), isNull());
-        db.update("update users set role = 'ADMIN' where id = ?", manager);
+        verify(client).sendMessage(eq(104L), eq(text.getValue()), eq(buttons.getValue()), isNull());
+        db.update("update users set role = 'CREATOR' where id in (?,?)", manager, admin);
         db.update("update studio_profile set telegram_linked_at = null where user_id = ?", boss);
         alerts.dispatch(at(144 * 3600));
+        verifyNoMoreInteractions(client);
+    }
+
+    @Test
+    void creatorWithAdminRoleDoesNotReceiveTheirOwnPayout() {
+        db.update("update users set role = 'ADMIN' where id in (select user_id from studio_profile where telegram_id = 102)");
+        alerts.dispatch(at(0));
+        verify(client).sendMessage(eq(101L), contains("ABC12345"), any(), isNull());
         verifyNoMoreInteractions(client);
     }
 

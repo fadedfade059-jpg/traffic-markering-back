@@ -9,6 +9,7 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.transfer.PayoutBotDTO;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
 import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.wallet.PayoutNetwork;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
@@ -44,13 +45,13 @@ public class PayoutDesk {
         return db.queryForList("""
                 select u.id from studio_profile p join users u on u.id = p.user_id
                  where p.telegram_id = ? and p.telegram_linked_at is not null
-                   and u.role in ('FINANCE_MANAGER','SUPER_ADMIN')
+                   and u.role in ('FINANCE_MANAGER','SUPER_ADMIN','ADMIN')
                 """, Long.class, chat).stream().findFirst().flatMap(users::findById);
     }
 
     User actor(long chat) {
         return finance(chat).orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN,
-                "Привяжите Telegram в разделе «Выплаты» на сайте. Доступ есть у финансиста и супер-админа."));
+                "Привяжите Telegram в разделе «Выплаты» на сайте. Доступ есть у финансиста и администратора."));
     }
 
     record Card(long id, String code, Instant created, WalletTransactionStatus status, String creator,
@@ -76,27 +77,30 @@ public class PayoutDesk {
               from wallet_transaction w join transfer t on t.transaction_id = w.id
               join wallet a on a.id = w.wallet_id join users c on c.id = a.user_id
               left join users f on f.id = t.claimed_by
-             where w.type = 'PAYOUT'
+             where w.type = 'PAYOUT' and c.id <> ?
             """;
 
-    private List<Card> cards(String filter, Object... args) {
+    private List<Card> cards(User user, String filter, Object... args) {
+        // Администратор также бывает креатором. Свою заявку он видит только в «Мой заработок».
+        Object[] params = new Object[args.length + 1];
+        params[0] = user.getRole() == Role.ADMIN ? user.getId() : -1L;
+        System.arraycopy(args, 0, params, 1, args.length);
         return db.query(CARDS + filter, (rs, i) -> new Card(rs.getLong(1), rs.getString(2),
                 rs.getTimestamp(3).toInstant(), WalletTransactionStatus.valueOf(rs.getString(4)), rs.getString(5),
                 PayoutNetwork.valueOf(rs.getString(6)), rs.getString(7), rs.getLong(8), rs.getLong(9),
                 rs.getLong(10), rs.getObject(11, Long.class), rs.getString(12),
-                rs.getTimestamp(13) == null ? null : rs.getTimestamp(13).toInstant(), rs.getString(14)), args);
+                rs.getTimestamp(13) == null ? null : rs.getTimestamp(13).toInstant(), rs.getString(14)), params);
     }
 
     List<Card> page(long chat, int page) {
-        actor(chat);
-        return cards("""
+        return cards(actor(chat), """
                  and w.status in ('PENDING','SENT')
                  order by w.status, w.created_at, w.id limit ? offset ?
                 """, PAGE_SIZE + 1, (long) page * PAGE_SIZE);
     }
 
-    Card card(String code) {
-        return cards(" and w.public_id = ?", code).stream().findFirst().orElseThrow(PayoutDesk::stale);
+    Card card(User user, String code) {
+        return cards(user, " and w.public_id = ?", code).stream().findFirst().orElseThrow(PayoutDesk::stale);
     }
 
     @Transactional
@@ -107,7 +111,7 @@ public class PayoutDesk {
     @Transactional
     public void release(long chat, String code, String revision) {
         User user = actor(chat);
-        Card card = card(code);
+        Card card = card(user, code);
         card.requireOwner(user, revision);
         transfers.releasePayout(user, code, card.claimed());
         db.update("delete from payout_bot_prompt where transaction_id = ?", card.id());
@@ -116,7 +120,7 @@ public class PayoutDesk {
     @Transactional
     public void prompt(long chat, Card card, long messageId) {
         User user = actor(chat);
-        card(card.code()).requireOwner(user, card.revision());
+        card(user, card.code()).requireOwner(user, card.revision());
         db.update("delete from payout_bot_prompt where created_at < now() - interval '24 hours'");
         db.update("""
                 insert into payout_bot_prompt (transaction_id, user_id, chat_id, message_id, claimed_at)
