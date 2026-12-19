@@ -34,6 +34,7 @@ class PayoutBot {
     private final PayoutDesk desk;
     private final PayoutProofStorage proofs;
     private final PayoutWalletLinks wallets;
+    private final PayoutTrials trials;
 
     private TelegramClient client() {
         return telegram.client();
@@ -94,6 +95,11 @@ class PayoutBot {
                 list(chat, message, page);
             } else {
                 String revision = parts.length == 4 ? parts[3] : "";
+                if (PayoutTrials.matches(code)) {
+                    trialAction(chat, message, actor, parts[1], code, revision);
+                    client().answerCallback(callback, null);
+                    return;
+                }
                 switch (parts[1]) {
                     case "view" -> show(chat, message, actor, desk.card(actor, code));
                     case "take" -> {
@@ -141,6 +147,30 @@ class PayoutBot {
         }
     }
 
+    private void trialAction(long chat, long message, User user, String action, String code, String revision) {
+        Card card = trials.card(user, code);
+        switch (action) {
+            case "view" -> { }
+            case "take" -> trials.claim(user, code);
+            case "release", "simulate", "sent" -> {
+                card.requireOwner(user, revision);
+                if ("simulate".equals(action)) {
+                    client().editMessage(chat, message, details(card)
+                            + "\n\n<b>Тестовая выплата.</b> Подтвердите имитацию отправки. Средства не спишутся.",
+                            keyboard(List.of(List.of(button("Отметить тестовую отправку", "pay:sent:" + code + ":" + revision)),
+                                    List.of(button("Назад", "pay:view:" + code)))));
+                    return;
+                }
+                if ("sent".equals(action)) trials.sent(user, code, card.claimed());
+                else trials.release(user, code, card.claimed());
+            }
+            case "finish" -> trials.finish(user, code);
+            case "age" -> trials.advance(user, code, Integer.parseInt(revision));
+            default -> throw PayoutDesk.stale();
+        }
+        show(chat, message, user, trials.card(user, code));
+    }
+
     private void list(long chat, long message, int page) {
         List<Card> cards = desk.page(chat, page);
         StringBuilder text = new StringBuilder("<b>Выплаты креаторам</b> · МСК\n");
@@ -164,7 +194,19 @@ class PayoutBot {
     private void show(long chat, long message, User user, Card c) {
         String text = details(c) + "\n" + state(c);
         var rows = new ArrayList<List<Map<String, Object>>>();
-        if (c.status() == WalletTransactionStatus.PENDING) {
+        if (c.trial()) {
+            text += "\n\n<b>Тестовая выплата.</b> Деньги не списываются, чек не нужен.";
+            if (c.status() == WalletTransactionStatus.PENDING) {
+                if (c.owner() == null) {
+                    rows.add(List.of(button("Взять в работу", "pay:take:" + c.code())));
+                } else {
+                    rows.add(List.of(button("Имитировать перевод", "pay:simulate:" + c.code() + ":" + c.revision())));
+                    rows.add(List.of(button("Вернуть в очередь", "pay:release:" + c.code() + ":" + c.revision())));
+                }
+            } else if (c.status() == WalletTransactionStatus.SENT) {
+                rows.add(List.of(button("Подтвердить получение", "pay:finish:" + c.code())));
+            }
+        } else if (c.status() == WalletTransactionStatus.PENDING) {
             if (c.owner() == null) {
                 rows.add(List.of(button("Взять в работу", "pay:take:" + c.code())));
             } else if (c.owner().equals(user.getId())) {
@@ -207,7 +249,9 @@ class PayoutBot {
 
     private static String details(Card c) {
         return "<b>Выплата " + escape(c.code()) + "</b> · " + escape(c.creator())
-                + "\nПодана " + MSK.format(c.created()) + " МСК\nСрок " + MSK.format(c.due()) + " МСК"
+                + "\nПодана " + MSK.format(c.created()) + " МСК"
+                + (c.approved() == null ? "" : "\nОдобрение ролика " + MSK.format(c.approved()) + " МСК")
+                + "\nСрок " + MSK.format(c.due()) + " МСК"
                 + "\nСумма " + money(c.amount()) + " − комиссия " + money(c.commission()) + " − сеть " + money(c.fee())
                 + "\nК переводу <b>" + money(c.net()) + " USDT · " + c.network().label() + "</b>";
     }

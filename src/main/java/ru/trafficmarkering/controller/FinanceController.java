@@ -22,6 +22,8 @@ import ru.trafficmarkering.dto.transfer.PayoutReleaseRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferRejectRequestDTO;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.moderation.PayoutDesk;
+import ru.trafficmarkering.service.moderation.PayoutTrials;
+import ru.trafficmarkering.dto.transfer.PayoutTrialRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.dto.wallet.OperationRowDTO;
@@ -46,6 +48,7 @@ public class FinanceController {
     private final TransferService transferService;
     private final CurrentUserService currentUser;
     private final PayoutDesk payoutDesk;
+    private final PayoutTrials trials;
 
     @Operation(summary = "Кошельки заказчиков",
             description = "Все заказчики с кошельком: свободный остаток, сумма бюджетов объявлений и начислено креаторам",
@@ -127,19 +130,39 @@ public class FinanceController {
             security = @SecurityRequirement(name = "Bearer"))
     @GetMapping("/payouts")
     public ResponseEntity<List<OperationRowDTO>> financePayouts() {
-        return ResponseEntity.ok(transferService.payouts());
+        return ResponseEntity.ok(trials.includeOwn(currentUser.requirePayoutManager(), transferService.payouts()));
     }
 
     @Operation(summary = "Выплата креатору", security = @SecurityRequirement(name = "Bearer"))
     @GetMapping("/payouts/{publicId}")
     public OperationDetailDTO financePayout(@PathVariable String publicId) {
+        if (PayoutTrials.matches(publicId)) return trials.detail(currentUser.requirePayoutManager(), publicId);
         return transferService.payout(publicId);
     }
 
     @Operation(summary = "Отклонить свободную заявку на выплату", security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/reject")
     public OperationDetailDTO rejectPayout(@PathVariable String publicId, @Valid @RequestBody TransferRejectRequestDTO body) {
+        if (PayoutTrials.matches(publicId)) return trials.reject(currentUser.requirePayoutManager(), publicId, body.getReason());
         return transferService.rejectPayout(publicId, body);
+    }
+
+    @Operation(summary = "Пробная выплата без движения денег на тестовом сервере", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/trial")
+    public OperationDetailDTO trialPayout(@Valid @RequestBody PayoutTrialRequestDTO body) {
+        return trials.create(currentUser.requirePayoutManager(), body.network());
+    }
+
+    @Operation(summary = "Имитировать отправку тестовой выплаты", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/trial-sent")
+    public OperationDetailDTO trialPayoutSent(@PathVariable String publicId, @Valid @RequestBody PayoutReleaseRequestDTO body) {
+        return trials.sent(currentUser.requirePayoutManager(), publicId, body.claimedAt());
+    }
+
+    @Operation(summary = "Завершить тестовую выплату от лица креатора", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/trial-confirm")
+    public OperationDetailDTO confirmTrialPayout(@PathVariable String publicId) {
+        return trials.finish(currentUser.requirePayoutManager(), publicId);
     }
 
     @Operation(summary = "Привязка Telegram для выплат", security = @SecurityRequirement(name = "Bearer"))
@@ -151,12 +174,14 @@ public class FinanceController {
     @Operation(summary = "Взять выплату в работу", security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/claim")
     public OperationDetailDTO claimPayout(@PathVariable String publicId) {
+        if (PayoutTrials.matches(publicId)) return trials.claim(currentUser.requirePayoutManager(), publicId);
         return transferService.claimPayout(currentUser.requirePayoutManager(), publicId);
     }
 
     @Operation(summary = "Вернуть заявку в очередь до перевода", security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/release")
     public OperationDetailDTO releasePayout(@PathVariable String publicId, @Valid @RequestBody PayoutReleaseRequestDTO body) {
+        if (PayoutTrials.matches(publicId)) return trials.release(currentUser.requirePayoutManager(), publicId, body.claimedAt());
         return transferService.releasePayout(currentUser.requirePayoutManager(), publicId, body.claimedAt());
     }
 

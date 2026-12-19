@@ -63,6 +63,15 @@ class PayoutBotBusinessTest extends BusinessTest {
     }
 
     @Test
+    void noTrialOutsideDevelopmentEvenWithFinanceRights() {
+        getAs(finance, "/api/finance/payout-bot").andExpect(status().isOk(),
+                org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.trialEnabled").value(false));
+        postAs(finance, Map.of("network", "TRC20"), "/api/finance/payouts/trial").andExpect(status().isNotFound());
+        postAs(finance, null, "/api/finance/payouts/{id}/trial-confirm", id).andExpect(status().isNotFound());
+        assertThat(operation().at("/transaction/status").asText()).isEqualTo("PENDING");
+    }
+
+    @Test
     void onlyOwnerCanConfirmAndReplayingTheButtonDoesNotSendTwice() {
         String confirm = prepareConfirmation("/payouts");
         callback(chat + 1, confirm);
