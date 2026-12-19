@@ -46,6 +46,11 @@ public class StudioBotInfo {
         return config.enabled();
     }
 
+    /** Для ссылок в отчёте используем только известное имя, не вызывая Telegram при чтении статистики. */
+    public String knownUsername() {
+        return enabled() ? username : null;
+    }
+
     /** Имя бота без @; null — бот не настроен */
     public String username() {
         if (!enabled()) {

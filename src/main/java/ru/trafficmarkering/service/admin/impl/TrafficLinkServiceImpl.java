@@ -12,6 +12,7 @@ import ru.trafficmarkering.repository.SaverTrafficLinks;
 import ru.trafficmarkering.service.admin.AnalyticsPeriod;
 import ru.trafficmarkering.service.admin.TrafficLinkService;
 import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.social.SocialIntegration;
 
 import java.security.SecureRandom;
 import java.text.Normalizer;
@@ -32,12 +33,13 @@ class TrafficLinkServiceImpl implements TrafficLinkService {
     private final CurrentUserService currentUser;
     private final GetterTrafficLinks links;
     private final SaverTrafficLinks writer;
+    private final SocialIntegration integration;
 
     @Override
     @Transactional(readOnly = true)
     public List<TrafficLinkDTO> list(Integer days) {
         currentUser.require(Role.ADMIN);
-        return links.list(AnalyticsPeriod.start(days, Instant.now()));
+        return links.list(AnalyticsPeriod.start(days, Instant.now()), integration.linkMethod());
     }
 
     @Override
@@ -56,7 +58,7 @@ class TrafficLinkServiceImpl implements TrafficLinkService {
         Instant createdAt = writer.create(code, display, display.toLowerCase(Locale.ROOT))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT,
                         "Ссылка с таким названием уже есть. Выберите другое название"));
-        return new TrafficLinkDTO(code, display, true, createdAt, 0, 0);
+        return new TrafficLinkDTO(code, display, true, createdAt, 0, 0, TrafficLinkDTO.TrafficFunnel.EMPTY, null);
     }
 
     @Override
@@ -69,10 +71,8 @@ class TrafficLinkServiceImpl implements TrafficLinkService {
     }
 
     @Override
-    public void recordVisit(String code, UUID eventId) {
-        if (CODE.matcher(code).matches()) {
-            writer.recordVisit(code, eventId);
-        }
+    public boolean recordVisit(String code, UUID eventId) {
+        return CODE.matcher(code).matches() && writer.recordVisit(code, eventId);
     }
 
     @Override

@@ -11,5 +11,5 @@ public interface SaverTrafficLinks {
 
     boolean setEnabled(String code, boolean enabled);
 
-    void recordVisit(String code, UUID eventId);
+    boolean recordVisit(String code, UUID eventId);
 }

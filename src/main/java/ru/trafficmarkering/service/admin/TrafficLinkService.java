@@ -14,7 +14,7 @@ public interface TrafficLinkService {
 
     void setEnabled(String code, boolean enabled);
 
-    void recordVisit(String code, UUID eventId);
+    boolean recordVisit(String code, UUID eventId);
 
     /** Для ежедневной сводки. Левая граница включена, правая исключена. */
     long countVisits(Instant fromInclusive, Instant toExclusive);

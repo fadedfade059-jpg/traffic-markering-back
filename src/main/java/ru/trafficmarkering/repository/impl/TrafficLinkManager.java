@@ -4,6 +4,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import ru.trafficmarkering.dto.admin.TrafficLinkDTO;
+import ru.trafficmarkering.dto.admin.TrafficLinkDTO.TrafficFunnel;
+import ru.trafficmarkering.model.social.SocialLinkMethod;
 import ru.trafficmarkering.repository.GetterTrafficLinks;
 import ru.trafficmarkering.repository.SaverTrafficLinks;
 
@@ -19,19 +21,74 @@ class TrafficLinkManager implements GetterTrafficLinks, SaverTrafficLinks {
 
     private final JdbcTemplate jdbc;
 
+    // Группируем каждый вид действий отдельно, иначе несколько соцсетей или роликов
+    // одного человека размножат строки регистраций. Один запрос для всех ссылок.
     @Override
-    public List<TrafficLinkDTO> list(Instant since) {
+    public List<TrafficLinkDTO> list(Instant since, SocialLinkMethod method) {
         return jdbc.query("""
-                SELECT l.code, l.name, l.enabled, l.created_at,
-                       count(v.visited_at) AS total_visits,
-                       count(*) FILTER (WHERE v.visited_at >= coalesce(?::timestamptz, '-infinity')) AS period_visits
-                FROM traffic_link l LEFT JOIN traffic_visit v ON v.code = l.code
-                GROUP BY l.code
+                WITH bounds AS (
+                    SELECT coalesce(?::timestamptz, '-infinity') AS since
+                ), visits AS (
+                    SELECT code, count(*) AS total_visits, count(*) FILTER (WHERE visited_at >= since) AS period_visits
+                    FROM traffic_visit CROSS JOIN bounds GROUP BY code
+                ), cohort AS (
+                    SELECT v.code, r.user_id, r.role, r.registered_at, r.returned_after_day
+                    FROM traffic_registration r JOIN traffic_visit v USING (event_id) CROSS JOIN bounds
+                    WHERE v.visited_at >= since AND v.visited_at > now() - interval '12 months'
+                ), registrations AS (
+                    SELECT code, count(*) FILTER (WHERE role = 'CREATOR') AS creators,
+                           count(*) FILTER (WHERE role = 'CUSTOMER') AS advertisers,
+                           count(*) FILTER (WHERE role = 'CREATOR' AND returned_after_day) AS returned_creators,
+                           count(*) FILTER (WHERE role = 'CUSTOMER' AND returned_after_day) AS returned_advertisers
+                    FROM cohort GROUP BY code
+                ), accounts AS (
+                    SELECT c.code, count(DISTINCT c.user_id) AS connected
+                    FROM cohort c JOIN social_account s USING (user_id)
+                    WHERE c.role = 'CREATOR' AND s.status = 'ACTIVE' AND s.link_method = ?
+                      AND s.connected_at >= c.registered_at
+                    GROUP BY c.code
+                ), work AS (
+                    SELECT c.code, a.creator_id, a.views, a.status IN ('APPROVED','COMPLETED') AS approved,
+                           a.status <> 'IN_PROGRESS' AND a.video_url IS NOT NULL AS submitted
+                    FROM cohort c JOIN application a ON a.creator_id = c.user_id
+                    WHERE c.role = 'CREATOR' AND a.created_at >= c.registered_at
+                ), authors AS (
+                    SELECT code, count(DISTINCT creator_id) AS took_offer,
+                           count(DISTINCT creator_id) FILTER (WHERE submitted) AS sent,
+                           count(DISTINCT creator_id) FILTER (WHERE submitted AND approved) AS accepted,
+                           count(*) FILTER (WHERE submitted) AS videos,
+                           count(*) FILTER (WHERE submitted AND approved) AS approved_videos,
+                           sum(views) FILTER (WHERE submitted) AS video_views
+                    FROM work GROUP BY code
+                ), offers AS (
+                    SELECT c.code, o.id, o.customer_id, o.status = 'ACTIVE' AS active
+                    FROM cohort c JOIN campaign o ON o.customer_id = c.user_id
+                    WHERE c.role = 'CUSTOMER' AND o.created_at >= c.registered_at
+                ), customers AS (
+                    SELECT code, count(DISTINCT customer_id) AS created,
+                           count(DISTINCT customer_id) FILTER (WHERE active) AS running,
+                           count(*) AS campaigns, count(*) FILTER (WHERE active) AS active_campaigns
+                    FROM offers GROUP BY code
+                ), received AS (
+                    SELECT o.code, count(*) AS campaign_videos, sum(a.views) AS campaign_views
+                    FROM offers o JOIN application a ON a.campaign_id = o.id
+                    WHERE a.status <> 'IN_PROGRESS' AND a.video_url IS NOT NULL
+                    GROUP BY o.code
+                )
+                SELECT * FROM traffic_link l LEFT JOIN visits USING (code)
+                    LEFT JOIN registrations USING (code) LEFT JOIN accounts USING (code)
+                    LEFT JOIN authors USING (code) LEFT JOIN customers USING (code) LEFT JOIN received USING (code)
                 ORDER BY l.created_at DESC, l.code
                 """, (rs, row) -> new TrafficLinkDTO(
                 rs.getString("code"), rs.getString("name"), rs.getBoolean("enabled"),
-                rs.getTimestamp("created_at").toInstant(), rs.getLong("total_visits"), rs.getLong("period_visits")),
-                since == null ? null : Timestamp.from(since));
+                rs.getTimestamp("created_at").toInstant(), rs.getLong("total_visits"), rs.getLong("period_visits"),
+                new TrafficFunnel(rs.getLong("creators"), rs.getLong("advertisers"),
+                        rs.getLong("returned_creators"), rs.getLong("returned_advertisers"),
+                        rs.getLong("connected"), rs.getLong("took_offer"), rs.getLong("sent"), rs.getLong("accepted"),
+                        rs.getLong("videos"), rs.getLong("approved_videos"), rs.getLong("video_views"),
+                        rs.getLong("created"), rs.getLong("running"), rs.getLong("campaigns"),
+                        rs.getLong("active_campaigns"), rs.getLong("campaign_videos"), rs.getLong("campaign_views")), null),
+                since == null ? null : Timestamp.from(since), method.name());
     }
 
     @Override
@@ -48,13 +105,13 @@ class TrafficLinkManager implements GetterTrafficLinks, SaverTrafficLinks {
     }
 
     @Override
-    public void recordVisit(String code, UUID eventId) {
+    public boolean recordVisit(String code, UUID eventId) {
         // Проверка статуса и дедупликация повторной отправки события — в одном запросе.
-        jdbc.update("""
+        return jdbc.update("""
                 INSERT INTO traffic_visit (event_id, code)
                 SELECT ?, code FROM traffic_link WHERE code = ? AND enabled
                 ON CONFLICT (event_id) DO NOTHING
-                """, eventId, code);
+                """, eventId, code) == 1;
     }
 
     @Override

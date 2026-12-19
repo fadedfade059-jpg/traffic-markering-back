@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.admin.TrafficLinkDTO;
 import ru.trafficmarkering.service.admin.TrafficLinkService;
+import ru.trafficmarkering.service.studio.telegram.StudioBotInfo;
 
 import java.util.List;
 import java.util.Map;
@@ -40,23 +41,26 @@ public class TrafficLinkController {
             Pattern.CASE_INSENSITIVE);
 
     private final TrafficLinkService links;
+    private final StudioBotInfo studio;
 
     public record CreateTrafficLinkRequest(String name) {}
     public record SetTrafficLinkEnabledRequest(@NotNull Boolean enabled) {}
     public record TrafficVisitRequest(@NotNull UUID eventId) {}
 
-    @Operation(summary = "Переходы по источникам за всё время и за последние дни",
+    @Operation(summary = "Переходы по источникам, подтверждённые регистрации и действия привлечённых пользователей",
             security = @SecurityRequirement(name = "Bearer"))
     @GetMapping(ADMIN)
     public List<TrafficLinkDTO> listTrafficLinks(@RequestParam(required = false) Integer days) {
-        return links.list(days);
+        List<TrafficLinkDTO> sources = links.list(days);
+        String username = studio.knownUsername();
+        return sources.stream().map(source -> source.withBot(username)).toList();
     }
 
     @Operation(summary = "Создать именную ссылку", security = @SecurityRequirement(name = "Bearer"))
     @PostMapping(ADMIN)
     @ResponseStatus(HttpStatus.CREATED)
     public TrafficLinkDTO createTrafficLink(@RequestBody CreateTrafficLinkRequest request) {
-        return links.create(request.name());
+        return links.create(request.name()).withBot(studio.knownUsername());
     }
 
     @Operation(summary = "Приостановить или возобновить подсчёт переходов",
