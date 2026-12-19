@@ -33,6 +33,7 @@ import ru.trafficmarkering.service.http.ShortLinkResolver;
 import ru.trafficmarkering.service.application.video.VideoValidationChain;
 import ru.trafficmarkering.service.scrape.ScrapeCreatorsApi;
 import ru.trafficmarkering.service.social.SocialIntegration;
+import ru.trafficmarkering.service.topgift.TopgiftRegistry;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -49,9 +50,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ApplicationServiceImplTest {
@@ -78,6 +82,7 @@ class ApplicationServiceImplTest {
 
     private final ru.trafficmarkering.service.views.ViewsSyncService viewsSyncService =
             mock(ru.trafficmarkering.service.views.ViewsSyncService.class);
+    private final TopgiftRegistry topgiftRegistry = mock(TopgiftRegistry.class);
 
     private final ApplicationServiceImpl service = new ApplicationServiceImpl(
             getterApplication, saverApplication, applicationDeleter, getterCampaign, getterCreatorProfile,
@@ -86,7 +91,7 @@ class ApplicationServiceImplTest {
             new VideoValidationChain(getterApplication, getterSocialAccount, shortLinkResolver, scrapeCreatorsApi,
                     new SocialIntegration(false)),
             notifications, new PlacementDtos(mock(ru.trafficmarkering.service.storage.FileStorage.class)),
-            viewsSyncService);
+            viewsSyncService, topgiftRegistry);
 
     {
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.NEW);
@@ -139,13 +144,22 @@ class ApplicationServiceImplTest {
         when(getterApplication.getActiveByVideoKey(anyString())).thenReturn(Optional.empty());
         when(getterApplication.existsByPublicId(anyString())).thenReturn(false);
         when(getterCreatorProfile.getByUserId(creator.getId())).thenReturn(Optional.empty());
-        when(saverApplication.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        UUID applicationId = UUID.randomUUID();
+        when(saverApplication.save(any())).thenAnswer(invocation -> {
+            Application application = invocation.getArgument(0);
+            application.setId(applicationId);
+            return application;
+        });
 
         ApplicationDTO saved = service.apply(request(campaign, YOUTUBE_URL));
 
         assertEquals("YOUTUBE_SHORTS", saved.platform());
         assertEquals(campaign.getId(), saved.campaignId());
         verify(saverApplication).save(any());
+        var order = inOrder(viewsSyncService, topgiftRegistry, notifications);
+        order.verify(viewsSyncService).captureNow(applicationId);
+        order.verify(topgiftRegistry).claim(campaign.getId(), applicationId, YOUTUBE_URL, null);
+        order.verify(notifications).submitted(any());
     }
 
     @Test
@@ -237,6 +251,7 @@ class ApplicationServiceImplTest {
         assertNull(saved.videoUrl());
         assertNull(saved.platform());
         verify(getterSocialAccount, never()).getActiveByUserIdAndPlatform(any(), any());
+        verifyNoInteractions(topgiftRegistry);
     }
 
     @Test
@@ -279,6 +294,31 @@ class ApplicationServiceImplTest {
         verify(saverApplication).save(application);
         // просмотры фиксируются один раз — при подаче
         verify(viewsSyncService).captureNow(application.getId());
+        verify(topgiftRegistry).claim(campaign.getId(), application.getId(), YOUTUBE_URL, null);
+    }
+
+    @Test
+    void attachVideo_conflictWithBotStopsSubmissionBeforeNotifications() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = inProgress(campaign);
+        Instant publishedAt = Instant.now().minus(1, ChronoUnit.HOURS);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        when(viewsSyncService.captureNow(application.getId())).thenAnswer(invocation -> {
+            application.setVideoPublishedAt(publishedAt);
+            return null;
+        });
+        doThrow(new ResponseStatusException(HttpStatus.CONFLICT)).when(topgiftRegistry)
+                .claim(campaign.getId(), application.getId(), YOUTUBE_URL, publishedAt);
+
+        ResponseStatusException conflict = assertThrows(ResponseStatusException.class,
+                () -> service.attachVideo(application.getId(), ApplicationVideoRequestDTO.builder()
+                        .videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).build()));
+
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatusCode());
+        verifyNoInteractions(notifications);
     }
 
     @Test
@@ -297,6 +337,7 @@ class ApplicationServiceImplTest {
                 ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).build()));
 
         verify(notifications, never()).submitted(any());
+        verifyNoInteractions(topgiftRegistry);
     }
 
     @Test

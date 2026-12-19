@@ -37,6 +37,7 @@ import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.fraud.FraudCheckService;
+import ru.trafficmarkering.service.topgift.TopgiftRegistry;
 import ru.trafficmarkering.service.views.ViewsSyncService;
 import ru.trafficmarkering.util.PublicIdGenerator;
 
@@ -86,6 +87,7 @@ class ApplicationServiceImpl implements ApplicationService {
     private final ApplicationNotifications notifications;
     private final PlacementDtos placementDtos;
     private final ViewsSyncService viewsSyncService;
+    private final TopgiftRegistry topgiftRegistry;
 
     @Override
     @Transactional
@@ -139,8 +141,7 @@ class ApplicationServiceImpl implements ApplicationService {
 
         Application saved = saverApplication.save(application);
         if (rawVideoUrl != null) {
-            captureViews(saved);
-            notifications.submitted(saved);
+            captureAndSubmit(saved);
         }
         return toDto(saved);
     }
@@ -172,8 +173,7 @@ class ApplicationServiceImpl implements ApplicationService {
         }
 
         saverApplication.save(application);
-        captureViews(application);
-        notifications.submitted(application);
+        captureAndSubmit(application);
         return toDto(requireApplication(id));
     }
 
@@ -398,8 +398,12 @@ class ApplicationServiceImpl implements ApplicationService {
      * Просмотры снимаются один раз — при подаче ролика на проверку; дальше их никто не обновляет.
      * Площадка не отдала просмотры — подача не проходит, креатор пробует ещё раз.
      */
-    private void captureViews(Application application) {
+    private void captureAndSubmit(Application application) {
         viewsSyncService.captureNow(application.getId());
+        // Дату даёт площадка при замере. Конфликт откатывает и замер, и саму подачу до уведомления.
+        topgiftRegistry.claim(application.getCampaign().getId(), application.getId(),
+                application.getVideoUrl(), application.getVideoPublishedAt());
+        notifications.submitted(application);
     }
 
     private void requireAcceptingApplications(Campaign campaign) {
