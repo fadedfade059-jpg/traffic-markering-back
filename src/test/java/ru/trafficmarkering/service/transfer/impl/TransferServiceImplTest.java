@@ -86,6 +86,7 @@ class TransferServiceImplTest {
     @BeforeEach
     void setUp() {
         when(currentUserService.require(Role.FINANCE_MANAGER)).thenReturn(finance);
+        when(currentUserService.requirePayoutManager()).thenReturn(finance);
         when(currentUserService.require(Role.CUSTOMER)).thenReturn(customer);
         when(walletService.topUpTronAddress()).thenReturn(PLATFORM_TRON);
         when(usdtRateService.current()).thenReturn(rate("1"));

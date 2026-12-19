@@ -33,6 +33,10 @@ public interface TransferService {
 
     List<OperationRowDTO> payouts();
 
+    OperationDetailDTO payout(String publicId);
+
+    OperationDetailDTO rejectPayout(String publicId, TransferRejectRequestDTO request);
+
     OperationDetailDTO claimPayout(User actor, String publicId);
 
     OperationDetailDTO releasePayout(User actor, String publicId, Instant claimedAt);

@@ -55,8 +55,16 @@ public class WebSecurityConfig {
                     .requestMatchers(HttpMethod.DELETE, ModerationTrialAccess.PATH + "/{id}").hasRole(trialRole)
                     .requestMatchers("/api/superadmin/**").hasRole("SUPER_ADMIN")
                     .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                    // ADMIN управляет только выплатами креаторов. Остальные операции доступны финансистам.
+                    .requestMatchers(HttpMethod.GET, "/api/finance/payouts", "/api/finance/payouts/{publicId}",
+                            "/api/finance/payout-bot").hasAnyRole("ADMIN", "FINANCE_MANAGER")
+                    .requestMatchers(HttpMethod.POST, "/api/finance/payouts/{publicId}/claim",
+                            "/api/finance/payouts/{publicId}/release", "/api/finance/payouts/{publicId}/sent",
+                            "/api/finance/payouts/{publicId}/reject", "/api/finance/payouts/trial",
+                            "/api/finance/payouts/{publicId}/trial-sent", "/api/finance/payouts/{publicId}/trial-confirm")
+                            .hasAnyRole("ADMIN", "FINANCE_MANAGER")
                     .requestMatchers("/api/finance/**").hasRole("FINANCE_MANAGER")
-                    .requestMatchers("/api/files/transfer-proof/**").hasAnyRole("FINANCE_MANAGER", "CUSTOMER")
+                    .requestMatchers("/api/files/transfer-proof/**").hasAnyRole("FINANCE_MANAGER", "CUSTOMER", "ADMIN")
                     .requestMatchers("/api/files/placement-proof/**").hasRole("CREATOR")
                     .requestMatchers("/api/files/stats-recording/**").hasRole("CREATOR")
                     .requestMatchers("/api/wallet/**").hasRole("CUSTOMER")

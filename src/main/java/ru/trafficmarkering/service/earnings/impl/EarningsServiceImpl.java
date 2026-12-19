@@ -72,6 +72,7 @@ class EarningsServiceImpl implements EarningsService {
     private final UsdtRateService usdtRateService;
     private final CommissionProperties commissionProperties;
     private final CampaignAccrualService campaignAccrualService;
+    private final PayoutFunding funding;
 
     /** Окно удержания в днях: в кошелёк уезжают только просмотры, снятые не позже чем N дней назад */
     @Value("${earnings.hold-days:7}")
@@ -170,6 +171,7 @@ class EarningsServiceImpl implements EarningsService {
                 WalletTransactionStatus.PENDING, null, creator, "USDT " + network.label() + " → " + address);
         Transfer transfer = saverTransfer.save(Transfer.builder()
                 .transaction(transaction)
+                .payoutApprovedAt(funding.reserve(transaction))
                 .network(network)
                 .networkFeeKopecks(network.networkFeeKopecks())
                 .tronAddress(address)
@@ -255,8 +257,9 @@ class EarningsServiceImpl implements EarningsService {
                 if (wallet == null) {
                     wallet = ledger.lockWallet(creator);
                 }
-                ledger.post(wallet, WalletTransactionType.EARNING, amount, WalletTransactionStatus.DONE,
-                        campaign, null, campaign.getTitle());
+                WalletTransaction credit = ledger.post(wallet, WalletTransactionType.EARNING, amount,
+                        WalletTransactionStatus.DONE, campaign, null, campaign.getTitle());
+                funding.recordCredit(credit, application);
                 long already = application.getCreditedKopecks() != null ? application.getCreditedKopecks() : 0L;
                 application.setCreditedKopecks(already + amount);
                 saverApplication.save(application);

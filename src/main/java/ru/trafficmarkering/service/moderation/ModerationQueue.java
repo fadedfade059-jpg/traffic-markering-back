@@ -240,7 +240,7 @@ public class ModerationQueue {
             if (moderator == null || !moderator.available(now)) {
                 return Optional.<Claim>empty();
             }
-            Optional<UUID> next = assignments.lockNextApplication(moderatorId);
+            Optional<UUID> next = assignments.lockNextApplication(moderatorId, now.minus(hold()));
             if (next.isEmpty()) {
                 return Optional.<Claim>empty();
             }
@@ -431,6 +431,49 @@ public class ModerationQueue {
             assignment.resetInput();
             return true;
         }));
+    }
+
+    /** Закрывает только назначение. Реальная заявка остаётся PENDING, адресный тест завершается. */
+    public Outcome skip(long assignmentId, long telegramId, long messageId, Long reductionReplyId) {
+        record Skipped(ModerationAssignment assignment, Long prompt) {}
+        Skipped skipped;
+        try {
+            skipped = tx.execute(status -> {
+                ModerationAssignment a = ownActive(assignmentId, telegramId);
+                if (a == null || !Objects.equals(a.getChatId(), telegramId) || a.getMessageId() == null
+                        || (reductionReplyId == null ? !Objects.equals(a.getMessageId(), messageId)
+                            : !reductionReplyId.equals(a.getReductionReplyId()))) {
+                    return null;
+                }
+                // Та же блокировка отклика, что при решении на сайте. Версия назначения
+                // защищает от параллельного решения, отзыва теста и повторного нажатия.
+                if (!a.isTrial() && applications.getByIdForUpdate(a.getApplicationId())
+                        .filter(app -> app.getStatus() == ApplicationStatus.PENDING).isEmpty()) {
+                    return null;
+                }
+                Instant now = Instant.now();
+                if (!a.getExpiresAt().isAfter(now)) {
+                    return null;
+                }
+                Long prompt = a.getInputPromptId();
+                a.close(Status.SKIPPED, now);
+                return new Skipped(a, prompt);
+            });
+        } catch (OptimisticLockingFailureException e) {
+            return Outcome.fail("Заявка изменилась. Проверьте последнее сообщение");
+        }
+        if (skipped == null) {
+            return Outcome.fail("Заявка закрыта или кнопка устарела");
+        }
+        kick();
+        if (telegram.enabled()) {
+            removeMessages(skipped.assignment(), null);
+            if (skipped.prompt() != null) {
+                client().deleteMessage(telegramId, skipped.prompt());
+            }
+        }
+        return new Outcome(true, skipped.assignment().isTrial()
+                ? "Тестовая заявка пропущена" : "Ролик возвращён в очередь без отказа");
     }
 
     public Outcome confirmReduction(long assignmentId, long telegramId, long replyId) {

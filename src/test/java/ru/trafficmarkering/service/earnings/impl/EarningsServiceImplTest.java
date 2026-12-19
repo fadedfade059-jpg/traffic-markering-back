@@ -87,7 +87,7 @@ class EarningsServiceImplTest {
             WalletLedgerTestSupport.reader(getterTransfer, fileStorage), getterWalletTransaction,
             getterTransfer, saverTransfer, getterApplication, saverApplication, currentUserService,
             getterViewSnapshot, creatorTrustService, fraudProperties, usdtRateService, new CommissionProperties(),
-            mock(CampaignAccrualService.class));
+            mock(CampaignAccrualService.class), mock(PayoutFunding.class));
 
     private final User creator = User.builder().id(1L).username("anna@traffic.ru").name("Аня").role(Role.CREATOR).build();
     private final Wallet wallet = Wallet.builder().id(10L).user(creator).balanceKopecks(7_000_00L).build();

@@ -260,7 +260,7 @@ class ModerationBotTest {
     void helpCommand() {
         properties.setHoldMinutes(21);
         bot.handle(text("/help"));
-        assertThat(lastReply()).contains("21 минута", "Пропустили 3 подряд");
+        assertThat(lastReply()).contains("21 минута", "«Пропустить»", "Автопауза после 3 просрочек");
     }
 
     @Test
@@ -404,6 +404,22 @@ class ModerationBotTest {
         verify(client).editMarkup(CHAT, MSG, null);
         verify(client, never()).editMessage(anyLong(), anyLong(), anyString(), any());
         verify(client, never()).sendMessage(anyLong(), anyString(), any(), any());
+    }
+
+    @Test
+    void skipWorksFromTheMainCardReasonsAndCurrentReductionPreview() {
+        assertThat(ModerationCard.decisionKeyboard(5).toString()).contains("Пропустить", "skip:5");
+        assertThat(ModerationCard.reasonsKeyboard(5).toString()).contains("skip:5");
+        var draft = new ModerationQueue.Reduction(5, "APP", 52, 20, "Причина", 100, 80, false);
+        assertThat(ModerationCard.reductionKeyboard(draft).toString()).contains("skipcut:5:52");
+        when(queue.skip(5, TG, MSG, null)).thenReturn(new ModerationQueue.Outcome(true, "Возвращено"));
+        bot.handle(button("skip:5"));
+        verify(client).answerCallback("cb-1", "Возвращено");
+        when(queue.skip(5, TG, MSG, 52L)).thenReturn(new ModerationQueue.Outcome(true, "Пропущено"));
+        bot.handle(button("skipcut:5:52"));
+        verify(client).tryEditMessage(CHAT, MSG, "Пропущено");
+        verify(queue, never()).decide(anyLong(), anyLong(), any(), any());
+        verify(queue, never()).confirmReduction(anyLong(), anyLong(), anyLong());
     }
 
     @Test

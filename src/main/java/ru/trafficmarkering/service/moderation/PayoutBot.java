@@ -34,6 +34,7 @@ class PayoutBot {
     private final PayoutDesk desk;
     private final PayoutProofStorage proofs;
     private final PayoutWalletLinks wallets;
+    private final PayoutTrials trials;
 
     private TelegramClient client() {
         return telegram.client();
@@ -64,7 +65,7 @@ class PayoutBot {
             }
             String key = proofs.store(message);
             UUID token = desk.prepare(chat, prompt, hash, key);
-            Card card = desk.card(pending.get());
+            Card card = desk.card(desk.actor(chat), pending.get());
             client().sendMessage(chat, "<b>Сверьте отправленный перевод</b>\n" + details(card)
                     + "\nАдрес <code>" + escape(card.address()) + "</code>\nTxID <code>" + escape(hash)
                     + "</code>\n\nПодтверждайте только после отправки USDT. Креатор увидит чек на сайте.",
@@ -94,19 +95,24 @@ class PayoutBot {
                 list(chat, message, page);
             } else {
                 String revision = parts.length == 4 ? parts[3] : "";
+                if (PayoutTrials.matches(code)) {
+                    trialAction(chat, message, actor, parts[1], code, revision);
+                    client().answerCallback(callback, null);
+                    return;
+                }
                 switch (parts[1]) {
-                    case "view" -> show(chat, message, actor, desk.card(code));
+                    case "view" -> show(chat, message, actor, desk.card(actor, code));
                     case "take" -> {
                         desk.take(chat, code);
-                        show(chat, message, actor, desk.card(code));
+                        show(chat, message, actor, desk.card(actor, code));
                     }
                     case "wallet" -> {
-                        Card card = desk.card(code);
+                        Card card = desk.card(actor, code);
                         card.requireOwner(actor, revision);
                         prepareTransfer(chat, message, card);
                     }
                     case "send" -> {
-                        Card card = desk.card(code);
+                        Card card = desk.card(actor, code);
                         card.requireOwner(actor, revision);
                         JsonNode prompt = client().sendMessage(chat, REQUEST + " <b>" + escape(code)
                                 + "</b> · " + money(card.net()) + " USDT · " + card.network().label()
@@ -116,7 +122,7 @@ class PayoutBot {
                         desk.prompt(chat, card, prompt.required("message_id").asLong());
                     }
                     case "free" -> {
-                        desk.card(code).requireOwner(actor, revision);
+                        desk.card(actor, code).requireOwner(actor, revision);
                         client().editMessage(chat, message, "Вернуть заявку <b>" + escape(code)
                                 + "</b> в очередь? Другой финансист сможет её оплатить. Если перевод уже начат, оставьте заявку за собой.",
                                 keyboard(List.of(List.of(button("Не переводил, вернуть", "pay:release:" + code + ":" + revision)),
@@ -124,11 +130,11 @@ class PayoutBot {
                     }
                     case "release" -> {
                         desk.release(chat, code, revision);
-                        show(chat, message, actor, desk.card(code));
+                        show(chat, message, actor, desk.card(actor, code));
                     }
                     case "confirm" -> {
                         String sent = desk.confirm(chat, UUID.fromString(code));
-                        show(chat, message, actor, desk.card(sent));
+                        show(chat, message, actor, desk.card(actor, sent));
                     }
                     default -> throw PayoutDesk.stale();
                 }
@@ -139,6 +145,30 @@ class PayoutBot {
         } catch (IllegalArgumentException e) {
             client().answerCallback(callback, "Обновите очередь через /payouts");
         }
+    }
+
+    private void trialAction(long chat, long message, User user, String action, String code, String revision) {
+        Card card = trials.card(user, code);
+        switch (action) {
+            case "view" -> { }
+            case "take" -> trials.claim(user, code);
+            case "release", "simulate", "sent" -> {
+                card.requireOwner(user, revision);
+                if ("simulate".equals(action)) {
+                    client().editMessage(chat, message, details(card)
+                            + "\n\n<b>Тестовая выплата.</b> Подтвердите имитацию отправки. Средства не спишутся.",
+                            keyboard(List.of(List.of(button("Отметить тестовую отправку", "pay:sent:" + code + ":" + revision)),
+                                    List.of(button("Назад", "pay:view:" + code)))));
+                    return;
+                }
+                if ("sent".equals(action)) trials.sent(user, code, card.claimed());
+                else trials.release(user, code, card.claimed());
+            }
+            case "finish" -> trials.finish(user, code);
+            case "age" -> trials.advance(user, code, Integer.parseInt(revision));
+            default -> throw PayoutDesk.stale();
+        }
+        show(chat, message, user, trials.card(user, code));
     }
 
     private void list(long chat, long message, int page) {
@@ -164,7 +194,19 @@ class PayoutBot {
     private void show(long chat, long message, User user, Card c) {
         String text = details(c) + "\n" + state(c);
         var rows = new ArrayList<List<Map<String, Object>>>();
-        if (c.status() == WalletTransactionStatus.PENDING) {
+        if (c.trial()) {
+            text += "\n\n<b>Тестовая выплата.</b> Деньги не списываются, чек не нужен.";
+            if (c.status() == WalletTransactionStatus.PENDING) {
+                if (c.owner() == null) {
+                    rows.add(List.of(button("Взять в работу", "pay:take:" + c.code())));
+                } else {
+                    rows.add(List.of(button("Имитировать перевод", "pay:simulate:" + c.code() + ":" + c.revision())));
+                    rows.add(List.of(button("Вернуть в очередь", "pay:release:" + c.code() + ":" + c.revision())));
+                }
+            } else if (c.status() == WalletTransactionStatus.SENT) {
+                rows.add(List.of(button("Подтвердить получение", "pay:finish:" + c.code())));
+            }
+        } else if (c.status() == WalletTransactionStatus.PENDING) {
             if (c.owner() == null) {
                 rows.add(List.of(button("Взять в работу", "pay:take:" + c.code())));
             } else if (c.owner().equals(user.getId())) {
@@ -207,7 +249,9 @@ class PayoutBot {
 
     private static String details(Card c) {
         return "<b>Выплата " + escape(c.code()) + "</b> · " + escape(c.creator())
-                + "\nПодана " + MSK.format(c.created()) + " МСК\nСрок " + MSK.format(c.due()) + " МСК"
+                + "\nПодана " + MSK.format(c.created()) + " МСК"
+                + (c.approved() == null ? "" : "\nОдобрение ролика " + MSK.format(c.approved()) + " МСК")
+                + "\nСрок " + MSK.format(c.due()) + " МСК"
                 + "\nСумма " + money(c.amount()) + " − комиссия " + money(c.commission()) + " − сеть " + money(c.fee())
                 + "\nК переводу <b>" + money(c.net()) + " USDT · " + c.network().label() + "</b>";
     }

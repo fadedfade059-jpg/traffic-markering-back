@@ -27,16 +27,14 @@ class PayoutClaimBusinessTest extends CustomerMoneySupport {
     private static final String REJECT = "/api/finance/operations/{id}/reject";
 
     @Test
-    void onlyFinanceCanClaimAndOnlyTheCurrentClaimCanSendOrRelease() {
+    void onlyTheCurrentClaimCanSendOrRelease() {
         String creator = creator();
         credit(meId(creator), 10_000);
         String id = payout(creator);
         String finance = staff(Role.FINANCE_MANAGER);
-        String admin = staff(Role.ADMIN);
         String boss = superAdmin();
         postAs(creator, null, CLAIM, id).andExpect(status().isForbidden());
-        postAs(admin, null, CLAIM, id).andExpect(status().isForbidden());
-        getAs(admin, "/api/finance/payout-bot").andExpect(status().isForbidden());
+        getAs(creator, "/api/finance/payout-bot").andExpect(status().isForbidden());
         getAs(finance, "/api/finance/payout-bot").andExpect(status().isOk())
                 .andExpect(jsonPath("$.linked").value(false));
         send(finance, id, Instant.now().toString(), "unclaimed").andExpect(status().isConflict());
@@ -71,6 +69,71 @@ class PayoutClaimBusinessTest extends CustomerMoneySupport {
                 .andExpect(jsonPath("$.transfer.txId").value("current-claim"));
         getAs(creator, "/api/earnings").andExpect(status().isOk())
                 .andExpect(jsonPath("$.balanceKopecks").value(0));
+    }
+
+    @Test
+    void adminCanReviewRejectAndPayCreatorRequestsButCannotOperateOtherAccounts() {
+        String admin = staff(Role.ADMIN);
+        String creator = creator();
+        credit(meId(creator), 20_000);
+        String id = payout(creator);
+        String other = payout(creator);
+
+        assertThat(texts(getAs(admin, "/api/auth/me").json().path("tabs"), "key"))
+                .contains("PAYOUTS").doesNotContain("CUSTOMER_WALLETS", "TOP_UPS", "OPERATIONS");
+        getAs(admin, "/api/finance/payout-bot").andExpect(status().isOk());
+        assertThat(texts(getAs(admin, "/api/finance/payouts").andExpect(status().isOk()).json(), "publicId"))
+                .contains(id, other);
+        getAs(admin, "/api/finance/payouts/{id}", id).andExpect(status().isOk())
+                .andExpect(jsonPath("$.transfer.transferKopecks").value(8450));
+        getAs(creator, "/api/finance/payouts/{id}", id).andExpect(status().isForbidden());
+        postAs(creator, Map.of("reason", "нет"), "/api/finance/payouts/{id}/reject", id).andExpect(status().isForbidden());
+        postAs(admin, Map.of("filename", "receipt.pdf", "contentType", "application/pdf"),
+                "/api/files/transfer-proof/presign").andExpect(status().isOk());
+
+        String first = claim(admin, id);
+        postAs(admin, Map.of("claimedAt", first), RELEASE, id).andExpect(status().isOk());
+        String current = claim(admin, id);
+        postAs(admin, Map.of("reason", "в работе"), "/api/finance/payouts/{id}/reject", id).andExpect(status().isConflict());
+        send(admin, id, current, "admin-transfer").andExpect(status().isOk())
+                .andExpect(jsonPath("$.transaction.status").value("SENT"));
+        postAs(admin, Map.of("reason", "слишком поздно"), "/api/finance/payouts/{id}/reject", id)
+                .andExpect(status().isConflict());
+        postAs(admin, Map.of("reason", "Проверьте реквизиты"), "/api/finance/payouts/{id}/reject", other)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.transaction.status").value("REJECTED"));
+        getAs(creator, "/api/earnings").andExpect(status().isOk()).andExpect(jsonPath("$.balanceKopecks").value(10_000));
+
+        String topUp = postAs(customer(), Map.of("amountKopecks", 100_000), "/api/wallet/top-ups")
+                .andExpect(status().isCreated()).json().at("/transaction/publicId").asText();
+        getAs(admin, "/api/finance/payouts/{id}", topUp).andExpect(status().isNotFound());
+        postAs(admin, Map.of("reason", "нет"), "/api/finance/payouts/{id}/reject", topUp).andExpect(status().isBadRequest());
+        postAs(admin, null, CLAIM, topUp).andExpect(status().isBadRequest());
+        getAs(admin, "/api/finance/customers").andExpect(status().isForbidden());
+        getAs(admin, "/api/finance/operations").andExpect(status().isForbidden());
+        getAs(admin, "/api/finance/operations/{id}", topUp).andExpect(status().isForbidden());
+        postAs(admin, Map.of("reason", "нет"), REJECT, topUp).andExpect(status().isForbidden());
+        getAs(admin, "/api/finance/top-ups").andExpect(status().isForbidden());
+        postAs(admin, null, "/api/finance/top-ups/{id}/confirm", topUp).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void adminCannotProcessTheirOwnCreatorPayoutOrKeepAccessAfterDemotion() {
+        String admin = staff(Role.ADMIN);
+        long adminId = meId(admin);
+        credit(adminId, 10_000);
+        String own = payout(admin);
+        assertThat(texts(getAs(admin, "/api/finance/payouts").andExpect(status().isOk()).json(), "publicId"))
+                .doesNotContain(own);
+        getAs(admin, "/api/finance/payouts/{id}", own).andExpect(status().isNotFound());
+        getAs(admin, "/api/earnings/operations/{id}", own).andExpect(status().isOk());
+        postAs(admin, null, CLAIM, own).andExpect(status().isForbidden());
+        postAs(admin, Map.of("reason", "нет"), "/api/finance/payouts/{id}/reject", own).andExpect(status().isForbidden());
+        send(admin, own, Instant.now().toString(), "self").andExpect(status().isForbidden());
+        claim(staff(Role.FINANCE_MANAGER), own);
+
+        jdbc.update("update users set role = 'CREATOR' where id = ?", adminId);
+        getAs(admin, "/api/finance/payouts").andExpect(status().isForbidden());
+        getAs(admin, "/api/finance/payout-bot").andExpect(status().isForbidden());
     }
 
     @Test

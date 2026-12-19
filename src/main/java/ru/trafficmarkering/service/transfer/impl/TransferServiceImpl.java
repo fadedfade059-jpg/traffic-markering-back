@@ -213,26 +213,44 @@ class TransferServiceImpl implements TransferService {
     @Override
     @Transactional(readOnly = true)
     public List<OperationRowDTO> payouts() {
-        currentUserService.require(Role.FINANCE_MANAGER);
+        User actor = currentUserService.requirePayoutManager();
         return operationReader.rows(getterWalletTransaction.getByType(WalletTransactionType.PAYOUT).stream()
+                .filter(tx -> !ownAdminPayout(actor, tx))
                 .sorted(OPEN_FIRST)
                 .toList());
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public OperationDetailDTO payout(String publicId) {
+        User actor = currentUserService.requirePayoutManager();
+        WalletTransaction tx = getterWalletTransaction.getByPublicIdWithDetails(publicId)
+                .filter(t -> t.getType() == WalletTransactionType.PAYOUT && !ownAdminPayout(actor, t))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Заявка на выплату не найдена"));
+        return operationReader.detail(tx);
+    }
+
+    private static boolean ownAdminPayout(User actor, WalletTransaction tx) {
+        return actor.getRole() == Role.ADMIN && tx.belongsTo(actor);
+    }
+
+    @Override
     @Transactional
     public OperationDetailDTO markPayoutSent(String publicId, TransferSentRequestDTO request) {
-        return markPayoutSent(currentUserService.require(Role.FINANCE_MANAGER), publicId, request);
+        return markPayoutSent(currentUserService.requirePayoutManager(), publicId, request);
     }
 
     // Одинаковая блокировка проводки для сайта, бота и отмены креатором.
     private Transfer pendingPayout(User actor, String publicId) {
-        if (actor == null || actor.getRole() == null || !actor.getRole().implies(Role.FINANCE_MANAGER)) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Нужны права финансиста");
+        if (actor == null || actor.getRole() == null || !actor.getRole().canManagePayouts()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Нужны права администратора или финансиста");
         }
         WalletTransaction transaction = requireExternal(publicId);
         if (transaction.getType() != WalletTransactionType.PAYOUT) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Это не заявка на выплату");
+        }
+        if (ownAdminPayout(actor, transaction)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Свою заявку должен обработать другой сотрудник");
         }
         if (transaction.getStatus() != WalletTransactionStatus.PENDING) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Заявка уже обработана");
@@ -294,6 +312,13 @@ class TransferServiceImpl implements TransferService {
 
     @Override
     @Transactional
+    public OperationDetailDTO rejectPayout(String publicId, TransferRejectRequestDTO request) {
+        User actor = currentUserService.requirePayoutManager();
+        return rejectTransfer(actor, pendingPayout(actor, publicId), request);
+    }
+
+    @Override
+    @Transactional
     public OperationDetailDTO reject(String publicId, TransferRejectRequestDTO request) {
         User actor = currentUserService.require(Role.FINANCE_MANAGER);
         WalletTransaction transaction = requireExternal(publicId);
@@ -303,7 +328,11 @@ class TransferServiceImpl implements TransferService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Операция уже закрыта: " + transaction.getStatus().getDescription().toLowerCase());
         }
-        Transfer transfer = requireTransfer(transaction);
+        return rejectTransfer(actor, requireTransfer(transaction), request);
+    }
+
+    private OperationDetailDTO rejectTransfer(User actor, Transfer transfer, TransferRejectRequestDTO request) {
+        WalletTransaction transaction = transfer.getTransaction();
         if (transaction.getType() == WalletTransactionType.PAYOUT
                 && (transaction.getStatus() != WalletTransactionStatus.PENDING || transfer.getClaimedBy() != null)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Нельзя отклонить выплату в работе или после отправки");

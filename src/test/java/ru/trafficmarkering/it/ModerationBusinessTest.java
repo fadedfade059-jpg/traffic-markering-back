@@ -372,6 +372,48 @@ class ModerationBusinessTest extends BusinessTest {
     }
 
     @Test
+    void manualSkipGivesTheNextVideoToTheManagerAndReturnsTheFirstToOtherManagers() throws Exception {
+        long chat = uniqueTelegramId();
+        String username = uniqueUsername();
+        long manager = linkedModerator(username, chat);
+        long other = jdbc.queryForObject("insert into moderator (username) values (?) returning id",
+                Long.class, uniqueUsername());
+        UUID first = pendingApplication("Уступить коллеге");
+        UUID next = pendingApplication("Проверить сейчас");
+        // Ставим свои ролики первыми, не меняя существующие заявки общей тестовой базы.
+        jdbc.update("update application set submitted_at = '2000-01-01' where id = ?", first);
+        jdbc.update("update application set submitted_at = '2000-01-02' where id = ?", next);
+        long id = activeAssignment(first, manager, chat);
+        jdbc.update("update moderation_assignment set message_id = 42 where id = ?", id);
+        assertThat(queue.beginRejection(id, chat, 43)).isTrue();
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<Boolean> skip = () -> {
+                start.await();
+                return queue.skip(id, chat, 42, null).done();
+            };
+            var one = executor.submit(skip);
+            var two = executor.submit(skip);
+            start.countDown();
+            assertThat(List.of(one.get(), two.get())).containsExactlyInAnyOrder(true, false);
+        }
+        assertThat(assignmentStatus(id)).isEqualTo("SKIPPED");
+        assertThat(queue.awaitingReason(chat)).isEmpty();
+        assertThat(queue.rejectReply(id, chat, 43, "Старый ответ").done()).isFalse();
+        assertThat(queue.decide(id, chat, ApplicationStatus.APPROVED, null).done()).isFalse();
+        assertThat(roster.stats(manager)).containsExactly(0, 0, 0, 0);
+        assertThat(jdbc.queryForMap("select status, rejection_reason, moderated_by_moderator from application where id = ?", first))
+                .containsEntry("status", "PENDING").containsEntry("rejection_reason", null)
+                .containsEntry("moderated_by_moderator", null);
+        Instant cutoff = Instant.now().minus(Duration.ofMinutes(30));
+        assertThat(assignments.lockNextApplication(manager, cutoff)).contains(next);
+        assertThat(assignments.lockNextApplication(other, cutoff)).contains(first);
+        // Когда есть альтернатива, она важнее пропущенного даже после паузы.
+        assertThat(assignments.lockNextApplication(manager, Instant.now().plusSeconds(1))).contains(next);
+        jdbc.update("update application set status = 'APPROVED' where id in (?,?)", first, next);
+    }
+
+    @Test
     void siteDecisionWinsOverStaleBotButton() {
         String username = uniqueUsername();
         long telegramId = uniqueTelegramId();

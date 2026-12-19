@@ -209,14 +209,20 @@ final class ModerationCard {
         return keyboard(List.of(List.of(
                 button("✅ Принять", "ok:" + assignmentId),
                 button("❌ Отклонить", "no:" + assignmentId)),
-                List.of(button("↘️ Снизить выплату", "cut:" + assignmentId))));
+                List.of(button("↘️ Снизить выплату", "cut:" + assignmentId)),
+                List.of(skipButton(assignmentId))));
+    }
+
+    private static Map<String, Object> skipButton(long assignmentId) {
+        return button("⏭ Пропустить", "skip:" + assignmentId);
     }
 
     static Map<String, Object> reductionKeyboard(ModerationQueue.Reduction draft) {
         String key = draft.assignmentId() + ":" + draft.replyId();
         return keyboard(List.of(List.of(
                 button("✅ Одобрить −" + draft.percent() + "%", "apply:" + key),
-                button("Отмена", "cancel:" + key))));
+                button("Отмена", "cancel:" + key)),
+                List.of(button("⏭ Пропустить", "skipcut:" + key))));
     }
 
     static Map<String, Object> reasonsKeyboard(long assignmentId) {
@@ -225,7 +231,7 @@ final class ModerationCard {
             rows.add(List.of(button(REASONS.get(i), "rj:" + assignmentId + ":" + i)));
         }
         rows.add(List.of(button("✍️ Своя причина", "rt:" + assignmentId)));
-        rows.add(List.of(button("↩️ Назад", "bk:" + assignmentId)));
+        rows.add(List.of(button("↩️ Назад", "bk:" + assignmentId), skipButton(assignmentId)));
         return keyboard(rows);
     }
 }

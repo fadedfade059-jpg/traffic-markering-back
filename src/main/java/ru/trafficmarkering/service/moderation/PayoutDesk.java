@@ -9,6 +9,7 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.transfer.PayoutBotDTO;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
 import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.wallet.PayoutNetwork;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
@@ -31,33 +32,35 @@ public class PayoutDesk {
     private final UserRepository users;
     private final TransferService transfers;
     private final ModerationTelegram telegram;
+    private final PayoutTrials trials;
 
     public PayoutBotDTO bot(User user) {
         boolean linked = Boolean.TRUE.equals(db.queryForObject("""
                 select exists(select 1 from studio_profile where user_id = ? and telegram_id > 0
                     and telegram_linked_at is not null)
                 """, Boolean.class, user.getId()));
-        return new PayoutBotDTO(telegram.username(), linked);
+        return new PayoutBotDTO(telegram.username(), linked, trials.enabled());
     }
 
     Optional<User> finance(long chat) {
         return db.queryForList("""
                 select u.id from studio_profile p join users u on u.id = p.user_id
                  where p.telegram_id = ? and p.telegram_linked_at is not null
-                   and u.role in ('FINANCE_MANAGER','SUPER_ADMIN')
+                   and u.role in ('FINANCE_MANAGER','SUPER_ADMIN','ADMIN')
                 """, Long.class, chat).stream().findFirst().flatMap(users::findById);
     }
 
     User actor(long chat) {
         return finance(chat).orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN,
-                "Привяжите Telegram в разделе «Выплаты» на сайте. Доступ есть у финансиста и супер-админа."));
+                "Привяжите Telegram в разделе «Выплаты» на сайте. Доступ есть у финансиста и администратора."));
     }
 
     record Card(long id, String code, Instant created, WalletTransactionStatus status, String creator,
                 PayoutNetwork network, String address, long amount, long commission, long fee,
-                Long owner, String ownerName, Instant claimed, String txId) {
+                Long owner, String ownerName, Instant claimed, String txId, Instant approved) {
         long net() { return Transfer.payoutNetKopecks(amount, commission, fee); }
-        Instant due() { return created.plusSeconds(7 * 86400L); }
+        Instant due() { return (approved != null ? approved : created).plusSeconds(7 * 86400L); }
+        boolean trial() { return PayoutTrials.matches(code); }
         String revision() {
             return claimed == null ? "" : Long.toString(claimed.getEpochSecond() * 1_000_000 + claimed.getNano() / 1000, 36);
         }
@@ -72,43 +75,59 @@ public class PayoutDesk {
     private static final String CARDS = """
             select w.id, w.public_id, w.created_at, w.status, c.name, t.network, t.tron_address,
                    abs(w.amount_kopecks), t.commission_kopecks, t.network_fee_kopecks, t.claimed_by,
-                   f.name, t.claimed_at, t.tx_id
+                   f.name, t.claimed_at, t.tx_id, t.payout_approved_at
               from wallet_transaction w join transfer t on t.transaction_id = w.id
               join wallet a on a.id = w.wallet_id join users c on c.id = a.user_id
               left join users f on f.id = t.claimed_by
-             where w.type = 'PAYOUT'
+             where w.type = 'PAYOUT' and c.id <> ?
             """;
 
-    private List<Card> cards(String filter, Object... args) {
+    private List<Card> cards(User user, String filter, Object... args) {
+        // Администратор также бывает креатором. Свою заявку он видит только в «Мой заработок».
+        Object[] params = new Object[args.length + 1];
+        params[0] = user.getRole() == Role.ADMIN ? user.getId() : -1L;
+        System.arraycopy(args, 0, params, 1, args.length);
         return db.query(CARDS + filter, (rs, i) -> new Card(rs.getLong(1), rs.getString(2),
                 rs.getTimestamp(3).toInstant(), WalletTransactionStatus.valueOf(rs.getString(4)), rs.getString(5),
                 PayoutNetwork.valueOf(rs.getString(6)), rs.getString(7), rs.getLong(8), rs.getLong(9),
                 rs.getLong(10), rs.getObject(11, Long.class), rs.getString(12),
-                rs.getTimestamp(13) == null ? null : rs.getTimestamp(13).toInstant(), rs.getString(14)), args);
+                rs.getTimestamp(13) == null ? null : rs.getTimestamp(13).toInstant(), rs.getString(14),
+                rs.getTimestamp(15) == null ? null : rs.getTimestamp(15).toInstant()), params);
     }
 
     List<Card> page(long chat, int page) {
-        actor(chat);
-        return cards("""
+        User user = actor(chat);
+        Card demo = trials.active(user);
+        long offset = (long) page * PAGE_SIZE - (demo != null && page > 0 ? 1 : 0);
+        List<Card> rows = cards(user, """
                  and w.status in ('PENDING','SENT')
-                 order by w.status, w.created_at, w.id limit ? offset ?
-                """, PAGE_SIZE + 1, (long) page * PAGE_SIZE);
+                 order by w.status, coalesce(t.payout_approved_at, w.created_at), w.created_at, w.id limit ? offset ?
+                """, PAGE_SIZE + 1, offset);
+        if (demo != null && page == 0) rows.addFirst(demo);
+        return rows;
     }
 
-    Card card(String code) {
-        return cards(" and w.public_id = ?", code).stream().findFirst().orElseThrow(PayoutDesk::stale);
+    Card card(User user, String code) {
+        if (PayoutTrials.matches(code)) return trials.card(user, code);
+        return cards(user, " and w.public_id = ?", code).stream().findFirst().orElseThrow(PayoutDesk::stale);
     }
 
     @Transactional
     public void take(long chat, String code) {
-        transfers.claimPayout(actor(chat), code);
+        User user = actor(chat);
+        if (PayoutTrials.matches(code)) trials.claim(user, code);
+        else transfers.claimPayout(user, code);
     }
 
     @Transactional
     public void release(long chat, String code, String revision) {
         User user = actor(chat);
-        Card card = card(code);
+        Card card = card(user, code);
         card.requireOwner(user, revision);
+        if (card.trial()) {
+            trials.release(user, code, card.claimed());
+            return;
+        }
         transfers.releasePayout(user, code, card.claimed());
         db.update("delete from payout_bot_prompt where transaction_id = ?", card.id());
     }
@@ -116,7 +135,8 @@ public class PayoutDesk {
     @Transactional
     public void prompt(long chat, Card card, long messageId) {
         User user = actor(chat);
-        card(card.code()).requireOwner(user, card.revision());
+        if (card.trial()) throw stale();
+        card(user, card.code()).requireOwner(user, card.revision());
         db.update("delete from payout_bot_prompt where created_at < now() - interval '24 hours'");
         db.update("""
                 insert into payout_bot_prompt (transaction_id, user_id, chat_id, message_id, claimed_at)

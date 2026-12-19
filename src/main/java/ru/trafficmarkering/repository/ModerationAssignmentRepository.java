@@ -61,22 +61,26 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
     Optional<ModerationAssignment> findFirstByApplicationIdAndStatsFileIdNotNullOrderByIdDesc(UUID applicationId);
 
     /**
-     * Следующий ролик для менеджера: на модерации и ни у кого сейчас не висит. Первыми — те, что этот
-     * менеджер ещё не видел (пропущенное уходит другим), дальше — по времени подачи.
+     * Добровольный пропуск действует только для этого менеджера. Другим ролик доступен сразу.
+     * Через одно окно проверки его можно назначить повторно, когда иных заявок нет.
      * SKIP LOCKED — два диспетчера (например, во время деплоя) не возьмут один ролик.
      */
     @Query(value = """
             SELECT a.id FROM application a
+            CROSS JOIN LATERAL (
+                SELECT count(*) AS attempts, max(m.closed_at) FILTER (WHERE m.status = 'SKIPPED') AS last_skip
+                FROM moderation_assignment m
+                WHERE m.application_id = a.id AND m.moderator_id = :moderatorId
+            ) seen
             WHERE a.status = 'PENDING'
+              AND (seen.last_skip IS NULL OR seen.last_skip <= :skipBefore)
               AND NOT EXISTS (SELECT 1 FROM moderation_assignment m
                               WHERE m.application_id = a.id AND m.status = 'ACTIVE')
-            ORDER BY (SELECT count(*) FROM moderation_assignment m
-                      WHERE m.application_id = a.id AND m.moderator_id = :moderatorId) ASC,
-                     COALESCE(a.submitted_at, a.created_at) ASC
+            ORDER BY (seen.last_skip IS NOT NULL), seen.attempts, COALESCE(a.submitted_at, a.created_at), a.id
             LIMIT 1
             FOR UPDATE OF a SKIP LOCKED
             """, nativeQuery = true)
-    Optional<UUID> lockNextApplication(@Param("moderatorId") Long moderatorId);
+    Optional<UUID> lockNextApplication(@Param("moderatorId") Long moderatorId, @Param("skipBefore") Instant skipBefore);
 
     @Query(value = "SELECT count(*) FROM application a WHERE a.status = 'PENDING' AND NOT EXISTS "
             + "(SELECT 1 FROM moderation_assignment m WHERE m.application_id = a.id AND m.status = 'ACTIVE')",

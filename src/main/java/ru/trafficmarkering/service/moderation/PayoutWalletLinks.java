@@ -71,7 +71,9 @@ public class PayoutWalletLinks {
                  where l.token = ? and l.issued_at > now() - interval '2 minutes'
                    and w.id = l.transaction_id and w.type = 'PAYOUT' and w.status = 'PENDING'
                    and t.transaction_id = w.id and t.claimed_by = l.user_id and t.claimed_at = l.claimed_at
-                   and u.id = l.user_id and u.role in ('FINANCE_MANAGER','SUPER_ADMIN')
+                   and u.id = l.user_id and (u.role in ('FINANCE_MANAGER','SUPER_ADMIN')
+                       or (u.role = 'ADMIN' and exists (
+                           select 1 from wallet a where a.id = w.wallet_id and a.user_id <> u.id)))
                    and sp.user_id = u.id and sp.telegram_id = l.chat_id and sp.telegram_linked_at <= l.issued_at
                    and not exists (select 1 from payout_bot_prompt p where p.transaction_id = w.id
                        and p.claimed_at = t.claimed_at and p.proof_key is not null)

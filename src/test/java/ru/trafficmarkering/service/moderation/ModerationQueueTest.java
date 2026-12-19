@@ -412,7 +412,7 @@ class ModerationQueueTest {
 
         queue.tick();
 
-        verify(assignments, never()).lockNextApplication(anyLong());
+        verify(assignments, never()).lockNextApplication(anyLong(), any());
         verify(moderators, never()).findById(anyLong());
     }
 
@@ -441,7 +441,7 @@ class ModerationQueueTest {
         when(telegram.enabled()).thenReturn(true);
         when(moderators.findByEnabledTrueOrderByUsername()).thenReturn(List.of(moderator));
         when(moderators.findById(7L)).thenReturn(Optional.of(moderator));
-        when(assignments.lockNextApplication(7L)).thenReturn(Optional.of(id));
+        when(assignments.lockNextApplication(eq(7L), any(Instant.class))).thenReturn(Optional.of(id));
         when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
         ModerationAssignment[] saved = new ModerationAssignment[1];
         when(assignments.saveAndFlush(any())).thenAnswer(inv -> {
@@ -468,7 +468,7 @@ class ModerationQueueTest {
         when(telegram.enabled()).thenReturn(true);
         when(moderators.findByEnabledTrueOrderByUsername()).thenReturn(List.of(moderator));
         when(moderators.findById(7L)).thenReturn(Optional.of(moderator));
-        when(assignments.lockNextApplication(7L)).thenReturn(Optional.of(id));
+        when(assignments.lockNextApplication(eq(7L), any(Instant.class))).thenReturn(Optional.of(id));
         when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
         when(assignments.saveAndFlush(any())).thenAnswer(inv -> {
             ModerationAssignment a = inv.getArgument(0);
@@ -496,7 +496,7 @@ class ModerationQueueTest {
         UUID id = UUID.randomUUID();
         Instant now = Instant.parse("2026-11-26T10:00:00Z");
         when(moderators.findById(7L)).thenReturn(Optional.of(moderator));
-        when(assignments.lockNextApplication(7L)).thenReturn(Optional.of(id));
+        when(assignments.lockNextApplication(eq(7L), any(Instant.class))).thenReturn(Optional.of(id));
         when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
         when(assignments.findFirstByApplicationIdAndVideoFileIdNotNullOrderByIdDesc(id))
                 .thenReturn(Optional.of(ModerationAssignment.builder().videoFileId("FILE-1").build()));
@@ -507,6 +507,7 @@ class ModerationQueueTest {
         });
 
         ModerationQueue.Claim claim = queue.claim(7L, now).orElseThrow();
+        verify(assignments).lockNextApplication(7L, now.minus(Duration.ofMinutes(30)));
 
         ArgumentCaptor<ModerationAssignment> saved = ArgumentCaptor.forClass(ModerationAssignment.class);
         verify(assignments).saveAndFlush(saved.capture());
@@ -533,7 +534,7 @@ class ModerationQueueTest {
         assertThat(queue.claim(7L, now)).isEmpty();
 
         paused.setPaused(false);
-        when(assignments.lockNextApplication(7L)).thenReturn(Optional.empty());
+        when(assignments.lockNextApplication(eq(7L), any(Instant.class))).thenReturn(Optional.empty());
         assertThat(queue.claim(7L, now)).isEmpty();
         verify(assignments, never()).saveAndFlush(any());
     }
@@ -981,6 +982,56 @@ class ModerationQueueTest {
         verify(fetcher).cleanup(file);
         verifyNoInteractions(client, applicationService);
         assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
+    }
+
+    @Test
+    void skipClearsTheCurrentDraftAndDoesNotCountAsAnExpiryOrDecision() {
+        var active = assignment(moderator(), UUID.randomUUID());
+        active.getModerator().setMissedInRow(2);
+        active.setInputPromptId(51L);
+        active.setReductionReplyId(52L);
+        active.setPayoutReductionPercent(20);
+        active.setReason("Нет звука");
+        active.setStatsMessageId(41L);
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(applications.getByIdForUpdate(active.getApplicationId()))
+                .thenReturn(Optional.of(application(active.getApplicationId(), ApplicationStatus.PENDING)));
+        when(telegram.enabled()).thenReturn(true);
+
+        assertThat(queue.skip(11, TG + 1, 42, null).done()).isFalse();
+        assertThat(queue.skip(11, TG, 40, null).done()).isFalse();
+        assertThat(queue.skip(11, TG, 54, 50L).done()).isFalse();
+        assertThat(active.getStatus()).isEqualTo(Status.ACTIVE);
+        assertThat(active.getReductionReplyId()).isEqualTo(52);
+        assertThat(queue.skip(11, TG, 54, 52L).done()).isTrue();
+        assertThat(active.getStatus()).isEqualTo(Status.SKIPPED);
+        assertThat(active.getDecision()).isNull();
+        assertThat(active.getInputPromptId()).isNull();
+        assertThat(active.getReductionReplyId()).isNull();
+        assertThat(active.getPayoutReductionPercent()).isNull();
+        assertThat(active.getReason()).isNull();
+        assertThat(active.getModerator().getMissedInRow()).isEqualTo(2);
+        assertThat(active.getModerator().isPaused()).isFalse();
+        assertThat(queue.confirmReduction(11, TG, 52).done()).isFalse();
+        assertThat(queue.skip(11, TG, 42, null).done()).isFalse();
+        verify(client).deleteMessage(CHAT, 41);
+        verify(client).deleteMessage(CHAT, 42);
+        verify(client).deleteMessage(CHAT, 51);
+        verifyNoInteractions(applicationService);
+        verify(assignments, timeout(2000)).findByStatus(Status.ACTIVE);
+    }
+
+    @Test
+    void skipCannotOverrideASiteDecisionOrAnExpiredAssignment() {
+        var active = assignment(moderator(), UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(applications.getByIdForUpdate(active.getApplicationId()))
+                .thenReturn(Optional.of(application(active.getApplicationId(), ApplicationStatus.APPROVED)));
+        assertThat(queue.skip(11, TG, 42, null).done()).isFalse();
+        active.setExpiresAt(Instant.now().minusSeconds(1));
+        assertThat(queue.skip(11, TG, 42, null).done()).isFalse();
+        assertThat(active.getStatus()).isEqualTo(Status.ACTIVE);
+        verifyNoInteractions(applicationService, client);
     }
 
     @Test

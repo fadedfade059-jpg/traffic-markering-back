@@ -146,6 +146,23 @@ class ModerationTrialBusinessTest extends BusinessTest {
     }
 
     @Test
+    void skipEndsOnlyTheAssignedTrialAndAllowsAnotherVideo() {
+        when(client.sendMessage(eq(chat), contains(VIDEO), any(), isNull())).thenReturn(message(70), message(71));
+        long first = submit(request);
+        verify(client).sendMessage(eq(chat), contains(VIDEO),
+                argThat(keys -> keys != null && keys.toString().contains("skip:" + first)), isNull());
+        callback("skip:" + first, 70);
+        await().untilAsserted(() -> assertThat(latest().path("status").asText()).isEqualTo("SKIPPED"));
+        verify(client, timeout(5000)).deleteMessage(chat, 70);
+        assertThat(queue.ownsActive(first, chat)).isFalse();
+        long next = submit(request);
+        assertThat(queue.skip(first, chat, 70, null).done()).isFalse();
+        assertThat(queue.ownsActive(next, chat)).isTrue();
+        deleteAs(superAdmin(), TESTS + "/{id}", next).andExpect(status().isNoContent());
+        assertIsolated();
+    }
+
+    @Test
     void sameVideoWithoutOfferCanBeRetriedAfterRejectionAndCancelled() {
         when(client.sendMessage(eq(chat), contains(VIDEO), any(), isNull())).thenReturn(message(20), message(21));
         long first = submit(request);
