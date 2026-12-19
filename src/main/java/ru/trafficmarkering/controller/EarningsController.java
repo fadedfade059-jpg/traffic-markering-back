@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -60,7 +61,7 @@ public class EarningsController {
 
     @Operation(summary = "Заявка на вывод",
             description = "Сумма резервируется сразу, заявка уходит финансисту в статусе PENDING; "
-                    + "400 — адрес не TRC-20, 409 — не хватает доступных денег",
+                    + "400 — неверная сеть, адрес или сумма, 409 — не хватает денег или изменились комиссии",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts")
     public ResponseEntity<OperationDetailDTO> requestPayout(@Valid @RequestBody PayoutCreateRequestDTO request) {
@@ -76,7 +77,7 @@ public class EarningsController {
     }
 
     @Operation(summary = "Отменить заявку",
-            description = "Только пока финансист её не отправил (PENDING); деньги возвращаются в доступные",
+            description = "Пока заявка в очереди и финансист не взял её в работу. Весь резерв возвращается на баланс",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/cancel")
     public ResponseEntity<OperationDetailDTO> cancelPayout(@PathVariable("publicId") String publicId) {
@@ -87,6 +88,11 @@ public class EarningsController {
     public ResponseEntity<Map<String, String>> handleResponseStatus(ResponseStatusException e) {
         return ResponseEntity.status(e.getStatusCode())
                 .body(Map.of("message", e.getReason() == null ? "Ошибка запроса" : e.getReason()));
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, String>> handleMalformedRequest() {
+        return ResponseEntity.badRequest().body(Map.of("message", "Проверьте сеть и суммы заявки. Указывайте целое число центов"));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

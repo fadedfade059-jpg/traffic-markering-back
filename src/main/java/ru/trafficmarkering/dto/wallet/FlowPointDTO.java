@@ -3,12 +3,13 @@ package ru.trafficmarkering.dto.wallet;
 import io.swagger.v3.oas.annotations.media.Schema;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.campaign.Campaign;
+import ru.trafficmarkering.model.wallet.PayoutNetwork;
 
 import java.util.UUID;
 
 @Schema(description = "Одна сторона движения денег: откуда они ушли или куда пришли")
 public record FlowPointDTO(
-        @Schema(description = "EXTERNAL, CUSTOMER_WALLET, CAMPAIGN, CREATOR_WALLET, TRON, PARTNER_PROGRAM или ADMIN") String kind,
+        @Schema(description = "EXTERNAL, CUSTOMER_WALLET, CAMPAIGN, CREATOR_WALLET, TRON, BEP20, TON, PARTNER_PROGRAM или ADMIN") String kind,
         @Schema(description = "Подпись для человека", example = "Кошелёк заказчика · Иван") String label,
         @Schema(description = "Владелец кошелька, если сторона — кошелёк") Long userId,
         @Schema(description = "Объявление, если сторона — бюджет объявления") UUID campaignId,
@@ -45,6 +46,14 @@ public record FlowPointDTO(
 
     public static FlowPointDTO tron(String address) {
         return new FlowPointDTO("TRON", address == null ? "Кошелёк TRON" : "TRON · " + address, null, null, null);
+    }
+
+    public static FlowPointDTO payout(PayoutNetwork network, String address) {
+        if (network == PayoutNetwork.TRC20) {
+            return tron(address);
+        }
+        String label = address == null ? "Кошелёк " + network.label() : network.label() + " · " + address;
+        return new FlowPointDTO(network.name(), label, null, null, null);
     }
 
     private static FlowPointDTO wallet(String kind, String prefix, User owner) {

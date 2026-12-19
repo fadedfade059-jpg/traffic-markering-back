@@ -20,6 +20,7 @@ import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.fraud.FraudStatus;
 import ru.trafficmarkering.model.fraud.TrustLevel;
+import ru.trafficmarkering.model.wallet.PayoutNetwork;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.Wallet;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
@@ -45,6 +46,7 @@ import ru.trafficmarkering.util.SnapshotPayout;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -104,10 +106,14 @@ class EarningsServiceImpl implements EarningsService {
                 .mapToLong(Application::uncreditedKopecks)
                 .filter(delta -> delta > 0)
                 .sum();
+        List<CreatorWalletDTO.NetworkFee> networks = Arrays.stream(PayoutNetwork.values())
+                .map(network -> new CreatorWalletDTO.NetworkFee(network, network.networkFeeKopecks())).toList();
+        long commission = commissionProperties.commissionOf(wallet.balance());
+        boolean payoutAvailable = !trust.blocksCredit() && wallet.balance() >= minPayoutKopecks()
+                && networks.stream().anyMatch(network ->
+                        Transfer.payoutNetKopecks(wallet.balance(), commission, network.networkFeeKopecks()) > 0);
         return new CreatorWalletDTO(creator.getId(), wallet.balance(), reserved, paidOut, earned, pending,
-                wallet.balance() >= minPayoutKopecks() && !trust.blocksCredit(),
-                minPayoutKopecks(),
-                commissionProperties.getPercent(),
+                payoutAvailable, minPayoutKopecks(), commissionProperties.getPercent(), networks,
                 wallet.getUpdatedAt() != null ? wallet.getUpdatedAt().toString() : null);
     }
 
@@ -142,20 +148,33 @@ class EarningsServiceImpl implements EarningsService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Минимальная сумма вывода — " + MoneyUtil.formatRubles(minPayoutKopecks()));
         }
-        String address = request.getTronAddress().trim();
-        if (!Transfer.isTronAddress(address)) {
+        PayoutNetwork network = request.getNetwork();
+        String address = request.getWalletAddress().trim();
+        if (!network.validAddress(address)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Адрес не похож на кошелёк TRON (TRC-20): он начинается с T и состоит из 34 символов");
+                    "Проверьте адрес кошелька USDT в сети " + network.label());
+        }
+        long commission = commissionProperties.commissionOf(amount);
+        long net = Transfer.payoutNetKopecks(amount, commission, network.networkFeeKopecks());
+        if (net <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Сумма после комиссий должна быть больше нуля. Увеличьте сумму вывода");
+        }
+        if (net != request.getExpectedTransferKopecks()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Сумма к получению изменилась. Обновите страницу и проверьте комиссии");
         }
         BigDecimal usdtRate = usdtRateService.current().askPrice();
         Wallet wallet = ledger.lockWallet(creator);
         WalletTransaction transaction = ledger.post(wallet, WalletTransactionType.PAYOUT, -amount,
-                WalletTransactionStatus.PENDING, null, creator, "USDT TRC-20 → " + address);
+                WalletTransactionStatus.PENDING, null, creator, "USDT " + network.label() + " → " + address);
         Transfer transfer = saverTransfer.save(Transfer.builder()
                 .transaction(transaction)
+                .network(network)
+                .networkFeeKopecks(network.networkFeeKopecks())
                 .tronAddress(address)
                 .usdtRate(usdtRate)
-                .commissionKopecks(commissionProperties.commissionOf(amount))
+                .commissionKopecks(commission)
                 .build());
         return operationReader.detail(transaction, transfer);
     }
@@ -186,6 +205,9 @@ class EarningsServiceImpl implements EarningsService {
                     "Отменить можно только заявку, которую финансист ещё не отправил");
         }
         Transfer transfer = requireTransfer(transaction);
+        if (transfer.getClaimedBy() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Финансист уже взял выплату в работу");
+        }
         ledger.restore(transaction, WalletTransactionStatus.CANCELLED);
         transfer.cancel();
         saverTransfer.save(transfer);

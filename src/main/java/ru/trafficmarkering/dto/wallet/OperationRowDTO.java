@@ -2,6 +2,7 @@ package ru.trafficmarkering.dto.wallet;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.wallet.PayoutNetwork;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
 import ru.trafficmarkering.model.wallet.WalletTransactionType;
@@ -18,7 +19,14 @@ public record OperationRowDTO(
         @Schema(description = "Чей кошелёк") String ownerName,
         @Schema(description = "Откуда ушли деньги") FlowPointDTO source,
         @Schema(description = "Куда пришли деньги") FlowPointDTO destination,
-        String createdAt
+        String createdAt,
+        PayoutNetwork network,
+        @Schema(description = "Сумма к отправке после комиссий в центах") Long transferKopecks,
+        Long networkFeeKopecks,
+        Long claimedById,
+        String claimedByName,
+        String claimedAt,
+        @Schema(description = "Крайний срок отправки выплаты креатору, ISO-8601") String dueAt
 ) {
     public static OperationRowDTO from(WalletTransaction transaction, Transfer transfer) {
         var campaign = transaction.getCampaign();
@@ -26,6 +34,9 @@ public record OperationRowDTO(
         MoneyFlowDTO flow = MoneyFlowDTO.of(transaction, transfer);
         String subtitle = campaign != null ? campaign.getTitle()
                 : transaction.getType() == WalletTransactionType.PAYOUT ? null : transaction.getComment();
+        Transfer payout = transaction.getType() == WalletTransactionType.PAYOUT ? transfer : null;
+        User claimedBy = payout != null ? payout.getClaimedBy() : null;
+        var dueAt = payout != null ? payout.payoutDueAt() : null;
         return new OperationRowDTO(
                 transaction.getPublicId(),
                 transaction.getType() != null ? transaction.getType().name() : null,
@@ -37,6 +48,13 @@ public record OperationRowDTO(
                 owner != null ? owner.getName() : null,
                 flow.source(),
                 flow.destination(),
-                transaction.getCreatedAt() != null ? transaction.getCreatedAt().toString() : null);
+                transaction.getCreatedAt() != null ? transaction.getCreatedAt().toString() : null,
+                payout != null ? payout.getNetwork() : null,
+                payout != null ? payout.transferKopecks() : null,
+                payout != null ? payout.getNetworkFeeKopecks() : null,
+                claimedBy != null ? claimedBy.getId() : null,
+                claimedBy != null ? claimedBy.getName() : null,
+                payout != null && payout.getClaimedAt() != null ? payout.getClaimedAt().toString() : null,
+                dueAt != null ? dueAt.toString() : null);
     }
 }

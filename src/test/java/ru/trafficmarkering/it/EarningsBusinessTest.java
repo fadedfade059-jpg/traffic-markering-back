@@ -26,6 +26,11 @@ class EarningsBusinessTest extends CreatorFlowSupport {
     @Autowired
     private EarningsCreditTask earningsCreditTask;
 
+    private static Map<String, Object> tronPayout(long amount, String address) {
+        return Map.of("network", "TRC20", "walletAddress", address, "amountKopecks", amount,
+                "expectedTransferKopecks", amount - (amount + 5) / 10 - 550);
+    }
+
     @Test
     void earningsMatureIntoWalletAndCreatorWithdraws() {
         Actor customer = fundedCustomer(FUNDS);
@@ -67,15 +72,15 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         getAs(newCreator().token(), "/api/earnings/operations/{id}", earningId).andExpect(status().isNotFound());
 
         // Вывод: адрес TRON проверяется, больше баланса не вывести
-        postAs(creator.token(), Map.of("amountKopecks", 100_000L, "tronAddress", "0xNotTron"), "/api/earnings/payouts")
+        postAs(creator.token(), tronPayout(100_000L, "0xNotTron"), "/api/earnings/payouts")
                 .andExpect(status().isBadRequest());
-        postAs(creator.token(), Map.of("amountKopecks", 300_001L, "tronAddress", TRON), "/api/earnings/payouts")
+        postAs(creator.token(), tronPayout(300_001L, TRON), "/api/earnings/payouts")
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(startsWith("Свободных средств не хватает")));
-        postAs(creator.token(), Map.of("amountKopecks", 0L, "tronAddress", TRON), "/api/earnings/payouts")
+        postAs(creator.token(), tronPayout(0L, TRON), "/api/earnings/payouts")
                 .andExpect(status().isBadRequest());
         // Из кошелька выводится не меньше 10 $
-        postAs(creator.token(), Map.of("amountKopecks", 999L, "tronAddress", TRON), "/api/earnings/payouts")
+        postAs(creator.token(), tronPayout(999L, TRON), "/api/earnings/payouts")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", containsString("Минимальная сумма вывода")));
         assertThat(getAs(creator.token(), "/api/earnings").json().get("minPayoutKopecks").asLong()).isEqualTo(1_000L);
@@ -83,7 +88,7 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         postAs(creator.token(), null, "/api/earnings/payouts/{id}/confirm", earningId)
                 .andExpect(status().isBadRequest());
 
-        JsonNode payout = postAs(creator.token(), Map.of("amountKopecks", 200_000L, "tronAddress", " " + TRON + " "),
+        JsonNode payout = postAs(creator.token(), tronPayout(200_000L, " " + TRON + " "),
                 "/api/earnings/payouts").andExpect(status().isCreated()).json();
         String payoutId = payout.at("/transaction/publicId").asText();
         assertThat(payout.at("/transaction/status").asText()).isEqualTo("PENDING");
@@ -100,7 +105,7 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         assertThat(getAs(creator.token(), "/api/earnings").json().get("balanceKopecks").asLong()).isEqualTo(300_000L);
 
         // Вторая заявка: финансист отправил, креатор подтвердил получение
-        String secondId = postAs(creator.token(), Map.of("amountKopecks", 250_000L, "tronAddress", TRON),
+        String secondId = postAs(creator.token(), tronPayout(250_000L, TRON),
                 "/api/earnings/payouts").andExpect(status().isCreated()).json().at("/transaction/publicId").asText();
         Actor finance = newStaff(Role.FINANCE_MANAGER);
         postAs(finance.token(), Map.of("txId", "tron-tx-1", "proofKeys", List.of("transfer-proofs/receipt.png")),
@@ -228,7 +233,7 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         assertThat(wallet.get("balanceKopecks").asLong()).isZero();
         assertThat(wallet.get("pendingKopecks").asLong()).isZero();
         assertThat(wallet.get("payoutAvailable").asBoolean()).isFalse();
-        postAs(creator.token(), Map.of("amountKopecks", 1_000L, "tronAddress", TRON), "/api/earnings/payouts")
+        postAs(creator.token(), tronPayout(1_000L, TRON), "/api/earnings/payouts")
                 .andExpect(status().isForbidden());
 
         // Разблокировали вручную до «ограничен»: каждый ролик теперь ждёт ручной проверки антифрода
@@ -253,7 +258,7 @@ class EarningsBusinessTest extends CreatorFlowSupport {
     void earningsAreCreatorOnly() {
         Actor customer = fundedCustomer(1L);
         getAs(customer.token(), "/api/earnings").andExpect(status().isForbidden());
-        postAs(customer.token(), Map.of("amountKopecks", 1_000L, "tronAddress", TRON), "/api/earnings/payouts")
+        postAs(customer.token(), tronPayout(1_000L, TRON), "/api/earnings/payouts")
                 .andExpect(status().isForbidden());
         getAs(null, "/api/earnings/operations").andExpect(status().is4xxClientError());
         // Начисление вручную — только сервису и админам

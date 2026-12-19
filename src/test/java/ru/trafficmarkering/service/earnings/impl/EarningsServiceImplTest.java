@@ -26,6 +26,7 @@ import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.PlacementState;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.PaymentModel;
+import ru.trafficmarkering.model.wallet.PayoutNetwork;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.Wallet;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
@@ -119,6 +120,11 @@ class EarningsServiceImplTest {
         ReflectionTestUtils.setField(service, "minPayoutUsd", 10L);
     }
 
+    private static PayoutCreateRequestDTO tronRequest(long amount, String address) {
+        return PayoutCreateRequestDTO.builder().amountKopecks(amount).network(PayoutNetwork.TRC20)
+                .walletAddress(address).expectedTransferKopecks(amount - (amount + 5) / 10 - 550).build();
+    }
+
     private WalletTransaction payout(long amount, WalletTransactionStatus status) {
         return WalletTransaction.builder().id(100L).publicId("PO000100").wallet(wallet).type(WalletTransactionType.PAYOUT)
                 .amountKopecks(-amount).balanceAfterKopecks(wallet.balance()).status(status)
@@ -128,7 +134,7 @@ class EarningsServiceImplTest {
     @Test
     void requestPayoutReservesMoneyAndCreatesPendingRequest() {
         OperationDetailDTO detail = service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(5_000_00L).tronAddress(" " + TRON + " ").build());
+                tronRequest(5_000_00L, " " + TRON + " "));
 
         assertThat(wallet.balance()).isEqualTo(2_000_00L);
         assertThat(detail.transaction().type()).isEqualTo("PAYOUT");
@@ -137,7 +143,9 @@ class EarningsServiceImplTest {
         assertThat(detail.transfer().tronAddress()).isEqualTo(TRON);
         assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("1");
         assertThat(detail.transfer().commissionKopecks()).isEqualTo(500_00L);
-        assertThat(detail.transfer().transferKopecks()).isEqualTo(4_500_00L);
+        assertThat(detail.transfer().transferKopecks()).isEqualTo(4_494_50L);
+        assertThat(detail.transfer().networkFeeKopecks()).isEqualTo(550L);
+        assertThat(detail.transfer().network()).isEqualTo(PayoutNetwork.TRC20);
         assertThat(detail.transaction().source().label()).isEqualTo("Кошелёк креатора · Аня");
         assertThat(detail.transaction().destination().label()).isEqualTo("TRON · " + TRON);
         ArgumentCaptor<Transfer> saved = ArgumentCaptor.forClass(Transfer.class);
@@ -148,16 +156,28 @@ class EarningsServiceImplTest {
     @Test
     void requestPayoutAcceptsExactlyTheMinimum() {
         OperationDetailDTO detail = service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(10_00L).tronAddress(TRON).build());
+                tronRequest(10_00L, TRON));
 
         assertThat(detail.transaction().amountKopecks()).isEqualTo(-10_00L);
         assertThat(wallet.balance()).isEqualTo(6_990_00L);
     }
 
     @Test
+    void requestPayoutRefusesZeroOrNegativeNetEvenIfTheMinimumIsLowered() {
+        ReflectionTestUtils.setField(service, "minPayoutUsd", 1L);
+        for (long amount : List.of(611L, 610L)) {
+            assertThatThrownBy(() -> service.requestPayout(tronRequest(amount, TRON)))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .hasMessageContaining("после комиссий");
+        }
+        verify(saverTransfer, never()).save(any());
+        assertThat(wallet.balance()).isEqualTo(7_000_00L);
+    }
+
+    @Test
     void requestPayoutRejectsAmountBelowMinimum() {
         assertThatThrownBy(() -> service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(9_99L).tronAddress(TRON).build()))
+                tronRequest(9_99L, TRON)))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("Минимальная сумма вывода — 10\u00A0$")
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
@@ -169,7 +189,7 @@ class EarningsServiceImplTest {
     @Test
     void requestPayoutRejectsNonTronAddress() {
         assertThatThrownBy(() -> service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(5_000_00L).tronAddress("0x1234").build()))
+                tronRequest(5_000_00L, "0x1234")))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("TRON");
         verify(saverWalletTransaction, never()).save(any());
@@ -178,7 +198,7 @@ class EarningsServiceImplTest {
     @Test
     void requestPayoutRejectsMoreThanAvailable() {
         assertThatThrownBy(() -> service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(7_000_01L).tronAddress(TRON).build()))
+                tronRequest(7_000_01L, TRON)))
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
@@ -281,6 +301,15 @@ class EarningsServiceImplTest {
     }
 
     @Test
+    void reducedMinimumStillRequiresAPositiveNetOnAtLeastOneNetwork() {
+        ReflectionTestUtils.setField(service, "minPayoutUsd", 1L);
+        wallet.setBalanceKopecks(333L);
+        assertThat(service.myWallet().payoutAvailable()).isFalse();
+        wallet.setBalanceKopecks(334L);
+        assertThat(service.myWallet().payoutAvailable()).isTrue();
+    }
+
+    @Test
     void myWalletSkipsFrozenAndRejectedApplicationsInPending() {
         Campaign campaign = campaign();
         Application clean = application(campaign, 1_000_00L, 0L);
@@ -313,7 +342,7 @@ class EarningsServiceImplTest {
         when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.BLOCKED);
 
         assertThatThrownBy(() -> service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(1_000_00L).tronAddress(TRON).build()))
+                tronRequest(1_000_00L, TRON)))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("заблокирован");
         assertThat(wallet.balance()).isEqualTo(7_000_00L);

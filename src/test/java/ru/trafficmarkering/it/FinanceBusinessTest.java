@@ -174,7 +174,7 @@ class FinanceBusinessTest extends CustomerMoneySupport {
         assertThat(sent.at("/transaction/status").asText()).isEqualTo("SENT");
         assertThat(sent.at("/transfer/txId").asText()).isEqualTo("tx-payout");
         assertThat(sent.at("/transfer/financeComment").asText()).isEqualTo("отправлено");
-        assertThat(sent.at("/transfer/transferKopecks").asLong()).isEqualTo(135_000L);
+        assertThat(sent.at("/transfer/transferKopecks").asLong()).isEqualTo(134_450L);
         postAs(finance, Map.of("txId", "again", "proofKeys", List.of(PROOF_KEY)), "/api/finance/payouts/{id}/sent", first)
                 .andExpect(status().isConflict());
 
@@ -248,7 +248,8 @@ class FinanceBusinessTest extends CustomerMoneySupport {
     }
 
     private String requestPayout(String creator, long amountKopecks) {
-        return postAs(creator, Map.of("amountKopecks", amountKopecks, "tronAddress", TRON), "/api/earnings/payouts")
+        return postAs(creator, Map.of("network", "TRC20", "walletAddress", TRON, "amountKopecks", amountKopecks,
+                        "expectedTransferKopecks", amountKopecks - (amountKopecks + 5) / 10 - 550), "/api/earnings/payouts")
                 .andExpect(status().isCreated())
                 .json().at("/transaction/publicId").asText();
     }
