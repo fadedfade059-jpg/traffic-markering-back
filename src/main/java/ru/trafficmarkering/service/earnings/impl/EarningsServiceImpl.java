@@ -287,17 +287,20 @@ class EarningsServiceImpl implements EarningsService {
     @Override
     @Transactional
     public EarningReviewDTO reviewEarning(UUID id, UUID campaignId, EarningReviewDTO confirmation) {
-        User admin = currentUserService.require(Role.SUPER_ADMIN);
+        User admin = currentUserService.require(Role.ADMIN);
         Campaign campaign = getterCampaign.getByIdForUpdate(campaignId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Оффер не найден"));
         Application work = getterApplication.getByIdForUpdate(id)
                 .filter(a -> campaignId.equals(a.getCampaign().getId()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Ролик не найден"));
         User creator = work.getCreator();
+        if (admin.getId().equals(creator.getId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Перерасчёт собственного ролика должен выполнить другой администратор");
+        }
         TrustLevel trust = creatorTrustService.levelOf(creator.getId());
         if (!work.isAccruable() || work.fraudStatus().blocksCredit() || trust.blocksCredit()
-                || trust.requiresManualVerification() || work.getPayoutReductionPercent() != null
-                || admin.getId().equals(creator.getId())) {
+                || trust.requiresManualVerification() || work.getPayoutReductionPercent() != null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Для перерасчёта нужен одобренный ролик без снижения и ограничений антифрода");
         }

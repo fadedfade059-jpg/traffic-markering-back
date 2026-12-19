@@ -15,7 +15,10 @@ import java.util.UUID;
 
 @RestController
 @RequiredArgsConstructor
-@RequestMapping("/api/superadmin/applications/{id}/earnings")
+@RequestMapping({
+        "/api/admin/fraud/applications/{id}/earnings",
+        "/api/superadmin/applications/{id}/earnings" // Совместимость с предыдущим клиентом супер-админа
+})
 public class EarningReviewController {
     private final EarningsService service;
 

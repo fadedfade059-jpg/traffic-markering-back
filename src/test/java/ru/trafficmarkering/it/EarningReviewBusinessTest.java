@@ -13,10 +13,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class EarningReviewBusinessTest extends CreatorFlowSupport {
 
-    private static final String URL = "/api/superadmin/applications/{id}/earnings?campaignId={campaignId}";
+    private static final String URL = "/api/admin/fraud/applications/{id}/earnings?campaignId={campaignId}";
+    private static final String LEGACY = "/api/superadmin/applications/{id}/earnings?campaignId={campaignId}";
 
     @Test
-    void paysOnlyTheMissingAmountOnce() {
+    void adminPaysOnlyTheMissingAmountAndSuperAdminCannotRepeatIt() {
         Actor customer = fundedCustomer(FUNDS);
         Actor creator = newCreator();
         UUID campaign = launchCampaign(customer, Map.of("ratePerThousandKopecks", 40L, "maxPaidViews", 600_000L));
@@ -24,20 +25,50 @@ class EarningReviewBusinessTest extends CreatorFlowSupport {
         ageSnapshots(id, Duration.ofDays(8));
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         assertThat(balance(creator)).isEqualTo(2_000L);
-        getAs(creator.token(), URL, id, campaign).andExpect(status().isForbidden());
-        JsonNode quote = getAs(superAdmin(), URL, id, campaign).andExpect(status().isOk()).json();
+        String admin = newStaff(Role.ADMIN).token();
+        JsonNode quote = getAs(admin, URL, id, campaign).andExpect(status().isOk()).json();
         assertThat(quote.path("totalKopecks").asLong()).isEqualTo(7_800L);
         assertThat(quote.path("creditNowKopecks").asLong()).isEqualTo(5_800L);
         assertThat(balance(creator)).isEqualTo(2_000L);
-        postAs(newStaff(Role.ADMIN).token(), quote, URL, id, campaign).andExpect(status().isForbidden());
-        postAs(superAdmin(), ((com.fasterxml.jackson.databind.node.ObjectNode) quote.deepCopy())
+        postAs(admin, ((com.fasterxml.jackson.databind.node.ObjectNode) quote.deepCopy())
                 .put("creditNowKopecks", 99_999), URL, id, campaign).andExpect(status().isConflict());
-        postAs(superAdmin(), quote, URL, id, campaign).andExpect(status().isOk());
+        postAs(admin, quote, URL, id, campaign).andExpect(status().isOk());
         postAs(superAdmin(), quote, URL, id, campaign).andExpect(status().isConflict());
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         assertThat(balance(creator)).isEqualTo(7_800L);
         assertThat(longColumn("select spent_kopecks from campaign where id=?", campaign)).isEqualTo(7_800L);
         assertThat(longColumn("select count(*) from earning_source where application_id=?", id)).isEqualTo(2L);
+    }
+
+    @Test
+    void onlyAdminsCanReviewAndTheLegacyRouteRemainsSuperAdminOnly() {
+        Actor customer = fundedCustomer(FUNDS);
+        Actor creator = newCreator();
+        UUID campaign = launchCampaign(customer, Map.of("ratePerThousandKopecks", 40L, "maxPaidViews", 600_000L));
+        UUID id = legacyVideo(customer, creator, campaign);
+        JsonNode quote = getAs(superAdmin(), LEGACY, id, campaign).andExpect(status().isOk()).json();
+        String admin = newStaff(Role.ADMIN).token();
+        getAs(admin, LEGACY, id, campaign).andExpect(status().isForbidden());
+        postAs(admin, quote, LEGACY, id, campaign).andExpect(status().isForbidden());
+        for (Actor actor : java.util.List.of(creator, customer, newStaff(Role.FINANCE_MANAGER))) {
+            getAs(actor.token(), URL, id, campaign).andExpect(status().isForbidden());
+            postAs(actor.token(), quote, URL, id, campaign).andExpect(status().isForbidden());
+        }
+        assertThat(longColumn("select accrued_kopecks from application where id=?", id)).isEqualTo(2_000L);
+        postAs(superAdmin(), quote, LEGACY, id, campaign).andExpect(status().isOk());
+    }
+
+    @Test
+    void adminCannotReviewOwnWorkEvenWithAnotherAdminsQuote() {
+        Actor customer = fundedCustomer(FUNDS);
+        Actor author = newStaff(Role.ADMIN);
+        UUID campaign = launchCampaign(customer, Map.of("ratePerThousandKopecks", 40L, "maxPaidViews", 600_000L));
+        UUID id = legacyVideo(customer, author, campaign);
+        JsonNode quote = getAs(superAdmin(), URL, id, campaign).andExpect(status().isOk()).json();
+        getAs(author.token(), URL, id, campaign).andExpect(status().isForbidden());
+        postAs(author.token(), quote, URL, id, campaign).andExpect(status().isForbidden());
+        assertThat(longColumn("select accrued_kopecks from application where id=?", id)).isEqualTo(2_000L);
+        assertThat(longColumn("select spent_kopecks from campaign where id=?", campaign)).isEqualTo(2_000L);
     }
 
     @Test
