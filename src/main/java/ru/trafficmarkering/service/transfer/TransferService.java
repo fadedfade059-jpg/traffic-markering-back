@@ -8,6 +8,9 @@ import ru.trafficmarkering.dto.wallet.TopUpCreateRequestDTO;
 import ru.trafficmarkering.dto.wallet.TopUpPaidRequestDTO;
 import ru.trafficmarkering.dto.wallet.WalletOperationRequestDTO;
 
+import ru.trafficmarkering.model.User;
+
+import java.time.Instant;
 import java.util.List;
 
 public interface TransferService {
@@ -29,6 +32,12 @@ public interface TransferService {
     OperationDetailDTO withdraw(Long userId, WalletOperationRequestDTO request);
 
     List<OperationRowDTO> payouts();
+
+    OperationDetailDTO claimPayout(User actor, String publicId);
+
+    OperationDetailDTO releasePayout(User actor, String publicId, Instant claimedAt);
+
+    OperationDetailDTO markPayoutSent(User actor, String publicId, TransferSentRequestDTO request);
 
     OperationDetailDTO markPayoutSent(String publicId, TransferSentRequestDTO request);
 

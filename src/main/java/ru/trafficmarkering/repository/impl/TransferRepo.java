@@ -16,10 +16,17 @@ import java.util.Optional;
 @Repository
 interface TransferRepo extends JpaRepository<Transfer, Long> {
 
-    @Query("select t from Transfer t left join fetch t.processedBy where t.transaction.id = :transactionId")
+    @Query(value = """
+            select exists(select 1 from transfer t join wallet_transaction w on t.transaction_id = w.id
+              where w.type in ('PAYOUT','WITHDRAWAL') and t.tx_id is not null
+                and regexp_replace(lower(trim(t.tx_id)), '^0x', '') = lower(:txId))
+            """, nativeQuery = true)
+    boolean payoutTxUsed(@Param("txId") String txId);
+
+    @Query("select t from Transfer t left join fetch t.claimedBy left join fetch t.processedBy where t.transaction.id = :transactionId")
     Optional<Transfer> findByTransactionId(@Param("transactionId") Long transactionId);
 
-    @Query("select t from Transfer t where t.transaction.id in :transactionIds")
+    @Query("select t from Transfer t left join fetch t.claimedBy where t.transaction.id in :transactionIds")
     List<Transfer> findAllByTransactionIdIn(@Param("transactionIds") Collection<Long> transactionIds);
 
     @Query("select t from Transfer t join fetch t.transaction tx "

@@ -165,9 +165,12 @@ class FinanceBusinessTest extends CustomerMoneySupport {
         assertThat(find(payouts, "publicId", first).get("status").asText()).isEqualTo("PENDING");
         assertThat(find(payouts, "publicId", second).get("status").asText()).isEqualTo("PENDING");
 
-        postAs(finance, Map.of("txId", "tx-payout", "proofKeys", List.of()), "/api/finance/payouts/{id}/sent", first)
-                .andExpect(status().isBadRequest());
-        JsonNode sent = postAs(finance, Map.of("txId", " tx-payout ", "proofKeys", List.of(PROOF_KEY), "comment", "отправлено"),
+        String claimedAt = postAs(finance, null, "/api/finance/payouts/{id}/claim", first)
+                .andExpect(status().isOk()).json().at("/transfer/claimedAt").asText();
+        postAs(finance, Map.of("txId", "tx-payout", "proofKeys", List.of(), "claimedAt", claimedAt),
+                "/api/finance/payouts/{id}/sent", first).andExpect(status().isBadRequest());
+        JsonNode sent = postAs(finance, Map.of("txId", " tx-payout ", "proofKeys", List.of(PROOF_KEY),
+                        "comment", "отправлено", "claimedAt", claimedAt),
                 "/api/finance/payouts/{id}/sent", first)
                 .andExpect(status().isOk())
                 .json();
@@ -175,7 +178,8 @@ class FinanceBusinessTest extends CustomerMoneySupport {
         assertThat(sent.at("/transfer/txId").asText()).isEqualTo("tx-payout");
         assertThat(sent.at("/transfer/financeComment").asText()).isEqualTo("отправлено");
         assertThat(sent.at("/transfer/transferKopecks").asLong()).isEqualTo(134_450L);
-        postAs(finance, Map.of("txId", "again", "proofKeys", List.of(PROOF_KEY)), "/api/finance/payouts/{id}/sent", first)
+        postAs(finance, Map.of("txId", "again", "proofKeys", List.of(PROOF_KEY), "claimedAt", claimedAt),
+                "/api/finance/payouts/{id}/sent", first)
                 .andExpect(status().isConflict());
 
         JsonNode rejected = postAs(finance, Map.of("reason", "Кошелёк заблокирован"), "/api/finance/operations/{id}/reject", second)

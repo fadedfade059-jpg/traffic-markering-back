@@ -108,7 +108,10 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         String secondId = postAs(creator.token(), tronPayout(250_000L, TRON),
                 "/api/earnings/payouts").andExpect(status().isCreated()).json().at("/transaction/publicId").asText();
         Actor finance = newStaff(Role.FINANCE_MANAGER);
-        postAs(finance.token(), Map.of("txId", "tron-tx-1", "proofKeys", List.of("transfer-proofs/receipt.png")),
+        String claimedAt = postAs(finance.token(), null, "/api/finance/payouts/{id}/claim", secondId)
+                .andExpect(status().isOk()).json().at("/transfer/claimedAt").asText();
+        postAs(finance.token(), Map.of("txId", "tron-tx-1", "proofKeys", List.of("transfer-proofs/receipt.png"),
+                        "claimedAt", claimedAt),
                 "/api/finance/payouts/{id}/sent", secondId).andExpect(status().isOk())
                 .andExpect(jsonPath("$.transaction.status").value("SENT"));
         postAs(creator.token(), null, "/api/earnings/payouts/{id}/cancel", secondId).andExpect(status().isConflict());

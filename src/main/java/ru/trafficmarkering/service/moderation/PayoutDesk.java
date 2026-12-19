@@ -1,0 +1,179 @@
+package ru.trafficmarkering.service.moderation;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.dto.transfer.PayoutBotDTO;
+import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
+import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.wallet.PayoutNetwork;
+import ru.trafficmarkering.model.wallet.Transfer;
+import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
+import ru.trafficmarkering.repository.UserRepository;
+import ru.trafficmarkering.service.transfer.TransferService;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/** Каждый запрос из Telegram заново проверяет привязку и права. Ни логин, ни список модераторов не дают доступа. */
+@Service
+@RequiredArgsConstructor
+public class PayoutDesk {
+
+    static final int PAGE_SIZE = 6;
+    private final JdbcTemplate db;
+    private final UserRepository users;
+    private final TransferService transfers;
+    private final ModerationTelegram telegram;
+
+    public PayoutBotDTO bot(User user) {
+        boolean linked = Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from studio_profile where user_id = ? and telegram_id > 0
+                    and telegram_linked_at is not null)
+                """, Boolean.class, user.getId()));
+        return new PayoutBotDTO(telegram.username(), linked);
+    }
+
+    Optional<User> finance(long chat) {
+        return db.queryForList("""
+                select u.id from studio_profile p join users u on u.id = p.user_id
+                 where p.telegram_id = ? and p.telegram_linked_at is not null
+                   and u.role in ('FINANCE_MANAGER','SUPER_ADMIN')
+                """, Long.class, chat).stream().findFirst().flatMap(users::findById);
+    }
+
+    User actor(long chat) {
+        return finance(chat).orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN,
+                "Привяжите Telegram в разделе «Выплаты» на сайте. Доступ есть у финансиста и супер-админа."));
+    }
+
+    record Card(long id, String code, Instant created, WalletTransactionStatus status, String creator,
+                PayoutNetwork network, String address, long amount, long commission, long fee,
+                Long owner, String ownerName, Instant claimed, String txId) {
+        long net() { return Transfer.payoutNetKopecks(amount, commission, fee); }
+        Instant due() { return created.plusSeconds(7 * 86400L); }
+        String revision() {
+            return claimed == null ? "" : Long.toString(claimed.getEpochSecond() * 1_000_000 + claimed.getNano() / 1000, 36);
+        }
+        void requireOwner(User user, String revision) {
+            if (status != WalletTransactionStatus.PENDING || claimed == null || !user.getId().equals(owner)
+                    || !revision().equals(revision)) {
+                throw stale();
+            }
+        }
+    }
+
+    private static final String CARDS = """
+            select w.id, w.public_id, w.created_at, w.status, c.name, t.network, t.tron_address,
+                   abs(w.amount_kopecks), t.commission_kopecks, t.network_fee_kopecks, t.claimed_by,
+                   f.name, t.claimed_at, t.tx_id
+              from wallet_transaction w join transfer t on t.transaction_id = w.id
+              join wallet a on a.id = w.wallet_id join users c on c.id = a.user_id
+              left join users f on f.id = t.claimed_by
+             where w.type = 'PAYOUT'
+            """;
+
+    private List<Card> cards(String filter, Object... args) {
+        return db.query(CARDS + filter, (rs, i) -> new Card(rs.getLong(1), rs.getString(2),
+                rs.getTimestamp(3).toInstant(), WalletTransactionStatus.valueOf(rs.getString(4)), rs.getString(5),
+                PayoutNetwork.valueOf(rs.getString(6)), rs.getString(7), rs.getLong(8), rs.getLong(9),
+                rs.getLong(10), rs.getObject(11, Long.class), rs.getString(12),
+                rs.getTimestamp(13) == null ? null : rs.getTimestamp(13).toInstant(), rs.getString(14)), args);
+    }
+
+    List<Card> page(long chat, int page) {
+        actor(chat);
+        return cards("""
+                 and w.status in ('PENDING','SENT')
+                 order by w.status, w.created_at, w.id limit ? offset ?
+                """, PAGE_SIZE + 1, (long) page * PAGE_SIZE);
+    }
+
+    Card card(String code) {
+        return cards(" and w.public_id = ?", code).stream().findFirst().orElseThrow(PayoutDesk::stale);
+    }
+
+    @Transactional
+    public void take(long chat, String code) {
+        transfers.claimPayout(actor(chat), code);
+    }
+
+    @Transactional
+    public void release(long chat, String code, String revision) {
+        User user = actor(chat);
+        Card card = card(code);
+        card.requireOwner(user, revision);
+        transfers.releasePayout(user, code, card.claimed());
+        db.update("delete from payout_bot_prompt where transaction_id = ?", card.id());
+    }
+
+    @Transactional
+    public void prompt(long chat, Card card, long messageId) {
+        User user = actor(chat);
+        card(card.code()).requireOwner(user, card.revision());
+        db.update("delete from payout_bot_prompt where created_at < now() - interval '24 hours'");
+        db.update("""
+                insert into payout_bot_prompt (transaction_id, user_id, chat_id, message_id, claimed_at)
+                values (?,?,?,?,?)
+                on conflict (transaction_id) do update set user_id = excluded.user_id, chat_id = excluded.chat_id,
+                    message_id = excluded.message_id, claimed_at = excluded.claimed_at, created_at = now(),
+                    confirmation = null, tx_id = null, proof_key = null
+                """, card.id(), user.getId(), chat, messageId, Timestamp.from(card.claimed()));
+    }
+
+    // Повторная проверка после загрузки в хранилище. Старая кнопка не должна подтвердить новый чек.
+    private static final String VALID = """
+            from payout_bot_prompt p join wallet_transaction w on w.id = p.transaction_id
+            join transfer t on t.transaction_id = w.id
+            join studio_profile sp on sp.user_id = p.user_id and sp.telegram_id = p.chat_id
+            where p.chat_id = ? and p.user_id = ? and sp.telegram_linked_at <= p.created_at
+              and p.created_at > now() - interval '24 hours' and w.status = 'PENDING' and w.type = 'PAYOUT'
+              and t.claimed_by = p.user_id and t.claimed_at = p.claimed_at
+            """;
+
+    Optional<String> pending(long chat, long message) {
+        return db.queryForList("select w.public_id " + VALID + " and p.message_id = ?", String.class,
+                chat, actor(chat).getId(), message).stream().findFirst();
+    }
+
+    @Transactional
+    public UUID prepare(long chat, long message, String hash, String key) {
+        String code = pending(chat, message).orElseThrow(PayoutDesk::stale);
+        UUID confirmation = UUID.randomUUID();
+        if (db.update("""
+                update payout_bot_prompt set confirmation = ?, tx_id = ?, proof_key = ?
+                 where chat_id = ? and message_id = ? and transaction_id =
+                    (select id from wallet_transaction where public_id = ?)
+                """, confirmation, hash, key, chat, message, code) != 1) {
+            throw stale();
+        }
+        return confirmation;
+    }
+
+    @Transactional
+    public String confirm(long chat, UUID token) {
+        User user = actor(chat);
+        record Receipt(String code, Instant claimed, String tx, String key) {}
+        Receipt receipt = db.query("select w.public_id,p.claimed_at,p.tx_id,p.proof_key " + VALID
+                        + " and p.confirmation = ?", (rs, n) -> new Receipt(rs.getString(1),
+                        rs.getTimestamp(2).toInstant(), rs.getString(3), rs.getString(4)), chat, user.getId(), token)
+                .stream().findFirst().orElseThrow(PayoutDesk::stale);
+        // Погашение кода и переход в SENT коммитятся вместе. При отказе любой проверки откатываются оба.
+        transfers.markPayoutSent(user, receipt.code(), TransferSentRequestDTO.builder()
+                .claimedAt(receipt.claimed()).txId(receipt.tx()).proofKeys(List.of(receipt.key())).build());
+        if (db.update("delete from payout_bot_prompt where confirmation = ?", token) != 1) {
+            throw stale();
+        }
+        return receipt.code();
+    }
+
+    static ResponseStatusException stale() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "Карточка устарела. Откройте /payouts и проверьте статус.");
+    }
+}

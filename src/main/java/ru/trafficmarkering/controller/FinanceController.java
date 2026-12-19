@@ -17,7 +17,12 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.http.HttpStatus;
+import ru.trafficmarkering.dto.transfer.PayoutBotDTO;
+import ru.trafficmarkering.dto.transfer.PayoutReleaseRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferRejectRequestDTO;
+import ru.trafficmarkering.model.Role;
+import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.moderation.PayoutDesk;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.dto.wallet.OperationRowDTO;
@@ -40,6 +45,8 @@ public class FinanceController {
 
     private final WalletService walletService;
     private final TransferService transferService;
+    private final CurrentUserService currentUser;
+    private final PayoutDesk payoutDesk;
 
     @Operation(summary = "Кошельки заказчиков",
             description = "Все заказчики с кошельком: свободный остаток, сумма бюджетов объявлений и начислено креаторам",
@@ -71,7 +78,7 @@ public class FinanceController {
 
     @Operation(summary = "Операция целиком",
             description = "Любая проводка любого кошелька; для пополнения, вывода и выплаты — ещё перевод: "
-                    + "адрес TRON, номер транзакции, скриншоты и комментарии",
+                    + "сеть и адрес, номер транзакции, скриншоты и комментарии",
             security = @SecurityRequirement(name = "Bearer"))
     @GetMapping("/operations/{publicId}")
     public ResponseEntity<OperationDetailDTO> financeOperation(@PathVariable("publicId") String publicId) {
@@ -124,8 +131,26 @@ public class FinanceController {
         return ResponseEntity.ok(transferService.payouts());
     }
 
+    @Operation(summary = "Привязка Telegram для выплат", security = @SecurityRequirement(name = "Bearer"))
+    @GetMapping("/payout-bot")
+    public PayoutBotDTO payoutBot() {
+        return payoutDesk.bot(currentUser.require(Role.FINANCE_MANAGER));
+    }
+
+    @Operation(summary = "Взять выплату в работу", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/claim")
+    public OperationDetailDTO claimPayout(@PathVariable String publicId) {
+        return transferService.claimPayout(currentUser.require(Role.FINANCE_MANAGER), publicId);
+    }
+
+    @Operation(summary = "Вернуть заявку в очередь до перевода", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/release")
+    public OperationDetailDTO releasePayout(@PathVariable String publicId, @Valid @RequestBody PayoutReleaseRequestDTO body) {
+        return transferService.releasePayout(currentUser.require(Role.FINANCE_MANAGER), publicId, body.claimedAt());
+    }
+
     @Operation(summary = "Отметить выплату отправленной",
-            description = "Только из PENDING. Номер транзакции и скриншоты обязательны; "
+            description = "Только из PENDING для исполнителя. Номер транзакции и скриншоты обязательны; "
                     + "заявка переходит в SENT и ждёт подтверждения креатора",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/sent")

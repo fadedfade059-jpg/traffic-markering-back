@@ -222,18 +222,70 @@ class TransferServiceImpl implements TransferService {
     @Override
     @Transactional
     public OperationDetailDTO markPayoutSent(String publicId, TransferSentRequestDTO request) {
-        User actor = currentUserService.require(Role.FINANCE_MANAGER);
+        return markPayoutSent(currentUserService.require(Role.FINANCE_MANAGER), publicId, request);
+    }
+
+    // Одинаковая блокировка проводки для сайта, бота и отмены креатором.
+    private Transfer pendingPayout(User actor, String publicId) {
+        if (actor == null || actor.getRole() == null || !actor.getRole().implies(Role.FINANCE_MANAGER)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Нужны права финансиста");
+        }
         WalletTransaction transaction = requireExternal(publicId);
         if (transaction.getType() != WalletTransactionType.PAYOUT) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Это не заявка на выплату");
         }
         if (transaction.getStatus() != WalletTransactionStatus.PENDING) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Отметить отправленной можно только заявку в ожидании, сейчас она "
-                            + transaction.getStatus().getDescription().toLowerCase());
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Заявка уже обработана");
         }
-        Transfer transfer = requireTransfer(transaction);
-        transfer.send(actor, request.getTxId().trim(), requireProofKeys(request.getProofKeys()),
+        return requireTransfer(transaction);
+    }
+
+    private Transfer ownedPayout(User actor, String publicId, Instant claimedAt) {
+        Transfer t = pendingPayout(actor, publicId);
+        if (t.getClaimedBy() == null || !t.getClaimedBy().getId().equals(actor.getId())
+                || claimedAt == null || !claimedAt.equals(t.getClaimedAt())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Обновите заявку и проверьте, кто взял её в работу");
+        }
+        return t;
+    }
+
+    @Override
+    @Transactional
+    public OperationDetailDTO claimPayout(User actor, String publicId) {
+        Transfer t = pendingPayout(actor, publicId);
+        if (t.getClaimedBy() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Заявка уже в работе");
+        }
+        t.setClaimedBy(actor);
+        t.setClaimedAt(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        saverTransfer.save(t);
+        return detail(t.getTransaction(), t);
+    }
+
+    @Override
+    @Transactional
+    public OperationDetailDTO releasePayout(User actor, String publicId, Instant claimedAt) {
+        Transfer t = ownedPayout(actor, publicId, claimedAt);
+        t.setClaimedBy(null);
+        t.setClaimedAt(null);
+        saverTransfer.save(t);
+        return detail(t.getTransaction(), t);
+    }
+
+    @Override
+    @Transactional
+    public OperationDetailDTO markPayoutSent(User actor, String publicId, TransferSentRequestDTO request) {
+        Transfer transfer = ownedPayout(actor, publicId, request.getClaimedAt());
+        WalletTransaction transaction = transfer.getTransaction();
+        String hash = trimToNull(request.getTxId());
+        if (hash == null || hash.length() > 255 || hash.equalsIgnoreCase("0x")
+                || hash.codePoints().anyMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите хеш транзакции без пробелов");
+        }
+        if (getterTransfer.payoutTxUsedForUpdate(hash)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Эта транзакция уже указана в другом переводе");
+        }
+        transfer.send(actor, hash, requireProofKeys(request.getProofKeys()),
                 trimToNull(request.getComment()));
         saverTransfer.save(transfer);
         transaction.setStatus(WalletTransactionStatus.SENT);
@@ -252,6 +304,10 @@ class TransferServiceImpl implements TransferService {
                     "Операция уже закрыта: " + transaction.getStatus().getDescription().toLowerCase());
         }
         Transfer transfer = requireTransfer(transaction);
+        if (transaction.getType() == WalletTransactionType.PAYOUT
+                && (transaction.getStatus() != WalletTransactionStatus.PENDING || transfer.getClaimedBy() != null)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Нельзя отклонить выплату в работе или после отправки");
+        }
         if (transaction.getType().settlesOnConfirm()) {
             transaction.setStatus(WalletTransactionStatus.REJECTED);
         } else {
@@ -332,7 +388,7 @@ class TransferServiceImpl implements TransferService {
 
     private List<String> requireProofKeys(List<String> keys) {
         List<String> proofKeys = keys == null ? List.of()
-                : keys.stream().map(String::trim).filter(key -> !key.isEmpty()).toList();
+                : keys.stream().filter(java.util.Objects::nonNull).map(String::trim).filter(key -> !key.isEmpty()).toList();
         if (proofKeys.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Приложите хотя бы один скриншот или файл перевода");
         }

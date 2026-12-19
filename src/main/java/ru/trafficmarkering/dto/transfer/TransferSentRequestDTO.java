@@ -9,6 +9,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.time.Instant;
 import java.util.List;
 
 @Data
@@ -20,7 +21,7 @@ public class TransferSentRequestDTO {
 
     @NotBlank(message = "Укажите номер транзакции")
     @Size(max = 255, message = "Номер транзакции не длиннее 255 символов")
-    @Schema(description = "Номер (хеш) транзакции в сети TRON", requiredMode = Schema.RequiredMode.REQUIRED,
+    @Schema(description = "Номер (хеш) транзакции в выбранной сети", requiredMode = Schema.RequiredMode.REQUIRED,
             example = "7c1e0f…9a2b")
     private String txId;
 
@@ -32,4 +33,7 @@ public class TransferSentRequestDTO {
     @Size(max = 2000, message = "Комментарий не длиннее 2000 символов")
     @Schema(description = "Ссылка на транзакцию в обозревателе, пояснение", example = "https://tronscan.org/#/transaction/…")
     private String comment;
+
+    @Schema(description = "Момент взятия заявки из карточки без округления", requiredMode = Schema.RequiredMode.REQUIRED)
+    private Instant claimedAt;
 }

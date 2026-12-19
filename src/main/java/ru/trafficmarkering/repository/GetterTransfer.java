@@ -11,6 +11,8 @@ import java.util.Optional;
 
 public interface GetterTransfer {
 
+    boolean payoutTxUsedForUpdate(String txId);
+
     Optional<Transfer> getByTransactionId(Long transactionId);
 
     List<Transfer> getByTransactionIds(Collection<Long> transactionIds);

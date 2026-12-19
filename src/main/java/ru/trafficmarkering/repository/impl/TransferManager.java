@@ -22,6 +22,19 @@ class TransferManager implements GetterTransfer, SaverTransfer {
     private final TransferRepo transferRepo;
 
     @Override
+    public boolean payoutTxUsedForUpdate(String txId) {
+        if (txId == null || txId.isBlank()) return false;
+        try {
+            String normalized = txId.strip().replaceFirst("(?i)^0x", "");
+            transferRepo.lockTxId(normalized);
+            return transferRepo.payoutTxUsed(normalized);
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
     public Optional<Transfer> getByTransactionId(Long transactionId) {
         if (transactionId == null) {
             return Optional.empty();

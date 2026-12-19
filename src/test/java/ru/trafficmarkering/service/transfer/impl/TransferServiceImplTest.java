@@ -404,8 +404,19 @@ class TransferServiceImplTest {
     }
 
     @Test
+    void nonFinancialActorCannotClaimEvenWhenInvokingServiceDirectly() {
+        assertThatThrownBy(() -> service.claimPayout(creator, "PO000100"))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThat(payout.getClaimedBy()).isNull();
+        assertThat(payout.getClaimedAt()).isNull();
+    }
+
+    @Test
     void markPayoutSentStoresTxIdProofsAndMovesToSent() {
+        service.claimPayout(finance, "PO000100");
         OperationDetailDTO detail = service.markPayoutSent("PO000100", TransferSentRequestDTO.builder()
+                .claimedAt(payout.getClaimedAt())
                 .txId(" abc123 ")
                 .comment("  https://tronscan.org/#/transaction/abc  ")
                 .proofKeys(List.of("transfer-proofs/1.png", " transfer-proofs/2.png "))
@@ -423,8 +434,10 @@ class TransferServiceImplTest {
 
     @Test
     void markPayoutSentNeedsProofs() {
+        service.claimPayout(finance, "PO000100");
         assertThatThrownBy(() -> service.markPayoutSent("PO000100",
-                TransferSentRequestDTO.builder().txId("abc").proofKeys(List.of("  ")).build()))
+                TransferSentRequestDTO.builder().claimedAt(payout.getClaimedAt())
+                        .txId("abc").proofKeys(List.of("  ")).build()))
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
@@ -499,7 +512,7 @@ class TransferServiceImplTest {
         assertThat(rows.get(0).ownerName()).isEqualTo("Аня");
         assertThat(rows.get(0).status()).isEqualTo("PENDING");
         assertThat(rows.get(0).destination().label()).isEqualTo("TRON · " + TRON);
-        assertThat(rows.get(1).destination().label()).isEqualTo("Кошелёк TRON");
+        assertThat(rows.get(1).destination().kind()).isEqualTo("EXTERNAL");
     }
 
     @Test

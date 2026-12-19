@@ -1,0 +1,3 @@
+package ru.trafficmarkering.dto.transfer;
+
+public record PayoutBotDTO(String botUsername, boolean linked) {}
