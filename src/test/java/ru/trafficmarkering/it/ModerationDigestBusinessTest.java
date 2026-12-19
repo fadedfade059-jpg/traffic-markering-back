@@ -40,6 +40,7 @@ class ModerationDigestBusinessTest extends BusinessTest {
 
     @MockBean private ModerationTelegram telegram;
     @Autowired private ModerationDigest digest;
+    @Autowired private ru.trafficmarkering.repository.DigestRepository subscriptions;
     private final TelegramClient client = mock(TelegramClient.class);
     private final long chat = ThreadLocalRandom.current().nextLong(1_000_000L, 1_000_000_000L);
     private final Instant ten = LocalDate.now(MSK).plusDays(1).atTime(10, 0).atZone(MSK).toInstant();
@@ -183,6 +184,31 @@ class ModerationDigestBusinessTest extends BusinessTest {
         digest.dispatch(ten);
         verify(client, times(2)).sendMessage(eq(chat), contains("Offer ·"), any(), isNull());
         deleteAs(admin, API).andExpect(status().isNoContent());
+    }
+
+    @Test
+    void onlyCurrentlyLinkedSuperAdminSeesPartnerAmounts() {
+        String owner = staff(Role.SUPER_ADMIN);
+        long id = read(getAs(owner, "/api/auth/me")).required("id").asLong();
+        String invite = pending(owner);
+        postAs(owner, null, CONFIRM, invite).andExpect(status().isOk());
+        assertThat(subscriptions.subscribed(chat)).isTrue();
+        assertThat(subscriptions.maySeeFinance(chat)).isFalse();
+
+        subscriptions.disable(id);
+        jdbc.update("""
+                insert into studio_profile (user_id, telegram_id, telegram_linked_at)
+                values (?, ?, now()) on conflict (user_id) do update set
+                    telegram_id = excluded.telegram_id, telegram_linked_at = excluded.telegram_linked_at
+                """, id, chat);
+        assertThat(subscriptions.connectLinked(chat, "owner")).isTrue();
+        assertThat(subscriptions.maySeeFinance(chat)).isTrue();
+        jdbc.update("update users set role = 'ADMIN' where id = ?", id);
+        assertThat(subscriptions.maySeeFinance(chat)).isFalse();
+        jdbc.update("update users set role = 'SUPER_ADMIN' where id = ?", id);
+        jdbc.update("update studio_profile set telegram_linked_at = telegram_linked_at + interval '1 minute' where user_id = ?", id);
+        assertThat(subscriptions.maySeeFinance(chat)).isFalse();
+        subscriptions.disable(id);
     }
 
     @Test
