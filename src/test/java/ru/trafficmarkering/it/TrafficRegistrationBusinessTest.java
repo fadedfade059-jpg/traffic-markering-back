@@ -39,6 +39,37 @@ class TrafficRegistrationBusinessTest extends BusinessTest {
     }
 
     @Test
+    void revocationClearsParallelSignupAttemptsWithoutReleasingTheClickForReuse() {
+        UUID eventId = visit();
+        String registered = uniqueEmail("registered");
+        String pending = uniqueEmail("pending");
+        request(registered, eventId.toString());
+        request(pending, eventId.toString());
+        var tg = new TelegramAuthService.TgUser(ThreadLocalRandom.current().nextLong(20_000_000_000L, 29_000_000_000L),
+                null, "Гость", null);
+        var attempt = telegram.openFromBot(tg, null, eventId);
+        verifyEmail(registered);
+        assertThat(attribution(registered)).containsExactly(eventId);
+        deleteAs(login(registered), "/api/profile/source-analytics").andExpect(status().isNoContent());
+        assertThat(attribution(registered)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT registration_consumed FROM traffic_visit WHERE event_id = ?",
+                Boolean.class, eventId)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT pending_traffic_event_id FROM users WHERE username = ?",
+                UUID.class, pending)).isNull();
+        assertThat(jdbc.queryForObject("SELECT traffic_event_id FROM telegram_auth WHERE id = ?",
+                UUID.class, attempt.authId())).isNull();
+        verifyEmail(pending);
+        assertThat(attribution(pending)).isEmpty();
+        assertThat(telegram.decide(attempt.authId(), "cu", tg).step()).isEqualTo(TelegramAuthService.Step.LOGIN_LINK);
+        assertThat(attribution("tg:" + tg.id())).isEmpty();
+
+        String replayed = uniqueEmail("replayed");
+        request(replayed, eventId.toString());
+        verifyEmail(replayed);
+        assertThat(attribution(replayed)).isEmpty();
+    }
+
+    @Test
     void invalidUnknownAndOutOfWindowClicksDoNotBreakRegistration() {
         UUID expired = visit();
         UUID future = visit();

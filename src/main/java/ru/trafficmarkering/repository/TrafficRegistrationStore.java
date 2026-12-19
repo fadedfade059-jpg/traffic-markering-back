@@ -38,7 +38,18 @@ public class TrafficRegistrationStore {
     }
 
     public void revoke(long userId) {
-        jdbc.update("DELETE FROM traffic_registration WHERE user_id = ?", userId);
+        // Сайт мог одновременно подготовить вход через Telegram и отправить код на почту.
+        // Отзываем связь и у этих незавершённых попыток, не затрагивая сами коды входа.
+        jdbc.update("""
+                WITH revoked AS (
+                    DELETE FROM traffic_registration WHERE user_id = ? RETURNING event_id
+                ), cleared_telegram AS (
+                    UPDATE telegram_auth a SET traffic_event_id = NULL
+                    FROM revoked r WHERE a.traffic_event_id = r.event_id
+                )
+                UPDATE users u SET pending_traffic_event_id = NULL
+                FROM revoked r WHERE u.pending_traffic_event_id = r.event_id
+                """, userId);
     }
 
     public void expire() {
@@ -74,13 +85,21 @@ public class TrafficRegistrationStore {
         if (eventId == null || verifiedAt == null || !Role.selfRegistrable().contains(user.getRole())) {
             return;
         }
-        // Фиксируем способ при создании. Впоследствии пользователь Telegram может добавить почту.
+        // Блокируем только указанный клик. Две одновременные попытки не могут зачесть его дважды.
+        // Способ входа фиксируется при создании: пользователь Telegram может добавить почту позже.
         jdbc.update("""
-                INSERT INTO traffic_registration (event_id, user_id, role, registered_at, via_telegram)
-                SELECT event_id, ?, ?, ?, ? FROM traffic_visit
-                WHERE event_id = ? AND visited_at BETWEEN ? AND ?
-                ON CONFLICT DO NOTHING
-                """, user.getId(), user.getRole().name(), Timestamp.from(verifiedAt), TelegramIdentity.telegramOnly(user),
-                eventId, Timestamp.from(verifiedAt.minus(WINDOW)), Timestamp.from(verifiedAt));
+                WITH eligible AS (
+                    SELECT event_id FROM traffic_visit
+                    WHERE event_id = ? AND NOT registration_consumed AND visited_at BETWEEN ? AND ?
+                    FOR UPDATE
+                ), recorded AS (
+                    INSERT INTO traffic_registration (event_id, user_id, role, registered_at, via_telegram)
+                    SELECT event_id, ?, ?, ?, ? FROM eligible
+                    ON CONFLICT DO NOTHING RETURNING event_id
+                )
+                UPDATE traffic_visit v SET registration_consumed = TRUE
+                FROM recorded r WHERE r.event_id = v.event_id
+                """, eventId, Timestamp.from(verifiedAt.minus(WINDOW)), Timestamp.from(verifiedAt),
+                user.getId(), user.getRole().name(), Timestamp.from(verifiedAt), TelegramIdentity.telegramOnly(user));
     }
 }
