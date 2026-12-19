@@ -286,6 +286,10 @@ public class ModerationBot {
                             ApplicationStatus.APPROVED, null);
                     client().answerCallback(callbackId, outcome.toast());
                 }
+                case "skip" -> {
+                    var outcome = queue.skip(Long.parseLong(parts[1]), telegramId, messageId, null);
+                    client().answerCallback(callbackId, outcome.toast());
+                }
                 case "cut" -> {
                     long id = Long.parseLong(parts[1]);
                     if (!queue.ownsActive(id, telegramId)) {
@@ -302,11 +306,13 @@ public class ModerationBot {
                         client().deleteMessage(chatId, prompt.path("message_id").asLong());
                     }
                 }
-                case "apply", "cancel" -> {
+                case "apply", "cancel", "skipcut" -> {
                     long id = Long.parseLong(parts[1]);
                     long replyId = Long.parseLong(parts[2]);
                     ModerationQueue.Outcome result;
-                    if ("apply".equals(action)) {
+                    if ("skipcut".equals(action)) {
+                        result = queue.skip(id, telegramId, messageId, replyId);
+                    } else if ("apply".equals(action)) {
                         result = queue.confirmReduction(id, telegramId, replyId);
                     } else {
                         result = queue.cancelReduction(id, telegramId, replyId)
@@ -482,8 +488,10 @@ public class ModerationBot {
         return "Как это работает:\n"
                 + "• Ролики на модерации раздаются менеджерам по одному. Пока вы не ответили, следующий не придёт.\n"
                 + "• На заявку — " + holdLabel() + ". Не успели — она уйдёт другому менеджеру.\n"
-                + "• Пропустили " + properties.getPauseAfterMissed() + " подряд — станете неактивны, заявки перестанут приходить. "
-                + "Включиться снова — /on.\n"
+                + "• «Пропустить» вернёт ролик в очередь без отказа и штрафа. Другие менеджеры смогут взять его сразу. "
+                + "Если других роликов нет, этот может вернуться к вам через " + holdLabel() + ". Тестовая заявка завершится.\n"
+                + (properties.getPauseAfterMissed() > 0 ? "• Автопауза после " + properties.getPauseAfterMissed()
+                + " просрочек подряд. Включиться снова — /on.\n" : "")
                 + "• «Снизить выплату» — ответьте процентом и причиной, проверьте расчёт и подтвердите.\n"
                 + "• «Отклонить» просит причину: выберите готовую или напишите свою — её увидит креатор.\n\n"
                 + "/on — активен, /off — неактивен (перерыв), /hours — часы приёма, /stats — статистика.\n"
