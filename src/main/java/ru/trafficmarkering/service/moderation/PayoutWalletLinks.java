@@ -67,7 +67,7 @@ public class PayoutWalletLinks {
     public Optional<URI> consume(UUID key) {
         if (!production) return Optional.empty();
         return db.query("""
-                delete from payout_wallet_ticket l using wallet_transaction w, transfer t, users u, studio_profile sp
+                delete from payout_wallet_ticket l using wallet_transaction w, transfer t, users u, payout_chat sp
                  where l.token = ? and l.issued_at > now() - interval '2 minutes'
                    and w.id = l.transaction_id and w.type = 'PAYOUT' and w.status = 'PENDING'
                    and t.transaction_id = w.id and t.claimed_by = l.user_id and t.claimed_at = l.claimed_at
@@ -75,6 +75,7 @@ public class PayoutWalletLinks {
                        or (u.role = 'ADMIN' and exists (
                            select 1 from wallet a where a.id = w.wallet_id and a.user_id <> u.id)))
                    and sp.user_id = u.id and sp.telegram_id = l.chat_id and sp.telegram_linked_at <= l.issued_at
+                   and not exists (select 1 from wallet a where a.id = w.wallet_id and a.user_id = sp.login_owner)
                    and not exists (select 1 from payout_bot_prompt p where p.transaction_id = w.id
                        and p.claimed_at = t.claimed_at and p.proof_key is not null)
                  returning t.network, t.tron_address, abs(w.amount_kopecks) - t.commission_kopecks - t.network_fee_kopecks

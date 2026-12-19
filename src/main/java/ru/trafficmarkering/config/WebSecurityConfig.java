@@ -58,6 +58,10 @@ public class WebSecurityConfig {
                     // ADMIN управляет только выплатами креаторов. Остальные операции доступны финансистам.
                     .requestMatchers(HttpMethod.GET, "/api/finance/payouts", "/api/finance/payouts/{publicId}",
                             "/api/finance/payout-bot").hasAnyRole("ADMIN", "FINANCE_MANAGER")
+                    .requestMatchers(HttpMethod.POST, "/api/finance/payout-bot/link",
+                            "/api/finance/payout-bot/confirm").hasAnyRole("ADMIN", "FINANCE_MANAGER")
+                    .requestMatchers(HttpMethod.DELETE, "/api/finance/payout-bot/link")
+                            .hasAnyRole("ADMIN", "FINANCE_MANAGER")
                     .requestMatchers(HttpMethod.POST, "/api/finance/payouts/{publicId}/claim",
                             "/api/finance/payouts/{publicId}/release", "/api/finance/payouts/{publicId}/sent",
                             "/api/finance/payouts/{publicId}/reject", "/api/finance/payouts/trial",

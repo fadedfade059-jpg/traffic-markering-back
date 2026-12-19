@@ -47,9 +47,10 @@ public class PayoutAlerts {
                 where w.type = 'PAYOUT' and w.status = 'PENDING'
             ), candidate as (
                 select p.*, sp.user_id, sp.telegram_id
-                from pending p cross join studio_profile sp join users u on u.id = sp.user_id
+                from pending p cross join payout_chat sp join users u on u.id = sp.user_id
                 left join payout_alert a on a.transaction_id = p.transaction_id and a.user_id = sp.user_id
                 where sp.telegram_id > 0 and sp.telegram_linked_at is not null
+                  and sp.login_owner is distinct from p.creator_id
                   and (u.role in ('FINANCE_MANAGER', 'SUPER_ADMIN') or (u.role = 'ADMIN' and u.id <> p.creator_id))
                   and (a.stage is null or a.retry_at <= :now
                        or (a.lease is null and (a.stage < p.stage or a.telegram_id <> sp.telegram_id)))

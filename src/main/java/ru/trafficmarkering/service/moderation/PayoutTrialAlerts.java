@@ -35,7 +35,7 @@ class PayoutTrialAlerts {
                       case when t.approved_at <= now() - interval '168 hours' then 3
                            when t.approved_at <= now() - interval '167 hours' then 2
                            when t.approved_at <= now() - interval '144 hours' then 1 else 0 end as stage
-                    from payout_trial t join studio_profile sp on sp.user_id = t.tester_id
+                    from payout_trial t join payout_chat sp on sp.user_id = t.tester_id
                     join users u on u.id = t.tester_id
                     where t.status = 'PENDING' and t.retry_at <= now() and sp.telegram_id > 0
                       and sp.telegram_linked_at is not null and u.role in ('FINANCE_MANAGER','ADMIN','SUPER_ADMIN')

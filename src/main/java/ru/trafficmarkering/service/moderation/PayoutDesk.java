@@ -36,15 +36,19 @@ public class PayoutDesk {
 
     public PayoutBotDTO bot(User user) {
         boolean linked = Boolean.TRUE.equals(db.queryForObject("""
-                select exists(select 1 from studio_profile where user_id = ? and telegram_id > 0
+                select exists(select 1 from payout_chat where user_id = ? and telegram_id > 0
                     and telegram_linked_at is not null)
                 """, Boolean.class, user.getId()));
-        return new PayoutBotDTO(telegram.username(), linked, trials.enabled());
+        boolean awaiting = !linked && Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from payout_chat_challenge where user_id = ? and telegram_id is not null
+                     and expires_at > now() and attempts < 5)
+                """, Boolean.class, user.getId()));
+        return new PayoutBotDTO(telegram.username(), linked, trials.enabled(), awaiting);
     }
 
     Optional<User> finance(long chat) {
         return db.queryForList("""
-                select u.id from studio_profile p join users u on u.id = p.user_id
+                select u.id from payout_chat p join users u on u.id = p.user_id
                  where p.telegram_id = ? and p.telegram_linked_at is not null
                    and u.role in ('FINANCE_MANAGER','SUPER_ADMIN','ADMIN')
                 """, Long.class, chat).stream().findFirst().flatMap(users::findById);
@@ -80,13 +84,16 @@ public class PayoutDesk {
               join wallet a on a.id = w.wallet_id join users c on c.id = a.user_id
               left join users f on f.id = t.claimed_by
              where w.type = 'PAYOUT' and c.id <> ?
+               and not exists (select 1 from payout_chat chat where chat.user_id = ? and chat.login_owner = c.id)
             """;
 
     private List<Card> cards(User user, String filter, Object... args) {
         // Администратор также бывает креатором. Свою заявку он видит только в «Мой заработок».
-        Object[] params = new Object[args.length + 1];
+        Object[] params = new Object[args.length + 2];
         params[0] = user.getRole() == Role.ADMIN ? user.getId() : -1L;
-        System.arraycopy(args, 0, params, 1, args.length);
+        // У чата выплат может быть другой профиль для входа. Его заявки тоже исключаем.
+        params[1] = user.getId();
+        System.arraycopy(args, 0, params, 2, args.length);
         return db.query(CARDS + filter, (rs, i) -> new Card(rs.getLong(1), rs.getString(2),
                 rs.getTimestamp(3).toInstant(), WalletTransactionStatus.valueOf(rs.getString(4)), rs.getString(5),
                 PayoutNetwork.valueOf(rs.getString(6)), rs.getString(7), rs.getLong(8), rs.getLong(9),
@@ -116,7 +123,10 @@ public class PayoutDesk {
     public void take(long chat, String code) {
         User user = actor(chat);
         if (PayoutTrials.matches(code)) trials.claim(user, code);
-        else transfers.claimPayout(user, code);
+        else {
+            card(user, code);
+            transfers.claimPayout(user, code);
+        }
     }
 
     @Transactional
@@ -151,10 +161,11 @@ public class PayoutDesk {
     private static final String VALID = """
             from payout_bot_prompt p join wallet_transaction w on w.id = p.transaction_id
             join transfer t on t.transaction_id = w.id
-            join studio_profile sp on sp.user_id = p.user_id and sp.telegram_id = p.chat_id
+            join payout_chat sp on sp.user_id = p.user_id and sp.telegram_id = p.chat_id
             where p.chat_id = ? and p.user_id = ? and sp.telegram_linked_at <= p.created_at
               and p.created_at > now() - interval '24 hours' and w.status = 'PENDING' and w.type = 'PAYOUT'
               and t.claimed_by = p.user_id and t.claimed_at = p.claimed_at
+              and not exists (select 1 from wallet a where a.id = w.wallet_id and a.user_id = sp.login_owner)
             """;
 
     Optional<String> pending(long chat, long message) {

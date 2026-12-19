@@ -35,6 +35,7 @@ class PayoutBot {
     private final PayoutProofStorage proofs;
     private final PayoutWalletLinks wallets;
     private final PayoutTrials trials;
+    private final PayoutTelegramLinks links;
 
     private TelegramClient client() {
         return telegram.client();
@@ -42,6 +43,14 @@ class PayoutBot {
 
     boolean message(long chat, String command, String argument, JsonNode message) {
         try {
+            if ("/start".equals(command) && argument.startsWith(PayoutTelegramLinks.PREFIX)) {
+                String code = links.open(chat, argument.substring(PayoutTelegramLinks.PREFIX.length()));
+                client().sendMessage(chat, "<b>Подключение выплат Offer</b>\nКод для сайта — <code>" + code
+                        + "</code>\nВернитесь в «Выплаты» и введите код в течение 10 минут с запроса ссылки."
+                        + "\nНе передавайте код другим людям. Если вы не запрашивали его, проигнорируйте сообщение."
+                        + "\nСпособ входа в Offer не изменится.", null, null);
+                return true;
+            }
             if ("/payouts".equals(command) || ("/start".equals(command) && "payouts".equals(argument))) {
                 list(chat, 0, 0);
                 return true;

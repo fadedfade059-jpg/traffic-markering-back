@@ -7,6 +7,8 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -22,6 +24,7 @@ import ru.trafficmarkering.dto.transfer.PayoutReleaseRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferRejectRequestDTO;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.moderation.PayoutDesk;
+import ru.trafficmarkering.service.moderation.PayoutTelegramLinks;
 import ru.trafficmarkering.service.moderation.PayoutTrials;
 import ru.trafficmarkering.dto.transfer.PayoutTrialRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
@@ -48,6 +51,7 @@ public class FinanceController {
     private final TransferService transferService;
     private final CurrentUserService currentUser;
     private final PayoutDesk payoutDesk;
+    private final PayoutTelegramLinks payoutLinks;
     private final PayoutTrials trials;
 
     @Operation(summary = "Кошельки заказчиков",
@@ -169,6 +173,31 @@ public class FinanceController {
     @GetMapping("/payout-bot")
     public PayoutBotDTO payoutBot() {
         return payoutDesk.bot(currentUser.requirePayoutManager());
+    }
+
+    @PostMapping("/payout-bot/link")
+    public PayoutTelegramLinks.Invite connectPayoutChat() {
+        return payoutLinks.start(currentUser.requirePayoutManager());
+    }
+
+    @PostMapping("/payout-bot/confirm")
+    public PayoutBotDTO confirmPayoutChat(@RequestBody PayoutTelegramLinks.Confirmation body) {
+        var user = currentUser.requirePayoutManager();
+        try {
+            if (!payoutLinks.confirm(user, body.code())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Неверный код. Проверьте сообщение бота");
+            }
+        } catch (DuplicateKeyException conflict) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Этот чат уже подключён к другому сотруднику");
+        }
+        return payoutDesk.bot(user);
+    }
+
+    @DeleteMapping("/payout-bot/link")
+    public PayoutBotDTO disconnectPayoutChat() {
+        var user = currentUser.requirePayoutManager();
+        payoutLinks.disconnect(user);
+        return payoutDesk.bot(user);
     }
 
     @Operation(summary = "Взять выплату в работу", security = @SecurityRequirement(name = "Bearer"))
