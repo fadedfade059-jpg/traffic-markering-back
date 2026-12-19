@@ -1,0 +1,78 @@
+package ru.trafficmarkering.it;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.Test;
+import ru.trafficmarkering.model.Role;
+
+import java.time.Duration;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+class EarningReviewBusinessTest extends CreatorFlowSupport {
+
+    private static final String URL = "/api/superadmin/applications/{id}/earnings?campaignId={campaignId}";
+
+    @Test
+    void paysOnlyTheMissingAmountOnce() {
+        Actor customer = fundedCustomer(FUNDS);
+        Actor creator = newCreator();
+        UUID campaign = launchCampaign(customer, Map.of("ratePerThousandKopecks", 40L, "maxPaidViews", 600_000L));
+        UUID id = legacyVideo(customer, creator, campaign);
+        ageSnapshots(id, Duration.ofDays(8));
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        assertThat(balance(creator)).isEqualTo(2_000L);
+        getAs(creator.token(), URL, id, campaign).andExpect(status().isForbidden());
+        JsonNode quote = getAs(superAdmin(), URL, id, campaign).andExpect(status().isOk()).json();
+        assertThat(quote.path("totalKopecks").asLong()).isEqualTo(7_800L);
+        assertThat(quote.path("creditNowKopecks").asLong()).isEqualTo(5_800L);
+        assertThat(balance(creator)).isEqualTo(2_000L);
+        postAs(newStaff(Role.ADMIN).token(), quote, URL, id, campaign).andExpect(status().isForbidden());
+        postAs(superAdmin(), ((com.fasterxml.jackson.databind.node.ObjectNode) quote.deepCopy())
+                .put("creditNowKopecks", 99_999), URL, id, campaign).andExpect(status().isConflict());
+        postAs(superAdmin(), quote, URL, id, campaign).andExpect(status().isOk());
+        postAs(superAdmin(), quote, URL, id, campaign).andExpect(status().isConflict());
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        assertThat(balance(creator)).isEqualTo(7_800L);
+        assertThat(longColumn("select spent_kopecks from campaign where id=?", campaign)).isEqualTo(7_800L);
+        assertThat(longColumn("select count(*) from earning_source where application_id=?", id)).isEqualTo(2L);
+    }
+
+    @Test
+    void snapshotUsesOriginalEvidenceAndKeepsTheHold() {
+        Actor customer = fundedCustomer(FUNDS);
+        Actor creator = newCreator();
+        UUID campaign = launchCampaign(customer, Map.of("ratePerThousandKopecks", 40L, "maxPaidViews", 600_000L));
+        UUID id = legacyVideo(customer, creator, campaign);
+        jdbc.update("update application set submitted_at=now(), billing_views=50000, base_rate_kopecks=40, "
+                + "billing_snapshot_id=(select id from application_view_snapshot where application_id=?) "
+                + "where id=?", id, id);
+        JsonNode quote = getAs(superAdmin(), URL, id, campaign).andExpect(status().isOk()).json();
+        assertThat(quote.path("calculatedViews").asLong()).isEqualTo(195_000L);
+        assertThat(quote.path("creditNowKopecks").asLong()).isZero();
+        assertThat(longColumn("select billing_views from application where id=?", id)).isEqualTo(50_000L);
+        postAs(superAdmin(), quote, URL, id, campaign).andExpect(status().isOk());
+        assertThat(longColumn("select billing_views from application where id=?", id)).isEqualTo(195_000L);
+        assertThat(balance(creator)).isZero();
+        ageSnapshots(id, Duration.ofDays(8));
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        assertThat(balance(creator)).isEqualTo(7_800L);
+    }
+
+    private UUID legacyVideo(Actor customer, Actor creator, UUID campaign) {
+        connectAccount(creator, "YOUTUBE_SHORTS", 3_000L);
+        UUID id = submittedApplication(creator, campaign);
+        decide(customer, id, "APPROVED", null).andExpect(status().isOk());
+        postViews(id, 195_008L, null).andExpect(status().isOk());
+        assertThat(myApplication(creator, id).path("accruedKopecks").asLong()).isEqualTo(7_800L);
+        jdbc.update("update application set accrued_kopecks=2000 where id=?", id);
+        jdbc.update("update campaign set spent_kopecks=2000 where id=?", campaign);
+        return id;
+    }
+
+    private long balance(Actor creator) {
+        return getAs(creator.token(), "/api/earnings").json().path("balanceKopecks").asLong();
+    }
+}
