@@ -8,10 +8,26 @@ ALTER TABLE partner ADD COLUMN owner_role varchar(32) NOT NULL DEFAULT 'CUSTOMER
 ALTER TABLE partner ADD COLUMN legacy_customer_rate boolean NOT NULL DEFAULT true;
 ALTER TABLE partner ALTER COLUMN legacy_customer_rate SET DEFAULT false;
 
+-- Старый сервер при переключении мог сохранить связь без роли. После
+-- подтверждения регистрацию нельзя перезаписать повторной отправкой кода.
+CREATE FUNCTION preserve_partner_attribution() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND OLD.verified_at IS NOT NULL THEN
+        NEW.referred_by := OLD.referred_by;
+        NEW.referred_role := OLD.referred_role;
+    ELSIF NEW.referred_by IS NOT NULL AND NEW.referred_role IS NULL THEN
+        NEW.referred_role := NEW.role;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER referral_attribution_guard
+    BEFORE INSERT OR UPDATE OF referred_by, referred_role ON users
+    FOR EACH ROW EXECUTE FUNCTION preserve_partner_attribution();
+
 -- Старая программа платила 10%. Денежные проводки не пересчитываем.
 ALTER TABLE referral_reward ADD COLUMN rate_bps integer NOT NULL DEFAULT 1000
     CHECK (rate_bps BETWEEN 1 AND 10000);
-ALTER TABLE referral_reward ALTER COLUMN rate_bps DROP DEFAULT;
+-- DEFAULT сохранён для подтверждений на прежней версии сервиса во время переключения.
 
 -- Дата одобрения может предшествовать первому положительному начислению за просмотры.
 -- Дальнейшая синхронизация просмотров не сдвигает дату. При отмене положительного
@@ -19,7 +35,8 @@ ALTER TABLE referral_reward ALTER COLUMN rate_bps DROP DEFAULT;
 ALTER TABLE application ADD COLUMN referral_qualified_at timestamptz;
 CREATE FUNCTION mark_referral_qualification() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF NEW.status IN ('APPROVED','COMPLETED') AND NEW.accrued_kopecks > 0 THEN
+    IF NEW.status IN ('APPROVED','COMPLETED') AND NEW.accrued_kopecks > 0
+       AND NEW.fraud_status IN ('CLEAN','VERIFIED') THEN
         NEW.referral_qualified_at := coalesce(NEW.referral_qualified_at, clock_timestamp());
     ELSE
         NEW.referral_qualified_at := NULL;
@@ -27,7 +44,7 @@ BEGIN
     RETURN NEW;
 END $$;
 CREATE TRIGGER application_referral_qualification
-    BEFORE INSERT OR UPDATE OF status, accrued_kopecks ON application
+    BEFORE INSERT OR UPDATE OF status, accrued_kopecks, fraud_status ON application
     FOR EACH ROW EXECUTE FUNCTION mark_referral_qualification();
 CREATE INDEX idx_application_referral_qualified ON application(creator_id, referral_qualified_at)
     WHERE referral_qualified_at IS NOT NULL;

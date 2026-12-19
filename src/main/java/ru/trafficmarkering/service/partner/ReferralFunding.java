@@ -23,7 +23,7 @@ public class ReferralFunding {
                 || transfer.getTransaction() == null || !source.getId().equals(transfer.getTransaction().getId())) {
             return 0L;
         }
-        Role role = source.getWallet().getUser().getRole();
+        Role role = source.getWallet().getUser().invitationRole();
         if (source.getType() == WalletTransactionType.TOP_UP) {
             return role == Role.CUSTOMER && source.amount() > 0 ? transfer.commission() : 0L;
         }
