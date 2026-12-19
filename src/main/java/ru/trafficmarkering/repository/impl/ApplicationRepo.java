@@ -23,7 +23,7 @@ interface ApplicationRepo extends JpaRepository<Application, UUID> {
      * и имя креатора, а обе связи ленивые: без него получаем запрос на каждую строку.
      */
     @Query("select a from Application a join fetch a.campaign join fetch a.creator "
-            + "where a.campaign.id = :campaignId order by a.createdAt asc")
+            + "where a.campaign.id = :campaignId order by a.createdAt asc, a.id asc")
     List<Application> findByCampaignIdOrderByCreatedAtAsc(@Param("campaignId") UUID campaignId);
 
     @Query("select a from Application a join fetch a.campaign join fetch a.creator "

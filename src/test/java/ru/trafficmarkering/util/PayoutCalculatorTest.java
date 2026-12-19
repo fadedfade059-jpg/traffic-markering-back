@@ -50,6 +50,8 @@ class PayoutCalculatorTest {
     void accrual_hugeViewsDoNotOverflow() {
         // Миллиард просмотров по 500 $ — считаем через BigDecimal, long не переполняется
         assertEquals(500_000_000_00L, PayoutCalculator.accrual(1_000_000_000L, 500_00, Long.MAX_VALUE));
+        assertEquals(101L, PayoutCalculator.accrual(Long.MAX_VALUE, 2_000L, 101L));
+        assertEquals(Long.MAX_VALUE, PayoutCalculator.accrual(Long.MAX_VALUE, 2_000L, Long.MAX_VALUE));
     }
 
     @Test

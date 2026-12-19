@@ -39,10 +39,10 @@ public final class PayoutCalculator {
         if (budgetRemainingKopecks < 0) {
             throw new IllegalArgumentException("Остаток бюджета не может быть отрицательным: " + budgetRemainingKopecks);
         }
-        long earned = BigDecimal.valueOf(views)
+        return BigDecimal.valueOf(views)
                 .multiply(BigDecimal.valueOf(ratePerThousandKopecks))
                 .divide(THOUSAND, 0, RoundingMode.DOWN)
-                .longValue();
-        return Math.min(earned, budgetRemainingKopecks);
+                .min(BigDecimal.valueOf(budgetRemainingKopecks))
+                .longValueExact();
     }
 }

@@ -137,6 +137,83 @@ class CampaignAccrualServiceImplTest {
     }
 
     @Test
+    void earlierApprovalRespectsAlreadyPaidMoneyAndNeverReducesTheReleasedBudgetTwice() {
+        Campaign campaign = campaign(100, 101);
+        Application early = application(ApplicationStatus.PENDING, 2_000, 0);
+        early.setCampaign(campaign);
+        Application late = application(ApplicationStatus.APPROVED, 2_000, 101);
+        late.setCreditedKopecks(50L);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
+                .thenReturn(List.of(early, late));
+
+        assertEquals(51L, service.previewApproval(early));
+        early.setStatus(ApplicationStatus.APPROVED);
+        early.setPayoutReductionPercent(25);
+        service.recalculate(campaign);
+        assertEquals(50L, early.getPayoutReductionPriorCreditsKopecks().longValue());
+        assertEquals(38L, early.accrued());
+        assertEquals(63L, late.accrued());
+
+        // После выплаты высвободившихся 13 центов база уже согласованного снижения остаётся прежней.
+        late.setCreditedKopecks(63L);
+        service.recalculate(campaign);
+        service.recalculate(campaign);
+        assertEquals(38L, early.accrued());
+        assertEquals(63L, late.accrued());
+        assertEquals(101L, campaign.getSpentKopecks().longValue());
+    }
+
+    @Test
+    void legacyReductionKeepsOriginalBaseAndReleasedCreditsCannotBeSpentAgain() {
+        Campaign campaign = campaign(100, 101);
+        Application early = application(ApplicationStatus.APPROVED, 2_000, 50);
+        early.setPayoutReductionPercent(50);
+        early.setPayoutReductionPriorCreditsKopecks(0L);
+        Application late = application(ApplicationStatus.APPROVED, 2_000, 51);
+        late.setCreditedKopecks(51L);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
+                .thenReturn(List.of(early, late));
+
+        service.recalculate(campaign);
+        assertEquals(50L, early.accrued());
+        early.setCreditedKopecks(50L);
+        early.setViews(0L);
+        early.setFraudStatus(FraudStatus.FRAUD);
+        service.recalculate(campaign);
+        assertEquals(50L, early.accrued());
+        assertEquals(51L, late.accrued());
+        assertEquals(101L, campaign.getSpentKopecks().longValue());
+    }
+
+    @Test
+    void reducedSnapshotKeepsReservedBonusAfterOtherCreditsAndReleasesItOnRejection() {
+        Campaign campaign = snapshotCampaign(800_00L);
+        Application early = snapshotWork(ApplicationStatus.PENDING, 10_000);
+        early.setCampaign(campaign);
+        early.link().setState(PlacementState.PENDING);
+        Application late = snapshotWork(ApplicationStatus.APPROVED, 20_000);
+        late.setCreditedKopecks(200_00L);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
+                .thenReturn(List.of(early, late));
+
+        assertEquals(600_00L, service.previewApproval(early));
+        early.setStatus(ApplicationStatus.APPROVED);
+        early.setPayoutReductionPercent(20);
+        service.recalculate(campaign);
+        assertEquals(480_00L, early.accrued());
+        assertEquals(320_00L, late.accrued());
+        late.setCreditedKopecks(320_00L);
+        early.setCreditedKopecks(400_00L);
+        service.recalculate(campaign);
+        assertEquals(480_00L, early.accrued());
+        early.link().setState(PlacementState.REJECTED);
+        service.recalculate(campaign);
+        assertEquals(400_00L, early.accrued());
+        assertEquals(400_00L, late.accrued());
+        assertEquals(800_00L, campaign.getSpentKopecks().longValue());
+    }
+
+    @Test
     void recalculate_snapshotReductionSurvivesBonusChangesAndVideoCap() {
         Campaign campaign = snapshotCampaign(10_000_00);
         campaign.setMaxRewardPerVideoKopecks(700_00L);

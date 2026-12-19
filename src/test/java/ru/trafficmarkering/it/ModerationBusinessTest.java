@@ -275,6 +275,58 @@ class ModerationBusinessTest extends BusinessTest {
     }
 
     @Test
+    void reducedApprovalShowsRemainingMoneyAndTwoRoundsOfCreditsStayWithinBudget() {
+        long telegramId = uniqueTelegramId();
+        long manager = linkedModerator(uniqueUsername(), telegramId);
+        UUID early = pendingApplication("Остаток бюджета");
+        UUID campaign = jdbc.queryForObject("select campaign_id from application where id = ?", UUID.class, early);
+        jdbc.update("update campaign set budget_kopecks = 20001 where id = ?", campaign);
+        UUID late = UUID.randomUUID();
+        jdbc.update("""
+                insert into application (id, public_id, campaign_id, creator_id, platform, video_url, video_key,
+                                         status, created_at, updated_at, submitted_at)
+                select ?, ?, campaign_id, creator_id, platform, video_url, gen_random_uuid()::text,
+                       'APPROVED', created_at + interval '1 second', now(), now()
+                from application where id = ?
+                """, late, publicId(), early);
+
+        String views = "/api/tech/applications/{id}/views";
+        String credit = "/api/tech/earnings/credit";
+        String age = "update application_view_snapshot set captured_at = captured_at - interval '8 days' "
+                + "where application_id = ?";
+        patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, early).andExpect(status().isOk());
+        patchAs(SERVICE_TOKEN, Map.of("views", 1_000L), views, late).andExpect(status().isOk());
+        jdbc.update(age, late);
+        postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
+        patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, late).andExpect(status().isOk());
+
+        long assignment = activeAssignment(early, manager, telegramId);
+        assertThat(queue.beginReduction(assignment, telegramId, 31)).isTrue();
+        var draft = queue.previewReduction(telegramId, 31, 32, 25, "Нет звука").orElseThrow();
+        assertThat(draft.original()).isEqualTo(5_001L);
+        assertThat(draft.reduced()).isEqualTo(3_750L);
+        assertThat(queue.confirmReduction(assignment, telegramId, 32).done()).isTrue();
+        assertThat(jdbc.queryForMap("""
+                select accrued_kopecks, payout_reduction_prior_credits_kopecks from application where id = ?
+                """, early)).containsEntry("accrued_kopecks", draft.reduced())
+                .containsEntry("payout_reduction_prior_credits_kopecks", 15_000L);
+
+        // Дозревшую сумму по второму ролику выдали до первого. Пересчёт не снижает первый повторно.
+        jdbc.update(age, late);
+        postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("select credited_kopecks from application where id = ?", Long.class, late))
+                .isEqualTo(16_251L);
+        patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, early).andExpect(status().isOk());
+        jdbc.update(age, early);
+        postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
+        postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("select credited_kopecks from application where id = ?", Long.class, early))
+                .isEqualTo(draft.reduced());
+        assertThat(jdbc.queryForObject("select sum(credited_kopecks) from application where campaign_id = ?",
+                Long.class, campaign)).isEqualTo(20_001L);
+    }
+
+    @Test
     void reducedApprovalIsExplicitAuditedAndChargedOnlyOnce() {
         String username = uniqueUsername();
         long telegramId = uniqueTelegramId();

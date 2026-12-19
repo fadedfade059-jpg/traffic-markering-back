@@ -16,6 +16,7 @@ import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.util.PayoutCalculator;
 import ru.trafficmarkering.util.SnapshotPayout;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -39,45 +40,68 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     @Override
     @Transactional(readOnly = true)
     public long previewApproval(Application candidate) {
-        Campaign campaign = candidate.getCampaign();
-        List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
-        Map<Long, TrustLevel> trust = trustLevels(applications);
-        // Текущий spent включает и более поздние ролики. При одобрении у этой заявки приоритет перед ними.
-        long remaining = campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
-        for (Application application : applications) {
-            if (application.getId().equals(candidate.getId())) {
-                return candidate.fraudStatus().blocksAccrual() ? 0L : reward(campaign, candidate, trust, remaining);
-            }
-            if (application.isAccruable()) {
-                remaining -= reward(campaign, application, trust, remaining);
-            }
-        }
-        return 0L;
+        return allocate(candidate.getCampaign(), candidate).stream()
+                .filter(row -> row.application().getId().equals(candidate.getId()))
+                .mapToLong(Allocation::amount)
+                .findFirst().orElse(0L);
     }
 
     @Override
     @Transactional
     public void recalculate(Campaign campaign) {
-        long budget = campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
         long spent = 0L;
-
-        List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
-        Map<Long, TrustLevel> trust = trustLevels(applications);
-
-        // Порядок важен: бюджет достаётся тем, кто откликнулся раньше
-        for (Application application : applications) {
-            long accrued = application.isAccruable() ? reward(campaign, application, trust, budget - spent) : 0L;
-            spent += accrued;
-            // Неодобренным (PENDING, REJECTED) начисление обнуляем: отклик мог быть одобрен,
-            // а потом отклонён — старая сумма не должна висеть на нём и в бюджете
-            if (!Objects.equals(application.getAccruedKopecks(), accrued)) {
-                application.setAccruedKopecks(accrued);
+        for (Allocation row : allocate(campaign, null)) {
+            Application application = row.application();
+            spent = Math.addExact(spent, row.amount());
+            if (!Objects.equals(application.getAccruedKopecks(), row.amount())
+                    || !Objects.equals(application.getPayoutReductionPriorCreditsKopecks(), row.priorCredits())) {
+                application.setAccruedKopecks(row.amount());
+                application.setPayoutReductionPriorCreditsKopecks(row.priorCredits());
                 saverApplication.save(application);
             }
         }
-
         campaign.setSpentKopecks(spent);
         saverCampaign.save(campaign);
+    }
+
+    private record Allocation(Application application, long amount, Long priorCredits) {
+    }
+
+    /** Очерёдность действует на свободные деньги. Зачисления в кошельки уже неотзывны. */
+    private List<Allocation> allocate(Campaign campaign, Application candidate) {
+        List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
+        Map<Long, TrustLevel> trust = trustLevels(applications);
+        long remaining = campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
+        long paidLater = applications.stream().mapToLong(CampaignAccrualServiceImpl::credited).reduce(0L, Math::addExact);
+        List<Allocation> result = new ArrayList<>();
+        for (Application stored : applications) {
+            long paid = credited(stored);
+            paidLater -= paid;
+            boolean preview = candidate != null && stored.getId().equals(candidate.getId());
+            Application work = preview ? candidate : stored;
+            boolean eligible = preview ? !work.fraudStatus().blocksAccrual() : work.isAccruable();
+
+            // В момент решения вычитаем уже выданное из базы снижения. Если другой ролик позже получит
+            // высвободившуюся часть бюджета, его выплата не должна ещё раз уменьшить эту же базу.
+            Long priorCredits = work.getPayoutReductionPriorCreditsKopecks();
+            if (work.getPayoutReductionPercent() != null && priorCredits == null) {
+                priorCredits = paidLater;
+            }
+            long available = Math.max(0L, remaining - paidLater);
+            long limit = priorCredits == null ? available : Math.max(0L, remaining - priorCredits);
+            long requested = eligible ? reward(campaign, work, trust, limit) : 0L;
+            long amount = Math.max(paid, Math.min(available, requested));
+            result.add(new Allocation(work, amount, priorCredits));
+            if (preview) {
+                break;
+            }
+            remaining = Math.max(0L, remaining - amount);
+        }
+        return result;
+    }
+
+    private static long credited(Application work) {
+        return work.getCreditedKopecks() != null ? work.getCreditedKopecks() : 0L;
     }
 
     @Override

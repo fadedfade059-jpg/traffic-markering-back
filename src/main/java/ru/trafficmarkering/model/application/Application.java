@@ -163,6 +163,10 @@ public class Application {
     @Column(name = "payout_reduction_reason", length = 500)
     private String payoutReductionReason;
 
+    /** Сколько уже ушло в кошельки по более поздним откликам на момент решения со снижением. */
+    @Column(name = "payout_reduction_prior_credits_kopecks")
+    private Long payoutReductionPriorCreditsKopecks;
+
     /** Тематика ролика, которую креатор выбрал при подаче; ставка по ней лежит в baseRateKopecks */
     @Column(name = "content_topic", length = 64)
     private String contentTopic;
