@@ -311,6 +311,14 @@ class CampaignServiceImpl implements CampaignService {
     private void apply(Campaign campaign, CampaignCreateUpdateRequestDTO request) {
         campaign.setTitle(trimToNull(request.getTitle()));
         campaign.setDescription(trimToNull(request.getDescription()));
+        // Клиенты до появления правил не отправляют это поле даже при полном обновлении.
+        if (request.getCreatorRules() != null) {
+            var rules = request.getCreatorRules().stream().map(String::strip).toList();
+            if (!campaign.getCreatorRules().equals(rules)) {
+                campaign.getCreatorRules().clear();
+                campaign.getCreatorRules().addAll(rules);
+            }
+        }
         campaign.setPhotoKey(validPhotoKey(request.getPhotoKey()));
         campaign.setTopic(topicOrNull(request.getTopic()));
         campaign.setRatePerThousandKopecks(request.getRatePerThousandKopecks());

@@ -67,6 +67,16 @@ public class Campaign {
     @Column(columnDefinition = "TEXT")
     private String description;
 
+    /** Публичные правила в порядке, заданном рекламодателем. У старых офферов список пуст. */
+    @Builder.Default
+    @ToString.Exclude
+    @ElementCollection
+    @Fetch(FetchMode.SUBSELECT)
+    @CollectionTable(name = "campaign_creator_rule", joinColumns = @JoinColumn(name = "campaign_id"))
+    @OrderColumn(name = "position", nullable = false)
+    @Column(name = "rule_text", nullable = false, length = 300)
+    private List<String> creatorRules = new ArrayList<>();
+
     /** Памятка для модераторов не входит в публичное описание и в формы заказчика. */
     @ToString.Exclude
     @Column(name = "moderation_memo", length = 500)
