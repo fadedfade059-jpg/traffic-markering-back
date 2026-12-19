@@ -1,15 +1,14 @@
 FROM maven:3.9.9-eclipse-temurin-21 AS build
-
 WORKDIR /app
-
-COPY pom.xml .
-RUN mvn dependency:go-offline -B
-
-COPY src ./src
-
-RUN mvn clean package -DskipTests
-
-
+RUN useradd --create-home --uid 1500 tester && chown tester:tester /app
+USER tester
+ENV HOME=/home/tester MAVEN_CONFIG=/home/tester/.m2
+COPY --chown=tester:tester pom.xml .
+RUN mvn -B -ntp dependency:go-offline
+COPY --chown=tester:tester src ./src
+# Verify with an embedded PostgreSQL cluster as a non-root user before the test image starts.
+RUN mvn -B -ntp clean verify >/tmp/offer-tests.log 2>&1 || { grep -E '^\[ERROR\]|^Caused by:|Тело ответа:|expected:|but was:' /tmp/offer-tests.log | head -60; exit 1; }
+RUN grep -E 'Tests run: [0-9]{4}|PartnerBusinessTest|Referral|PartnerLevelsTest|PayoutBotBusinessTest|PayoutAlertsTest|AdminPayoutTrialBusinessTest|coverage checks|BUILD SUCCESS' /tmp/offer-tests.log
 
 FROM eclipse-temurin:21-jre
 
