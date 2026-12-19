@@ -78,7 +78,7 @@ class PartnerServiceImpl implements PartnerService {
         progress.lockAccount(customer.getId());
         Partner partner = getterPartner.getByUserId(customer.getId()).orElseGet(() -> {
             Partner created = saverPartner.save(Partner.builder()
-                    .user(customer).ownerRole(accountRole(customer))
+                    .user(customer).ownerRole(accountRole(customer)).legacyCustomerRate(false)
                     .code(PublicIdGenerator.generateUnique(getterPartner::existsByCode))
                     .build());
             log.info("Подключена партнёрская программа для пользователя {}", customer.getId());

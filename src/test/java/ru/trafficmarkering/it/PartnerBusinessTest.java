@@ -188,6 +188,21 @@ class PartnerBusinessTest extends CustomerMoneySupport {
         assertThat(getAs(owner, "/api/earnings").json().get("balanceKopecks").asLong()).isEqualTo(2250);
     }
 
+    @Test
+    void partnerCreatedByPreviousServerDuringRolloutKeepsAdvertiserRate() {
+        String partner = customer();
+        String code = "OLDV72AA";
+        jdbc.update("insert into partner(user_id,code,created_at) values (?, ?, now())", meId(partner), code);
+        String invited = register(uniqueEmail("old-adv"), "Рекламодатель", Role.CUSTOMER, code);
+        confirm(100_000, invited, staff(Role.FINANCE_MANAGER));
+
+        JsonNode profile = getAs(partner, "/api/partner").andExpect(status().isOk()).json();
+        assertThat(profile.at("/groups/1/legacy").asBoolean()).isTrue();
+        assertThat(profile.at("/groups/1/rateBps").asInt()).isEqualTo(1000);
+        assertThat(profile.at("/groups/0/rateBps").asInt()).isEqualTo(500);
+        assertThat(balance(partner)).isEqualTo(1000L);
+    }
+
     private void confirm(long amount, String customer, String finance) {
         String id = postAs(customer, Map.of("amountKopecks", amount), "/api/wallet/top-ups")
                 .andExpect(status().isCreated()).json().at("/transaction/publicId").asText();
