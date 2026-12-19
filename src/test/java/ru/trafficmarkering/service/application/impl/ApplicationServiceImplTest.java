@@ -42,6 +42,8 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -271,6 +273,8 @@ class ApplicationServiceImplTest {
         assertEquals("YOUTUBE_SHORTS", result.platform());
         assertEquals(YOUTUBE_URL, result.videoUrl());
         assertEquals("Готово", result.comment());
+        assertNotNull(application.getSubmittedAt());
+        assertFalse(application.submittedBySnapshot());
         assertEquals(STATS_KEY, application.getStatsRecordingKey());
         verify(saverApplication).save(application);
         // просмотры фиксируются один раз — при подаче

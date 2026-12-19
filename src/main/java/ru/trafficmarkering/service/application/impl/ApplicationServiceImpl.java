@@ -389,6 +389,8 @@ class ApplicationServiceImpl implements ApplicationService {
         // Тематику проверяем до ролика: ошибку выбора креатор увидит сразу, без похода на площадку
         ContentTopics.choose(application, campaign, contentTopic);
         videoValidator.check(new VideoSubmission(campaign, creator, application, rawVideoUrl)).applyTo(application);
+        // Оффер могли взять в работу задолго до отправки ролика на модерацию.
+        application.setSubmittedAt(Instant.now());
         application.setStatus(ApplicationStatus.PENDING);
     }
 

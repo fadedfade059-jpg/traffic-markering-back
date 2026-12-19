@@ -58,9 +58,9 @@ class RoleTest {
     }
 
     @Test
-    void dashboardTabBelongsOnlyToSuperAdmin() {
+    void dashboardTabBelongsToAdministrators() {
         for (Role role : Role.values()) {
-            assertThat(role.tabs().contains(CabinetTab.DASHBOARD)).isEqualTo(role == Role.SUPER_ADMIN);
+            assertThat(role.tabs().contains(CabinetTab.DASHBOARD)).isEqualTo(role.isAdmin());
         }
     }
 
