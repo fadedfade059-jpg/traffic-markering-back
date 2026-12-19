@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Партнёрская программа: рекламодатель приглашает других и получает 10% комиссии платформы с их пополнений и выводов */
+/** Партнёрская программа: рекламодатель приглашает других и получает долю комиссии платформы с их пополнений и выводов */
 class PartnerBusinessTest extends CustomerMoneySupport {
 
     @Test
@@ -24,7 +24,7 @@ class PartnerBusinessTest extends CustomerMoneySupport {
                 .andExpect(jsonPath("$.active").value(false))
                 .andExpect(jsonPath("$.code").doesNotExist())
                 .andExpect(jsonPath("$.commissionPercent").value(10))
-                .andExpect(jsonPath("$.partnerSharePercent").value(10));
+                .andExpect(jsonPath("$.partnerSharePercent").value(5));
 
         JsonNode activated = postAs(partner, null, "/api/partner").andExpect(status().isOk()).json();
         String code = activated.get("code").asText();
@@ -41,21 +41,22 @@ class PartnerBusinessTest extends CustomerMoneySupport {
                 .andExpect(jsonPath("$.name").value("Заказчик"))
                 .andExpect(jsonPath("$.company").value("ООО Партнёр"));
 
-        // Приглашённый заказчик регистрируется по коду; креатор по коду в приглашённые не попадает
+        // Приглашённый заказчик регистрируется по коду; креатор по той же ссылке учитывается отдельно
         String invited = register(uniqueEmail("invited"), "Приглашённый", Role.CUSTOMER, code);
         register(uniqueEmail("invited-creator"), "Креатор по ссылке", Role.CREATOR, code);
         getAs(partner, "/api/partner")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.invitedCount").value(1))
+                .andExpect(jsonPath("$.invitedCount").value(2))
                 .andExpect(jsonPath("$.activeCount").value(0))
-                .andExpect(jsonPath("$.referrals[0].name").value("Приглашённый"));
+                .andExpect(jsonPath("$.groups[0].invitedCount").value(1))
+                .andExpect(jsonPath("$.groups[1].invitedCount").value(1));
 
-        // Пополнение на 1000 $: комиссия 100 $, партнёру — 10 $
+        // Пополнение на 1000 $: комиссия 100 $, партнёру — 5 $
         String topUp = postAs(invited, Map.of("amountKopecks", 100_000L), "/api/wallet/top-ups")
                 .andExpect(status().isCreated())
                 .json().at("/transaction/publicId").asText();
         postAs(finance, null, "/api/finance/top-ups/{id}/confirm", topUp).andExpect(status().isOk());
-        assertThat(balance(partner)).isEqualTo(1_000L);
+        assertThat(balance(partner)).isEqualTo(500L);
 
         // Отклонённое пополнение вознаграждения не приносит
         String rejected = postAs(invited, Map.of("amountKopecks", 500_000L), "/api/wallet/top-ups")
@@ -63,26 +64,26 @@ class PartnerBusinessTest extends CustomerMoneySupport {
                 .json().at("/transaction/publicId").asText();
         postAs(finance, Map.of("reason", "Не пришло"), "/api/finance/operations/{id}/reject", rejected)
                 .andExpect(status().isOk());
-        assertThat(balance(partner)).isEqualTo(1_000L);
+        assertThat(balance(partner)).isEqualTo(500L);
 
-        // Вывод 500 $, подтверждённый приглашённым: комиссия 50 $, партнёру — 5 $
+        // Вывод 500 $, подтверждённый приглашённым: комиссия 50 $, партнёру — 2,50 $
         String withdrawal = postAs(finance, Map.of("amountKopecks", 50_000L, "txId", "tx-partner",
                         "proofKeys", List.of(PROOF_KEY), "tronAddress", TRON),
                 "/api/finance/customers/{id}/withdrawal", meId(invited))
                 .andExpect(status().isCreated())
                 .json().at("/transaction/publicId").asText();
         postAs(invited, null, "/api/wallet/operations/{id}/confirm", withdrawal).andExpect(status().isOk());
-        assertThat(balance(partner)).isEqualTo(1_500L);
+        assertThat(balance(partner)).isEqualTo(750L);
 
         JsonNode summary = getAs(partner, "/api/partner").andExpect(status().isOk()).json();
-        assertThat(summary.get("earnedKopecks").asLong()).isEqualTo(1_500L);
+        assertThat(summary.get("earnedKopecks").asLong()).isEqualTo(750L);
         assertThat(summary.get("activeCount").asInt()).isEqualTo(1);
-        assertThat(summary.at("/referrals/0/earnedKopecks").asLong()).isEqualTo(1_500L);
-        assertThat(summary.at("/referrals/0/rewardsCount").asInt()).isEqualTo(2);
+        assertThat(find(summary.get("referrals"), "name", "Приглашённый").get("earnedKopecks").asLong()).isEqualTo(750L);
+        assertThat(find(summary.get("referrals"), "name", "Приглашённый").get("rewardsCount").asInt()).isEqualTo(2);
         assertThat(texts(summary.get("rewards"), "sourceType")).containsExactlyInAnyOrder("TOP_UP", "WITHDRAWAL");
         JsonNode topUpReward = find(summary.get("rewards"), "sourceType", "TOP_UP");
         assertThat(topUpReward.get("commissionKopecks").asLong()).isEqualTo(10_000L);
-        assertThat(topUpReward.get("rewardKopecks").asLong()).isEqualTo(1_000L);
+        assertThat(topUpReward.get("rewardKopecks").asLong()).isEqualTo(500L);
         assertThat(topUpReward.get("referralName").asText()).isEqualTo("Приглашённый");
 
         JsonNode reward = find(operations(partner), "publicId", topUpReward.get("publicId").asText());
@@ -92,7 +93,7 @@ class PartnerBusinessTest extends CustomerMoneySupport {
     }
 
     @Test
-    void unknownInviteCodeAndNonCustomersAreRejected() {
+    void unknownInviteCodeAndFinanceManagerAreRejected() {
         getAs(null, "/api/public/partners/{code}", "NOPE0000").andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.message").value("Приглашение не найдено"));
         getAs(null, "/api/public/partners/{code}", "x".repeat(200)).andExpect(status().isNotFound());
@@ -101,7 +102,37 @@ class PartnerBusinessTest extends CustomerMoneySupport {
         String customer = register(uniqueEmail("bad-code"), "Без партнёра", Role.CUSTOMER, "NOPE0000");
         getAs(customer, "/api/partner").andExpect(status().isOk()).andExpect(jsonPath("$.active").value(false));
 
-        getAs(creator(), "/api/partner").andExpect(status().isForbidden());
+        getAs(creator(), "/api/partner").andExpect(status().isOk());
         postAs(staff(Role.FINANCE_MANAGER), null, "/api/partner").andExpect(status().isForbidden());
+    }
+
+    @Test
+    void thirdDistinctTopUpOpensNewRateOnlyForFollowingTransactions() {
+        String owner = creator();
+        String code = postAs(owner, null, "/api/partner").andExpect(status().isOk()).json().get("code").asText();
+        String finance = staff(Role.FINANCE_MANAGER);
+        String third = null;
+        for (int i = 0; i < 3; i++) {
+            third = register(uniqueEmail("adv"), "Рекламодатель", Role.CUSTOMER, code);
+            confirm(100_000, third, finance);
+        }
+        JsonNode profile = getAs(owner, "/api/partner").andExpect(status().isOk()).json();
+        assertThat(profile.get("activeCount").asInt()).isEqualTo(3);
+        assertThat(profile.at("/groups/0/rateBps").asInt()).isEqualTo(500);
+        assertThat(profile.at("/groups/1/rateBps").asInt()).isEqualTo(750);
+        assertThat(profile.get("earnedKopecks").asLong()).isEqualTo(1500L);
+        confirm(100_000, third, finance);
+        JsonNode updated = getAs(owner, "/api/partner").json();
+        assertThat(updated.at("/rewards/0/rateBps").asInt()).isEqualTo(750);
+        assertThat(updated.at("/rewards/1/rateBps").asInt()).isEqualTo(500);
+        assertThat(updated.get("activeCount").asInt()).isEqualTo(3);
+        assertThat(updated.get("earnedKopecks").asLong()).isEqualTo(2250);
+        assertThat(getAs(owner, "/api/earnings").json().get("balanceKopecks").asLong()).isEqualTo(2250);
+    }
+
+    private void confirm(long amount, String customer, String finance) {
+        String id = postAs(customer, Map.of("amountKopecks", amount), "/api/wallet/top-ups")
+                .andExpect(status().isCreated()).json().at("/transaction/publicId").asText();
+        postAs(finance, null, "/api/finance/top-ups/{id}/confirm", id).andExpect(status().isOk());
     }
 }

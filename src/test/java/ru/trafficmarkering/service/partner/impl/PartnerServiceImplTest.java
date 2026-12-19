@@ -45,8 +45,9 @@ class PartnerServiceImplTest {
     private final UserRepository userRepository = mock(UserRepository.class);
     private final CurrentUserService currentUserService = mock(CurrentUserService.class);
 
+    private final ru.trafficmarkering.repository.PartnerProgress progress = mock(ru.trafficmarkering.repository.PartnerProgress.class);
     private final PartnerServiceImpl service = new PartnerServiceImpl(getterPartner, saverPartner,
-            getterReferralReward, getterCustomerProfile, userRepository, currentUserService, new CommissionProperties());
+            getterReferralReward, getterCustomerProfile, userRepository, currentUserService, new CommissionProperties(), progress);
 
     private final User customer = User.builder().id(1L).username("partner@traffic.ru").name("Партнёр")
             .role(Role.CUSTOMER).build();
@@ -55,8 +56,12 @@ class PartnerServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        when(currentUserService.require(Role.CUSTOMER)).thenReturn(customer);
-        when(saverPartner.save(any(Partner.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(currentUserService.require()).thenReturn(customer);
+        when(saverPartner.save(any(Partner.class))).thenAnswer(inv -> {
+            Partner created = inv.getArgument(0);
+            created.setId(5L);
+            return created;
+        });
     }
 
     private User friend(long id, String name) {
@@ -83,7 +88,7 @@ class PartnerServiceImplTest {
         assertThat(dto.active()).isFalse();
         assertThat(dto.code()).isNull();
         assertThat(dto.commissionPercent()).isEqualByComparingTo("10");
-        assertThat(dto.partnerSharePercent()).isEqualByComparingTo("10");
+        assertThat(dto.partnerSharePercent()).isEqualByComparingTo("5");
         assertThat(dto.referrals()).isEmpty();
         assertThat(dto.rewards()).isEmpty();
         verify(userRepository, never()).findAllByReferredByIdAndVerifiedAtIsNotNullOrderByCreatedAtDesc(any());
@@ -115,6 +120,7 @@ class PartnerServiceImplTest {
     @Test
     void myCountsInvitedFriendsAndWhatTheyBrought() {
         User anna = friend(2L, "Аня");
+        when(progress.activations(5L)).thenReturn(java.util.Map.of(2L, Instant.now()));
         User boris = friend(3L, "Борис");
         when(getterPartner.getByUserId(1L)).thenReturn(Optional.of(partner));
         when(userRepository.findAllByReferredByIdAndVerifiedAtIsNotNullOrderByCreatedAtDesc(5L))
@@ -183,11 +189,11 @@ class PartnerServiceImplTest {
     }
 
     @Test
-    void onlyCustomersWithPartnershipArePartners() {
+    void creatorsAndCustomersWithPartnershipArePartners() {
         when(getterPartner.getByUserId(1L)).thenReturn(Optional.of(partner));
         User creator = User.builder().id(1L).role(Role.CREATOR).build();
 
         assertThat(service.isPartner(customer)).isTrue();
-        assertThat(service.isPartner(creator)).isFalse();
+        assertThat(service.isPartner(creator)).isTrue();
     }
 }
