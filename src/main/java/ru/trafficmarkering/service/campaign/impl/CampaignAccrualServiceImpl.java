@@ -17,10 +17,12 @@ import ru.trafficmarkering.util.PayoutCalculator;
 import ru.trafficmarkering.util.SnapshotPayout;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Отклики читаем через репозиторий, а не через ApplicationService: пересчёт зовётся
@@ -40,7 +42,9 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     @Override
     @Transactional(readOnly = true)
     public long previewApproval(Application candidate) {
-        return allocate(candidate.getCampaign(), candidate).stream()
+        Campaign campaign = candidate.getCampaign();
+        List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
+        return allocate(campaign, applications, trustLevels(applications), candidate).stream()
                 .filter(row -> row.application().getId().equals(candidate.getId()))
                 .mapToLong(Allocation::amount)
                 .findFirst().orElse(0L);
@@ -49,8 +53,28 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     @Override
     @Transactional
     public void recalculate(Campaign campaign) {
+        List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
+        recalculate(campaign, applications, trustLevels(applications));
+    }
+
+    @Override
+    @Transactional
+    public void reconcilePriorCredits() {
+        List<Application> affected = getterApplication.getForCreditReconciliation();
+        if (affected.isEmpty()) {
+            return;
+        }
+        Map<Long, TrustLevel> trust = trustLevels(affected);
+        Map<UUID, List<Application>> groups = affected.stream().collect(Collectors.groupingBy(
+                work -> work.getCampaign().getId(), LinkedHashMap::new, Collectors.toList()));
+        for (List<Application> applications : groups.values()) {
+            recalculate(applications.get(0).getCampaign(), applications, trust);
+        }
+    }
+
+    private void recalculate(Campaign campaign, List<Application> applications, Map<Long, TrustLevel> trust) {
         long spent = 0L;
-        for (Allocation row : allocate(campaign, null)) {
+        for (Allocation row : allocate(campaign, applications, trust, null)) {
             Application application = row.application();
             spent = Math.addExact(spent, row.amount());
             if (!Objects.equals(application.getAccruedKopecks(), row.amount())
@@ -68,9 +92,8 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     }
 
     /** Очерёдность действует на свободные деньги. Зачисления в кошельки уже неотзывны. */
-    private List<Allocation> allocate(Campaign campaign, Application candidate) {
-        List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
-        Map<Long, TrustLevel> trust = trustLevels(applications);
+    private List<Allocation> allocate(Campaign campaign, List<Application> applications,
+                                      Map<Long, TrustLevel> trust, Application candidate) {
         long remaining = campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
         long paidLater = applications.stream().mapToLong(CampaignAccrualServiceImpl::credited).reduce(0L, Math::addExact);
         List<Allocation> result = new ArrayList<>();

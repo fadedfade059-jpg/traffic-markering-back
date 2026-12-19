@@ -21,4 +21,7 @@ public interface CampaignAccrualService {
     void recalculate(Campaign campaign);
 
     void recalculate(UUID campaignId);
+
+    /** Проверяет остаток перед зачислением, если прежний расчёт не учёл необратимые выплаты. */
+    void reconcilePriorCredits();
 }

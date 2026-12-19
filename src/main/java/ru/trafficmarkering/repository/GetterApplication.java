@@ -55,6 +55,9 @@ public interface GetterApplication {
     /** Проверка занятости публичного номера для {@link ru.trafficmarkering.util.PublicIdGenerator}. */
     boolean existsByPublicId(String publicId);
 
+    /** Все ролики кампаний, где уже выданное больше начисления и есть ещё заявки к оплате. */
+    List<Application> getForCreditReconciliation();
+
     List<Application> getCreditable();
 
     /** Отклики, по которым идут деньги (APPROVED и COMPLETED): их перепроверяет антифрод. */

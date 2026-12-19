@@ -122,6 +122,63 @@ class EarningsBusinessTest extends CreatorFlowSupport {
     }
 
     @Test
+    void previousCreditsCannotFundAnotherVideoWhenOldAccrualsAreStillInTheQueue() {
+        Actor customer = fundedCustomer(FUNDS);
+        UUID campaign = launchCampaign(customer, Map.of("ratePerThousandKopecks", BUDGET / 2));
+        UUID early = submittedApplication(newCreator(), campaign);
+        UUID late = submittedApplication(newCreator(), campaign);
+        decide(customer, late, "APPROVED", null).andExpect(status().isOk());
+        for (UUID id : List.of(early, late)) {
+            postViews(id, 2_000L, null).andExpect(status().isOk());
+            ageSnapshots(id, Duration.ofDays(8));
+        }
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        assertThat(longColumn("select credited_kopecks from application where id = ?", late)).isEqualTo(BUDGET);
+
+        // Состояние до исправления: одобрение ранней заявки заняло половину уже выплаченного бюджета.
+        jdbc.update("""
+                update application set status = 'APPROVED', accrued_kopecks = ?, payout_reduction_percent = 50,
+                       payout_reduction_reason = 'Без звука', payout_reduction_prior_credits_kopecks = 0 where id = ?
+                """, BUDGET / 2, early);
+        jdbc.update("update application set accrued_kopecks = ? where id = ?", BUDGET / 2, late);
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+
+        assertThat(longColumn("select accrued_kopecks from application where id = ?", early)).isZero();
+        assertThat(longColumn("select credited_kopecks from application where id = ?", early)).isZero();
+        assertThat(longColumn("select accrued_kopecks from application where id = ?", late)).isEqualTo(BUDGET);
+        assertThat(longColumn("select credited_kopecks from application where id = ?", late)).isEqualTo(BUDGET);
+        assertThat(longColumn("select sum(amount_kopecks) from wallet_transaction "
+                + "where campaign_id = ? and type = 'EARNING'", campaign)).isEqualTo(BUDGET);
+        assertThat(longColumn("select spent_kopecks from campaign where id = ?", campaign)).isEqualTo(BUDGET);
+    }
+
+    @Test
+    void loweringBudgetCannotRefundPreviouslyPaidMoneyWhenHistoricalSpentIsStale() {
+        Actor customer = fundedCustomer(FUNDS);
+        UUID campaign = launchCampaign(customer);
+        UUID work = submittedApplication(newCreator(), campaign);
+        decide(customer, work, "APPROVED", null).andExpect(status().isOk());
+        postViews(work, 1_000L, null).andExpect(status().isOk());
+        ageSnapshots(work, Duration.ofDays(8));
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        assertThat(longColumn("select credited_kopecks from application where id = ?", work)).isEqualTo(RATE);
+
+        // Старый пересчёт после отклонения обнулил и резерв уже оплаченной работы.
+        jdbc.update("update application set status = 'REJECTED', accrued_kopecks = 0 where id = ?", work);
+        jdbc.update("update campaign set spent_kopecks = 0 where id = ?", campaign);
+        Map<String, Object> body = campaignFields();
+        body.put("budgetKopecks", 0L);
+        putAs(customer.token(), body, "/api/campaigns/{id}", campaign).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(startsWith("Бюджет нельзя опустить ниже")));
+        assertThat(longColumn("select budget_kopecks from campaign where id = ?", campaign)).isEqualTo(BUDGET);
+        assertThat(longColumn("select balance_kopecks from wallet where user_id = ?", customer.id()))
+                .isEqualTo(FUNDS - BUDGET);
+        assertThat(longColumn("select count(*) from wallet_transaction where campaign_id = ? and type = 'RELEASE'",
+                campaign)).isZero();
+    }
+
+    @Test
     void holdWindowAndMinimumViewsHoldMoney() {
         Actor customer = fundedCustomer(FUNDS);
         UUID campaignId = launchCampaign(customer);

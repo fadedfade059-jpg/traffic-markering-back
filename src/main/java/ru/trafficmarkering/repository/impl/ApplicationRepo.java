@@ -74,6 +74,17 @@ interface ApplicationRepo extends JpaRepository<Application, UUID> {
                                         @Param("working") Collection<ApplicationStatus> working,
                                         @Param("verified") PlacementState verified);
 
+    @Query("""
+            select a from Application a join fetch a.campaign join fetch a.creator
+            where a.campaign.id in (
+                select p.campaign.id from Application p where p.creditedKopecks > p.accruedKopecks
+            ) and a.campaign.id in (
+                select d.campaign.id from Application d where d.accruedKopecks > d.creditedKopecks
+            )
+            order by a.campaign.id, a.createdAt, a.id
+            """)
+    List<Application> findForCreditReconciliation();
+
     @Query("select a from Application a join fetch a.campaign join fetch a.creator "
             + "where a.accruedKopecks > a.creditedKopecks order by a.creator.id asc, a.createdAt asc")
     List<Application> findCreditable();

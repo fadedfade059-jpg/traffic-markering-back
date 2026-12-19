@@ -186,6 +186,34 @@ class CampaignAccrualServiceImplTest {
     }
 
     @Test
+    void creditReconciliationLoadsTrustOnceAndDoesNotMixBudgets() {
+        Campaign first = campaign(100, 101);
+        Campaign second = campaign(100, 80);
+        Application early = application(ApplicationStatus.APPROVED, 1_000, 100);
+        early.setCampaign(first);
+        Application late = application(ApplicationStatus.APPROVED, 1_000, 1);
+        late.setCampaign(first);
+        late.setCreditedKopecks(70L);
+        Application rejected = application(ApplicationStatus.REJECTED, 1_000, 0);
+        rejected.setCampaign(second);
+        rejected.setCreditedKopecks(80L);
+        Application another = application(ApplicationStatus.APPROVED, 1_000, 80);
+        another.setCampaign(second);
+        when(getterApplication.getForCreditReconciliation()).thenReturn(List.of(early, late, rejected, another));
+
+        service.reconcilePriorCredits();
+
+        assertEquals(31L, early.accrued());
+        assertEquals(70L, late.accrued());
+        assertEquals(80L, rejected.accrued());
+        assertEquals(0L, another.accrued());
+        assertEquals(101L, first.getSpentKopecks().longValue());
+        assertEquals(80L, second.getSpentKopecks().longValue());
+        verify(creatorTrustService).levelsOf(any());
+        verify(getterApplication, never()).getByCampaignIdOrderByCreatedAt(any());
+    }
+
+    @Test
     void reducedSnapshotKeepsReservedBonusAfterOtherCreditsAndReleasesItOnRejection() {
         Campaign campaign = snapshotCampaign(800_00L);
         Application early = snapshotWork(ApplicationStatus.PENDING, 10_000);

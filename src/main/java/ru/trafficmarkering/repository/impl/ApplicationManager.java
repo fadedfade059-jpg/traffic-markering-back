@@ -164,6 +164,16 @@ class ApplicationManager implements GetterApplication, SaverApplication, Applica
     }
 
     @Override
+    public List<Application> getForCreditReconciliation() {
+        try {
+            return applicationRepo.findForCreditReconciliation();
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
     public List<Application> getCreditable() {
         try {
             return applicationRepo.findCreditable();

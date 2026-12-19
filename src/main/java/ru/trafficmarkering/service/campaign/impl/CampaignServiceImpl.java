@@ -157,6 +157,11 @@ class CampaignServiceImpl implements CampaignService {
         Campaign saved = saverCampaign.save(campaign);
         walletService.reallocate(saved, previousBudget, budgetOf(saved));
         campaignAccrualService.recalculate(saved);
+        if (budgetOf(saved) < previousBudget) {
+            // До пересчёта старый spent мог не учитывать уже выданное по отклонённому ролику.
+            // Исключение откатит и возврат в кошелёк заказчика в этой же транзакции.
+            requireBudgetCoversSpent(saved, saved.getBudgetKopecks());
+        }
         return toDTO(saved, customerProfile(saved.getCustomer()));
     }
 

@@ -32,6 +32,7 @@ import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverApplication;
 import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.earnings.EarningsService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
@@ -68,6 +69,7 @@ class EarningsServiceImpl implements EarningsService {
     private final FraudProperties fraudProperties;
     private final UsdtRateService usdtRateService;
     private final CommissionProperties commissionProperties;
+    private final CampaignAccrualService campaignAccrualService;
 
     /** Окно удержания в днях: в кошелёк уезжают только просмотры, снятые не позже чем N дней назад */
     @Value("${earnings.hold-days:7}")
@@ -193,6 +195,8 @@ class EarningsServiceImpl implements EarningsService {
     @Override
     @Transactional
     public int creditAccrued() {
+        // У старых кампаний потраченные деньги могли снова попасть в начисления другого ролика.
+        campaignAccrualService.reconcilePriorCredits();
         Map<Long, List<Application>> byCreator = getterApplication.getCreditable().stream()
                 .collect(Collectors.groupingBy(application -> application.getCreator().getId(),
                         LinkedHashMap::new, Collectors.toList()));
