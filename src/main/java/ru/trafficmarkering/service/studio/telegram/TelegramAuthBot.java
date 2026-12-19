@@ -11,6 +11,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.repository.TrafficRegistrationStore;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService.BotStep;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService.TgUser;
@@ -20,6 +21,7 @@ import ru.trafficmarkering.service.auth.telegram.TelegramLinkedEvent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.appButton;
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.button;
@@ -38,6 +40,9 @@ public class TelegramAuthBot {
 
     static final String CALLBACK_PREFIX = "au:";
     static final String LOGIN_CALLBACK = "al";
+    static final String SOURCE_CALLBACK = "src:";
+    private static final String ALLOW_SOURCE = SOURCE_CALLBACK + "yes:";
+    private static final String SKIP_SOURCE = SOURCE_CALLBACK + "no";
 
     private final TelegramClient client;
     private final TelegramAuthService auth;
@@ -53,6 +58,38 @@ public class TelegramAuthBot {
     void openFromSite(long chatId, JsonNode from, String argument) {
         String id = argument.substring(TelegramAuthService.START_PREFIX.length());
         render(chatId, null, auth.openFromSite(id, tgUser(from)), true);
+    }
+
+    /** До выбора в БД есть только анонимный переход. Запись авторизации создаётся после ответа. */
+    void askSourceConsent(long chatId, UUID eventId) {
+        String consentUrl = escape(siteUrl == null ? "" : siteUrl.replaceAll("/+$", "")) + "/info/consent";
+        send(chatId, null, "<b>Добро пожаловать в Offer!</b>\n\n"
+                        + "Можно связать новую регистрацию и дальнейшие действия в Offer с этой ссылкой? "
+                        + "Так мы узнаем, откуда приходят активные креаторы и рекламодатели.\n\n"
+                        + "Выбор не влияет на доступ к Offer. <a href=\"" + consentUrl + "\">Подробнее о согласии</a>",
+                keyboard(List.of(List.of(button("Разрешить аналитику", ALLOW_SOURCE + eventId)),
+                        List.of(button("Продолжить без аналитики", SKIP_SOURCE)))));
+    }
+
+    void onSourceCallback(String callbackId, String data, JsonNode from, JsonNode message) {
+        long chatId = message.path("chat").path("id").asLong();
+        long messageId = message.path("message_id").asLong();
+        UUID eventId = data.startsWith(ALLOW_SOURCE)
+                ? TrafficRegistrationStore.parseEvent(data.substring(ALLOW_SOURCE.length())) : null;
+        // Telegram предупреждает, что клиент может прислать произвольные callback_data.
+        if (chatId <= 0 || messageId <= 0 || chatId != from.path("id").asLong()
+                || (eventId == null && !SKIP_SOURCE.equals(data))
+                || !"private".equals(message.path("chat").path("type").asText())
+                || !message.path("reply_markup").findValuesAsText("callback_data").contains(data)) {
+            client.answerCallback(callbackId, "Кнопка устарела. Отправьте /login");
+            return;
+        }
+        client.answerCallback(callbackId, null);
+        if (eventId != null) {
+            render(chatId, messageId, auth.openFromBot(tgUser(from), null, eventId), false);
+        } else {
+            login(chatId, from, messageId);
+        }
     }
 
     /** /login, кнопка «Войти на сайт» или любое сообщение от непривязанного Telegram */

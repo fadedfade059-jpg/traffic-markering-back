@@ -19,6 +19,7 @@ import ru.trafficmarkering.repository.StudioChatDraftRepository;
 import ru.trafficmarkering.repository.StudioJobRepository;
 import ru.trafficmarkering.repository.StudioProfileRepository;
 import ru.trafficmarkering.repository.UserRepository;
+import ru.trafficmarkering.service.admin.TrafficLinkService;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService;
 import ru.trafficmarkering.service.studio.StudioService;
 import ru.trafficmarkering.service.studio.StudioStorage;
@@ -46,6 +47,7 @@ class StudioBotTest {
 
     @Mock private TelegramClient client;
     @Mock private StudioService studio;
+    @Mock private TrafficLinkService traffic;
     @Mock private StudioNotifier notifier;
     @Mock private StudioStorage storage;
     @Mock private StudioProfileRepository profiles;
@@ -60,7 +62,7 @@ class StudioBotTest {
     @BeforeEach
     void setUp() {
         bot = new StudioBot(client, studio, notifier, storage, profiles, drafts, jobs, users, new StudioProperties(),
-                "https://dev.getoffer.now", new TelegramAuthBot(client, authService));
+                "https://dev.getoffer.now", new TelegramAuthBot(client, authService), traffic);
         when(users.findById(7L)).thenReturn(Optional.of(user));
         when(drafts.save(any())).thenAnswer(inv -> inv.getArgument(0));
     }
@@ -68,6 +70,29 @@ class StudioBotTest {
     private JsonNode message(String extra) throws Exception {
         return json.readTree("{\"update_id\":1,\"message\":{\"message_id\":10,\"chat\":{\"id\":555,\"type\":\"private\"},"
                 + "\"from\":{\"id\":555,\"username\":\"anya\"}," + extra + "}}");
+    }
+
+    @Test
+    void campaignLinkOffersOptionalAnalyticsBeforeChoosingRole() throws Exception {
+        String code = "AbcdEFGhijk12345";
+        when(traffic.recordVisit(eq(code), any())).thenReturn(true);
+        bot.handle(message("\"text\":\"/start src_" + code + "\""));
+        var event = ArgumentCaptor.forClass(java.util.UUID.class);
+        verify(traffic).recordVisit(eq(code), event.capture());
+        ArgumentCaptor<Object> buttons = ArgumentCaptor.forClass(Object.class);
+        verify(client).sendMessage(eq(555L), contains("Добро пожаловать"), buttons.capture(), isNull());
+        JsonNode markup = json.valueToTree(buttons.getValue());
+        List<String> actions = markup.findValuesAsText("callback_data");
+        assertThat(actions).hasSize(2);
+        when(authService.openFromBot(any(), isNull(), eq(event.getValue()))).thenReturn(
+                new TelegramAuthService.BotStep(TelegramAuthService.Step.CHOOSE_ACCOUNT, "confirm", null, null, null, null));
+        bot.handle(json.valueToTree(Map.of("callback_query", Map.of(
+                "id", "answer", "from", Map.of("id", 555L), "data", actions.get(0),
+                "message", Map.of("chat", Map.of("type", "private", "id", 555L),
+                        "message_id", 9L, "reply_markup", markup)))));
+        verify(authService).openFromBot(any(), isNull(), eq(event.getValue()));
+        verify(client).editMessage(eq(555L), eq(9L), contains("не привязан"),
+                argThat(m -> m.toString().contains("au:confirm:cu") && m.toString().contains("au:confirm:cr")));
     }
 
     @Test

@@ -259,6 +259,12 @@ public class TelegramAuthService {
      */
     @Transactional
     public BotStep openFromBot(TgUser tg, Role role) {
+        return openFromBot(tg, role, null);
+    }
+
+    /** Метка прямой ссылки бота передаётся только после согласия на аналитику. */
+    @Transactional
+    public BotStep openFromBot(TgUser tg, Role role, UUID eventId) {
         Optional<User> user = identity.userOf(tg.id());
         Role preset = role != null && Role.selfRegistrable().contains(role) ? role : null;
         TelegramAuth auth = TelegramAuth.builder()
@@ -267,6 +273,7 @@ public class TelegramAuthService {
                 .origin(TelegramAuthOrigin.BOT)
                 .status(TelegramAuthStatus.PENDING)
                 .role(preset)
+                .trafficEventId(user.isEmpty() ? eventId : null)
                 .createdAt(Instant.now())
                 .expiresAt(Instant.now().plus(TTL))
                 .build();
@@ -295,6 +302,7 @@ public class TelegramAuthService {
         Optional<User> linked = identity.userOf(tg.id());
         switch (action) {
             case "no" -> {
+                auth.setTrafficEventId(null);
                 auth.setStatus(TelegramAuthStatus.CANCELLED);
                 auths.save(auth);
                 return BotStep.of(Step.CANCELLED);
@@ -313,6 +321,7 @@ public class TelegramAuthService {
                 return finish(auth, user);
             }
             case "have" -> {
+                auth.setTrafficEventId(null);
                 if (linked.isPresent()) {
                     return finish(auth, linked.get());
                 }
@@ -336,6 +345,7 @@ public class TelegramAuthService {
     // ───────────────────────── внутреннее ─────────────────────────
 
     private BotStep finish(TelegramAuth auth, User user) {
+        auth.setTrafficEventId(null);
         auth.setUserId(user.getId());
         auth.setStatus(TelegramAuthStatus.CONFIRMED);
         if (auth.getOrigin() == TelegramAuthOrigin.SITE) {

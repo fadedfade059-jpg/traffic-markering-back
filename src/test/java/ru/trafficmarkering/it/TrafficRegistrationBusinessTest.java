@@ -78,6 +78,20 @@ class TrafficRegistrationBusinessTest extends BusinessTest {
         throw new AssertionError("Нет ссылки Telegram");
     }
 
+    @Test
+    void directBotSignupCarriesSourceThroughRoleChoiceOnce() {
+        UUID event = visit();
+        long telegramId = ThreadLocalRandom.current().nextLong(10_000_000_000L, 19_000_000_000L);
+        var tg = new TelegramAuthService.TgUser(telegramId, null, "Гость", null);
+        var opened = telegram.openFromBot(tg, null, event);
+        assertThat(opened.step()).isEqualTo(TelegramAuthService.Step.CHOOSE_ACCOUNT);
+        assertThat(attribution("tg:" + telegramId)).isEmpty();
+        assertThat(telegram.decide(opened.authId(), "cr", tg).step()).isEqualTo(TelegramAuthService.Step.LOGIN_LINK);
+        assertThat(attribution("tg:" + telegramId)).containsExactly(event);
+        assertThat(telegram.openFromBot(tg, null, visit()).step()).isEqualTo(TelegramAuthService.Step.LOGIN_LINK);
+        assertThat(attribution("tg:" + telegramId)).containsExactly(event);
+    }
+
     private UUID visit() {
         UUID id = UUID.randomUUID();
         String code = read(postAs(superAdmin(), Map.of("name", "Источник " + id), "/api/admin/traffic-links")

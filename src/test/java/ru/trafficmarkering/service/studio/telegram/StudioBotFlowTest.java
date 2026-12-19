@@ -25,6 +25,7 @@ import ru.trafficmarkering.repository.StudioChatDraftRepository;
 import ru.trafficmarkering.repository.StudioJobRepository;
 import ru.trafficmarkering.repository.StudioProfileRepository;
 import ru.trafficmarkering.repository.UserRepository;
+import ru.trafficmarkering.service.admin.TrafficLinkService;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService;
 import ru.trafficmarkering.service.studio.StudioException;
 import ru.trafficmarkering.service.studio.StudioService;
@@ -70,6 +71,7 @@ class StudioBotFlowTest {
 
     @Mock private TelegramClient client;
     @Mock private StudioService studio;
+    @Mock private TrafficLinkService traffic;
     @Mock private StudioNotifier notifier;
     @Mock private StudioStorage storage;
     @Mock private StudioProfileRepository profiles;
@@ -86,7 +88,7 @@ class StudioBotFlowTest {
     @BeforeEach
     void setUp() {
         bot = new StudioBot(client, studio, notifier, storage, profiles, drafts, jobs, users, new StudioProperties(),
-                "https://dev.getoffer.now/", new TelegramAuthBot(client, authService));
+                "https://dev.getoffer.now/", new TelegramAuthBot(client, authService), traffic);
         when(users.findById(7L)).thenReturn(Optional.of(creator));
         when(users.findById(8L)).thenReturn(Optional.of(customer));
         when(drafts.save(any())).thenAnswer(inv -> inv.getArgument(0));
