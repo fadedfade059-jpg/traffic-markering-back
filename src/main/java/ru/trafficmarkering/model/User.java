@@ -69,6 +69,22 @@ public class User {
     @JoinColumn(name = "referred_by")
     private Partner referredBy;
 
+    @JsonIgnore
+    @Enumerated(EnumType.STRING)
+    @Column(name = "referred_role", length = 32)
+    private Role referredRole;
+
+    @jakarta.persistence.PrePersist
+    void captureReferralRole() {
+        if (referredBy != null && referredRole == null) {
+            referredRole = role;
+        }
+    }
+
+    public Role invitationRole() {
+        return getReferredRole() != null ? getReferredRole() : getRole();
+    }
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
