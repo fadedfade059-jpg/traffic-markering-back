@@ -261,6 +261,58 @@ class CampaignAccrualServiceImplTest {
     }
 
     @Test
+    void releasedUnpaidReserveCanFundAnEarlierReducedAward() {
+        Campaign campaign = campaign(100, 100);
+        Application early = application(ApplicationStatus.APPROVED, 1_000, 0);
+        early.setPayoutReductionPercent(25);
+        Application later = application(ApplicationStatus.APPROVED, 800, 80);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
+                .thenReturn(List.of(early, later));
+        service.recalculate(campaign);
+        assertEquals(15L, early.accrued());
+        later.setStatus(ApplicationStatus.REJECTED);
+        service.recalculate(campaign);
+        service.recalculate(campaign);
+        assertEquals(75L, early.accrued());
+        assertEquals(0L, later.accrued());
+    }
+
+    @Test
+    void automatedFlagDoesNotKeepARejectedBonus() {
+        Campaign campaign = snapshotCampaign(100_000);
+        Application work = snapshotWork(ApplicationStatus.APPROVED, 10_000);
+        work.freezeTerms(campaign);
+        work.link().setState(PlacementState.PENDING);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(work));
+        service.recalculate(campaign);
+        work.setFraudStatus(FraudStatus.FRAUD);
+        service.recalculate(campaign);
+        assertEquals(80_000L, work.accrued());
+        work.link().setState(PlacementState.REJECTED);
+        service.recalculate(campaign);
+        assertEquals(50_000L, work.accrued());
+    }
+
+    @Test
+    void legacyFloorProtectsExistingReservationButNotAfterViewCorrection() {
+        Campaign campaign = campaign(100, 10_000);
+        Application work = application(ApplicationStatus.APPROVED, 10_000, 1_000);
+        work.setTermsSource("LEGACY");
+        work.setTermsMinViews(12_000L);
+        work.setLegacyReservedViews(10_000L);
+        work.setLegacyReservedKopecks(1_000L);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(work));
+        service.recalculate(campaign);
+        assertEquals(1_000L, work.accrued());
+        work.setViews(5_000L);
+        service.recalculate(campaign);
+        assertEquals(0L, work.accrued());
+        work.setViews(10_000L);
+        service.recalculate(campaign);
+        assertEquals(0L, work.accrued());
+    }
+
+    @Test
     void recalculate_zeroesConfirmedFraud() {
         // Накрутка распознана: заказчик за ботов не платит, бюджет освобождается для следующих
         Campaign campaign = campaign(350_00, 1_000_00);

@@ -5,7 +5,9 @@ ALTER TABLE application
     ADD COLUMN terms_min_views bigint,
     ADD COLUMN terms_max_views bigint,
     ADD COLUMN terms_max_reward_kopecks bigint,
-    ADD COLUMN quote_terms_key varchar(255),
+    ADD COLUMN legacy_reserved_views bigint,
+    ADD COLUMN legacy_reserved_kopecks bigint,
+    ADD COLUMN quote_terms_key varchar(384),
     ADD COLUMN restored_total_kopecks bigint CHECK (restored_total_kopecks > 0),
     ADD COLUMN restored_by bigint,
     ADD COLUMN restored_at timestamptz,
@@ -18,6 +20,8 @@ ALTER TABLE application
 UPDATE application a
 SET terms_source = 'LEGACY', terms_min_views = c.min_paid_views,
     terms_max_views = c.max_paid_views, terms_max_reward_kopecks = c.max_reward_per_video_kopecks,
+    legacy_reserved_views = CASE WHEN a.accrued_kopecks > 0 THEN coalesce(a.billing_views, a.views) END,
+    legacy_reserved_kopecks = a.accrued_kopecks,
     base_rate_kopecks = coalesce(a.base_rate_kopecks, c.rate_per_thousand_kopecks)
 FROM campaign c
 WHERE c.id = a.campaign_id AND a.status <> 'IN_PROGRESS';

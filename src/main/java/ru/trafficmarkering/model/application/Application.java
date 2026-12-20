@@ -181,7 +181,11 @@ public class Application {
     private Long termsMaxViews;
     @Column(name = "terms_max_reward_kopecks")
     private Long termsMaxRewardKopecks;
-    @Column(name = "quote_terms_key", length = 255)
+    @Column(name = "legacy_reserved_views")
+    private Long legacyReservedViews;
+    @Column(name = "legacy_reserved_kopecks")
+    private Long legacyReservedKopecks;
+    @Column(name = "quote_terms_key", length = 384)
     private String quoteTermsKey;
 
     @Column(name = "restored_total_kopecks")
@@ -214,6 +218,17 @@ public class Application {
 
     public Long maximumReward(Campaign offer) {
         return termsSource == null ? offer.getMaxRewardPerVideoKopecks() : termsMaxRewardKopecks;
+    }
+
+    /** Сохраняем только существующий резерв, пока замер и решение о надбавках его подтверждают. */
+    public long legacyReserve(long views, boolean creditable) {
+        if (!"LEGACY".equals(termsSource) || legacyReservedViews == null || legacyReservedKopecks == null
+                || views < legacyReservedViews || views <= 0) return 0L;
+        long baseline = Math.min(accrued(), legacyReservedKopecks);
+        if (!submittedBySnapshot()) return baseline;
+        long rate = creditable ? creditableRate() : reservedRate();
+        long approved = ru.trafficmarkering.util.PayoutCalculator.accrual(views, rate, Long.MAX_VALUE);
+        return Math.min(baseline, ru.trafficmarkering.util.PayoutCalculator.afterReduction(approved, payoutReductionPercent));
     }
 
     public boolean qualifies(Campaign offer, long count) {
@@ -363,7 +378,7 @@ public class Application {
 
     /**
      * Ставка за 1000 просмотров обычного отклика: зафиксированная по тематике ролика при подаче,
-     * а без тематики — текущая ставка объявления.
+     * без тематики — ставка оффера при подаче. Для черновика берём текущую ставку.
      */
     public long rateFor(Campaign campaign) {
         if (baseRateKopecks != null) {

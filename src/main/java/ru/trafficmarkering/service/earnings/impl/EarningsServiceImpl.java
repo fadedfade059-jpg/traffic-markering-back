@@ -360,7 +360,7 @@ class EarningsServiceImpl implements EarningsService {
             total = campaignAccrualService.previewApproval(candidate);
         }
         if (total > available || (restore == null && work.getRestoredTotalKopecks() == null
-                && previous > 0 && total > previous && expected > available)) {
+                && total > previous && expected > available)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Свободного бюджета для доплаты недостаточно. Пополните оффер и повторите расчёт");
         }
@@ -480,11 +480,12 @@ class EarningsServiceImpl implements EarningsService {
             long rate = application.submittedBySnapshot() ? application.creditableRate() : application.rateFor(campaign);
             return PayoutCalculator.accrual(views, rate, application.getRestoredTotalKopecks()) - credited;
         }
+        long baseline = application.legacyReserve(views, true);
         if (!application.qualifies(campaign, views)) {
-            return 0L;
+            return baseline - credited;
         }
         long gross = PayoutCalculator.accrual(application.cappedViews(campaign, views), application.rateFor(campaign), Long.MAX_VALUE);
-        return maturedAfterReduction(application, gross) - credited;
+        return Math.max(baseline, maturedAfterReduction(application, gross)) - credited;
     }
 
     /**
@@ -512,12 +513,13 @@ class EarningsServiceImpl implements EarningsService {
             long rate = application.submittedBySnapshot() ? application.creditableRate() : application.rateFor(campaign);
             return PayoutCalculator.accrual(views, rate, application.getRestoredTotalKopecks()) - credited;
         }
+        long baseline = application.legacyReserve(views, true);
         if (!application.qualifies(campaign, views)) {
-            return 0L;
+            return baseline - credited;
         }
         long gross = SnapshotPayout.reward(application.cappedViews(campaign, views), application.creditableRate(),
                 application.maximumReward(campaign));
-        return maturedAfterReduction(application, gross) - credited;
+        return Math.max(baseline, maturedAfterReduction(application, gross)) - credited;
     }
 
     private long maturedAfterReduction(Application application, long matured) {

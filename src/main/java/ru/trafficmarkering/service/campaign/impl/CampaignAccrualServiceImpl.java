@@ -129,7 +129,7 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
                 priorCredits = protectedLater;
             }
             long available = Math.max(0L, remaining - protectedLater);
-            long limit = priorCredits == null ? available : Math.max(0L, remaining - priorCredits);
+            long limit = priorCredits == null ? available : Math.max(0L, remaining - Math.min(priorCredits, protectedLater));
             long requested = eligible ? reward(campaign, work, trust, limit, false) : 0L;
             long amount = Math.max(reserves[i], Math.min(available, requested));
             result.add(new Allocation(work, amount, priorCredits));
@@ -147,14 +147,12 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
                 && work.getStatus() != ApplicationStatus.COMPLETED)) {
             return credited(work);
         }
-        if (work.fraudStatus() == FraudStatus.FRAUD) {
-            return work.isFraudReviewed() ? credited(work) : work.accrued();
-        }
-        // Новый лимит доверия ограничивает доплату и выдачу, не отбирая старый резерв.
-        // Для старых работ порог до миграции мог отличаться от сохранённого.
-        if ("LEGACY".equals(work.getTermsSource()) && !work.submittedBySnapshot()) return work.accrued();
+        if (work.fraudStatus() == FraudStatus.FRAUD && work.isFraudReviewed()) return credited(work);
+        // Лимит доверия и автоматический флаг удерживают выдачу. Явное исправление
+        // замера и отказ в бонусе меняют саму сумму, в том числе у старых работ.
+        long views = work.submittedBySnapshot() ? work.billingViewsValue() : work.totalViews();
         long maximum = reward(campaign, work, trust, Long.MAX_VALUE, work.getTermsSource() != null);
-        return Math.min(work.accrued(), maximum);
+        return Math.max(work.legacyReserve(views, false), Math.min(work.accrued(), maximum));
     }
 
     private static long credited(Application work) {
@@ -178,7 +176,8 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
         long views = snapshot ? application.billingViewsValue()
                 : protecting ? application.totalViews() : payableViews(application, trust.getOrDefault(application.getCreator().getId(), TrustLevel.NEW));
         if (application.getRestoredTotalKopecks() != null) {
-            return Math.min(remaining, application.getRestoredTotalKopecks());
+            long rate = snapshot ? application.reservedRate() : application.rateFor(campaign);
+            return PayoutCalculator.accrual(views, rate, Math.min(remaining, application.getRestoredTotalKopecks()));
         }
         if (remaining <= 0 || !application.qualifies(campaign, views)) {
             return 0L;
