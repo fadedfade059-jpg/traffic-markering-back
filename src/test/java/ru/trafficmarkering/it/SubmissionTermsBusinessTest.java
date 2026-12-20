@@ -161,6 +161,42 @@ class SubmissionTermsBusinessTest extends CreatorFlowSupport {
                 .json().findValuesAsText("id")).doesNotContain(id.toString());
     }
 
+    @Test
+    void reviewScopeExcludesOverpaidUnknownAndFrozenCases() {
+        Actor customer = fundedCustomer(FUNDS);
+        Actor creator = connectedCreator();
+        UUID campaign = launchCampaign(customer, Map.of("minPaidViews", 3_000L, "ratePerThousandKopecks", 75L));
+        UUID id = submit(creator, campaign, 3_820L);
+        decide(customer, id, "APPROVED", null).andExpect(status().isOk());
+        assertThat(accrued(id)).isEqualTo(286L);
+
+        jdbc.update("update campaign set min_paid_views=5000, spent_kopecks=0 where id=?", campaign);
+        jdbc.update("update application set terms_source='LEGACY', terms_min_views=5000, legacy_reserved_kopecks=0,"
+                + " accrued_kopecks=0 where id=?", id);
+        // Имитируем запись, которая уже была нулевой до установки журнала V73.
+        jdbc.update("delete from application_accrual_history where application_id=?", id);
+        String sql = new org.springframework.core.io.ClassPathResource("checks/eligible.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        java.util.function.LongSupplier approved = () -> longColumn(
+                "select coalesce(sum(amount),0) from (" + sql + ") r where r.id=?", id);
+        assertThat(approved.getAsLong()).isEqualTo(286L);
+        jdbc.update("update application set fraud_status='SUSPICIOUS' where id=?", id);
+        assertThat(approved.getAsLong()).isZero();
+        jdbc.update("update application set fraud_status='VERIFIED', payout_reduction_percent=20,"
+                + " payout_reduction_reason='Решение проверяющего' where id=?", id);
+        assertThat(approved.getAsLong()).isZero();
+        jdbc.update("update application set payout_reduction_percent=null, payout_reduction_reason=null where id=?", id);
+        assertThat(approved.getAsLong()).isEqualTo(286L);
+        jdbc.update("update campaign set budget_kopecks=285 where id=?", campaign);
+        assertThat(approved.getAsLong()).isZero();
+        jdbc.update("update campaign set budget_kopecks=286 where id=?", campaign);
+        assertThat(approved.getAsLong()).isEqualTo(286L);
+        jdbc.update("update application set terms_max_views=3750 where id=?", id);
+        assertThat(approved.getAsLong()).isEqualTo(281L);
+        jdbc.update("update application set terms_source='SUBMISSION' where id=?", id);
+        assertThat(approved.getAsLong()).isZero();
+    }
+
     private Actor connectedCreator() {
         Actor creator = newCreator();
         connectAccount(creator, "YOUTUBE_SHORTS", 3_000L);
