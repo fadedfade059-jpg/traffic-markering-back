@@ -105,7 +105,7 @@ class FraudAdminServiceImpl implements FraudAdminService {
             }
         }
         saverApplication.save(application);
-        if (accruedBefore != application.isAccruable()) {
+        if (accruedBefore != application.isAccruable() || application.fraudStatus() == FraudStatus.FRAUD) {
             campaignAccrualService.recalculate(application.getCampaign());
         }
         creatorTrustService.refresh(application.getCreator().getId());

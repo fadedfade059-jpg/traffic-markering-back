@@ -90,13 +90,18 @@ class FraudBusinessTest extends CreatorFlowSupport {
         postViews(first, 10_000L, null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.fraudStatus").value("FRAUD"))
                 .andExpect(jsonPath("$.fraudScore").value(90))
-                .andExpect(jsonPath("$.accruedKopecks").value(0));
+                .andExpect(jsonPath("$.accruedKopecks").value(200_000));
         assertThat(queue(admin, "fraud")).contains(first.toString());
-        assertThat(longColumn("select spent_kopecks from campaign where id = ?", campaignId)).isZero();
+        assertThat(longColumn("select spent_kopecks from campaign where id = ?", campaignId)).isEqualTo(200_000L);
+        ageSnapshots(first, Duration.ofDays(8));
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        assertThat(myApplication(creator, first).path("creditedKopecks").asLong()).isZero();
 
         patchAs(admin.token(), Map.of("decision", "FRAUD", "comment", "Боты"),
                 "/api/admin/fraud/applications/{id}/review", first).andExpect(status().isOk())
                 .andExpect(jsonPath("$.application.fraudStatus").value("FRAUD"));
+        assertThat(myApplication(creator, first).path("accruedKopecks").asLong()).isZero();
+        assertThat(longColumn("select spent_kopecks from campaign where id = ?", campaignId)).isZero();
         JsonNode trust = creatorTrust(admin, creator);
         assertThat(trust.get("trustLevel").asText()).isEqualTo("RESTRICTED");
         assertThat(trust.get("strikes").asInt()).isEqualTo(1);

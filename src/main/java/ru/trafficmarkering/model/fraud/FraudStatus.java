@@ -26,7 +26,7 @@ public enum FraudStatus {
         return this == SUSPICIOUS || this == FRAUD;
     }
 
-    /** По подтверждённой или автоматически распознанной накрутке начисления обнуляются. */
+    /** Останавливает новые начисления. Старый резерв освобождается при ручном подтверждении. */
     public boolean blocksAccrual() {
         return this == FRAUD;
     }

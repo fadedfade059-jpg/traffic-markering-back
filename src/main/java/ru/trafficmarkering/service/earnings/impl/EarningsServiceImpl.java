@@ -400,10 +400,10 @@ class EarningsServiceImpl implements EarningsService {
         if (trust.capsPayableViews()) {
             views = Math.min(views, fraudProperties.getNewCreatorMaxPayableViews());
         }
-        if (!campaign.paysViews(views)) {
+        if (!application.qualifies(campaign, views)) {
             return 0L;
         }
-        long gross = PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign), Long.MAX_VALUE);
+        long gross = PayoutCalculator.accrual(application.cappedViews(campaign, views), application.rateFor(campaign), Long.MAX_VALUE);
         return maturedAfterReduction(application, gross) - credited;
     }
 
@@ -428,11 +428,11 @@ class EarningsServiceImpl implements EarningsService {
                 views = Math.min(views, latest);
             }
         }
-        if (!campaign.paysViews(views)) {
+        if (!application.qualifies(campaign, views)) {
             return 0L;
         }
-        long gross = SnapshotPayout.reward(campaign.capPaidViews(views), application.creditableRate(),
-                campaign.getMaxRewardPerVideoKopecks());
+        long gross = SnapshotPayout.reward(application.cappedViews(campaign, views), application.creditableRate(),
+                application.maximumReward(campaign));
         return maturedAfterReduction(application, gross) - credited;
     }
 

@@ -303,7 +303,6 @@ class ModerationBusinessTest extends BusinessTest {
         patchAs(SERVICE_TOKEN, Map.of("views", 1_000L), views, late).andExpect(status().isOk());
         jdbc.update(age, late);
         postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
-        patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, late).andExpect(status().isOk());
 
         long assignment = activeAssignment(early, manager, telegramId);
         assertThat(queue.beginReduction(assignment, telegramId, 31)).isTrue();
@@ -316,6 +315,8 @@ class ModerationBusinessTest extends BusinessTest {
                 """, early)).containsEntry("accrued_kopecks", draft.reduced())
                 .containsEntry("payout_reduction_prior_credits_kopecks", 15_000L);
 
+        // Второй ролик вырос уже после того, как первый получил свой резерв.
+        patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, late).andExpect(status().isOk());
         // Дозревшую сумму по второму ролику выдали до первого. Пересчёт не снижает первый повторно.
         jdbc.update(age, late);
         postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());

@@ -54,7 +54,7 @@ class CampaignAccrualServiceImplTest {
     }
 
     @Test
-    void previewApproval_respectsSubmissionOrderAndDoesNotMutateBalances() {
+    void previewApproval_preservesApprovedReservesAndDoesNotMutateBalances() {
         Campaign campaign = campaign(100, 500);
         campaign.setSpentKopecks(500L);
         Application first = application(ApplicationStatus.COMPLETED, 2_000, 200);
@@ -64,7 +64,7 @@ class CampaignAccrualServiceImplTest {
         when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
                 .thenReturn(List.of(first, pending, last));
 
-        assertEquals(300L, service.previewApproval(pending));
+        assertEquals(0L, service.previewApproval(pending));
         assertEquals(0L, pending.accrued());
         assertEquals(ApplicationStatus.PENDING, pending.getStatus());
         assertEquals(300L, last.accrued());
@@ -74,8 +74,8 @@ class CampaignAccrualServiceImplTest {
 
         pending.setStatus(ApplicationStatus.APPROVED);
         service.recalculate(campaign);
-        assertEquals(300L, pending.accrued());
-        assertEquals(0L, last.accrued());
+        assertEquals(0L, pending.accrued());
+        assertEquals(300L, last.accrued());
     }
 
     @Test
@@ -143,7 +143,7 @@ class CampaignAccrualServiceImplTest {
         Campaign campaign = campaign(100, 101);
         Application early = application(ApplicationStatus.PENDING, 2_000, 0);
         early.setCampaign(campaign);
-        Application late = application(ApplicationStatus.APPROVED, 2_000, 101);
+        Application late = application(ApplicationStatus.APPROVED, 2_000, 50);
         late.setCreditedKopecks(50L);
         when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
                 .thenReturn(List.of(early, late));
@@ -266,6 +266,7 @@ class CampaignAccrualServiceImplTest {
         Campaign campaign = campaign(350_00, 1_000_00);
         Application fraud = application(ApplicationStatus.APPROVED, 2_000, 700_00);
         fraud.setFraudStatus(FraudStatus.FRAUD);
+        fraud.setFraudReviewedAt(java.time.Instant.now());
         Application honest = application(ApplicationStatus.APPROVED, 2_000, 0);
         when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(fraud, honest));
 

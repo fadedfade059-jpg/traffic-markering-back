@@ -5,6 +5,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.model.application.Application;
+import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.fraud.FraudStatus;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.fraud.TrustLevel;
 import ru.trafficmarkering.repository.GetterApplication;
@@ -91,15 +93,31 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     private record Allocation(Application application, long amount, Long priorCredits) {
     }
 
-    /** Очерёдность действует на свободные деньги. Зачисления в кошельки уже неотзывны. */
+    /** Сначала защищаем уже выданное, затем одобренные резервы, и только потом
+     * распределяем свободный остаток. Исправление просмотров и отказ в надбавке
+     * меняют основание расчёта самой работы. Автоматический флаг удерживает резерв
+     * до решения проверяющего, даже если доступ к выплате временно закрыт. */
     private List<Allocation> allocate(Campaign campaign, List<Application> applications,
                                       Map<Long, TrustLevel> trust, Application candidate) {
         long remaining = campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
         long paidLater = applications.stream().mapToLong(CampaignAccrualServiceImpl::credited).reduce(0L, Math::addExact);
+        // В старых данных необратимые зачисления могут пересекаться с резервами.
+        long room = Math.max(0L, remaining - paidLater);
+        long[] reserves = new long[applications.size()];
+        long protectedLater = paidLater;
+        for (int i = 0; i < applications.size(); i++) {
+            Application work = applications.get(i);
+            long paid = credited(work);
+            long extra = Math.min(room, Math.max(0L, protectedAmount(campaign, work, trust) - paid));
+            reserves[i] = Math.addExact(paid, extra);
+            protectedLater = Math.addExact(protectedLater, extra);
+            room -= extra;
+        }
+
         List<Allocation> result = new ArrayList<>();
-        for (Application stored : applications) {
-            long paid = credited(stored);
-            paidLater -= paid;
+        for (int i = 0; i < applications.size(); i++) {
+            Application stored = applications.get(i);
+            protectedLater -= reserves[i];
             boolean preview = candidate != null && stored.getId().equals(candidate.getId());
             Application work = preview ? candidate : stored;
             boolean eligible = preview ? !work.fraudStatus().blocksAccrual() : work.isAccruable();
@@ -108,12 +126,12 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
             // высвободившуюся часть бюджета, его выплата не должна ещё раз уменьшить эту же базу.
             Long priorCredits = work.getPayoutReductionPriorCreditsKopecks();
             if (work.getPayoutReductionPercent() != null && priorCredits == null) {
-                priorCredits = paidLater;
+                priorCredits = protectedLater;
             }
-            long available = Math.max(0L, remaining - paidLater);
+            long available = Math.max(0L, remaining - protectedLater);
             long limit = priorCredits == null ? available : Math.max(0L, remaining - priorCredits);
-            long requested = eligible ? reward(campaign, work, trust, limit) : 0L;
-            long amount = Math.max(paid, Math.min(available, requested));
+            long requested = eligible ? reward(campaign, work, trust, limit, false) : 0L;
+            long amount = Math.max(reserves[i], Math.min(available, requested));
             result.add(new Allocation(work, amount, priorCredits));
             if (preview) {
                 break;
@@ -121,6 +139,22 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
             remaining = Math.max(0L, remaining - amount);
         }
         return result;
+    }
+
+    private long protectedAmount(Campaign campaign, Application work, Map<Long, TrustLevel> trust) {
+        if (work.accrued() <= credited(work)
+                || (work.getStatus() != ApplicationStatus.APPROVED
+                && work.getStatus() != ApplicationStatus.COMPLETED)) {
+            return credited(work);
+        }
+        if (work.fraudStatus() == FraudStatus.FRAUD) {
+            return work.isFraudReviewed() ? credited(work) : work.accrued();
+        }
+        // Новый лимит доверия ограничивает доплату и выдачу, не отбирая старый резерв.
+        // Для старых работ порог до миграции мог отличаться от сохранённого.
+        if ("LEGACY".equals(work.getTermsSource()) && !work.submittedBySnapshot()) return work.accrued();
+        long maximum = reward(campaign, work, trust, Long.MAX_VALUE, work.getTermsSource() != null);
+        return Math.min(work.accrued(), maximum);
     }
 
     private static long credited(Application work) {
@@ -138,18 +172,22 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
                 applications.stream().map(application -> application.getCreator().getId()).distinct().toList());
     }
 
-    private long reward(Campaign campaign, Application application, Map<Long, TrustLevel> trust, long remaining) {
+    private long reward(Campaign campaign, Application application, Map<Long, TrustLevel> trust, long remaining,
+                        boolean protecting) {
         boolean snapshot = application.submittedBySnapshot();
         long views = snapshot ? application.billingViewsValue()
-                : payableViews(application, trust.getOrDefault(application.getCreator().getId(), TrustLevel.NEW));
-        if (remaining <= 0 || !campaign.paysViews(views)) {
+                : protecting ? application.totalViews() : payableViews(application, trust.getOrDefault(application.getCreator().getId(), TrustLevel.NEW));
+        if (application.getRestoredTotalKopecks() != null) {
+            return Math.min(remaining, application.getRestoredTotalKopecks());
+        }
+        if (remaining <= 0 || !application.qualifies(campaign, views)) {
             return 0L;
         }
         // Для снимка надбавки без отказа занимают бюджет до проверки размещения.
-        long paid = campaign.capPaidViews(views);
+        long paid = application.cappedViews(campaign, views);
         long amount = snapshot
                 ? Math.min(remaining, SnapshotPayout.reward(paid, application.reservedRate(),
-                        campaign.getMaxRewardPerVideoKopecks()))
+                        application.maximumReward(campaign)))
                 : PayoutCalculator.accrual(paid, application.rateFor(campaign), remaining);
         return PayoutCalculator.afterReduction(amount, application.getPayoutReductionPercent());
     }
