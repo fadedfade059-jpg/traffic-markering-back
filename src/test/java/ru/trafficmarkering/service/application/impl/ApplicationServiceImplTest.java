@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.application.impl;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.dto.application.ApplicationCreateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
@@ -11,6 +12,7 @@ import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
 import ru.trafficmarkering.model.moderation.Moderator;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
@@ -34,6 +36,7 @@ import ru.trafficmarkering.service.application.video.VideoValidationChain;
 import ru.trafficmarkering.service.scrape.ScrapeCreatorsApi;
 import ru.trafficmarkering.service.social.SocialIntegration;
 import ru.trafficmarkering.service.topgift.TopgiftRegistry;
+import ru.trafficmarkering.service.views.CapturedViews;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -91,10 +94,11 @@ class ApplicationServiceImplTest {
             new VideoValidationChain(getterApplication, getterSocialAccount, shortLinkResolver, scrapeCreatorsApi,
                     new SocialIntegration(false)),
             notifications, new PlacementDtos(mock(ru.trafficmarkering.service.storage.FileStorage.class)),
-            viewsSyncService, topgiftRegistry);
+            viewsSyncService, topgiftRegistry, new FraudProperties());
 
     {
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.NEW);
+        when(viewsSyncService.captureNow(any())).thenReturn(captured(5_000L));
     }
 
     @Test
@@ -271,8 +275,77 @@ class ApplicationServiceImplTest {
     }
 
     @Test
+    void apply_oauthChecksActualCaptureBeforeRegistryOrNotifications() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setMinPaidViews(5_000L);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        UUID id = UUID.randomUUID();
+        when(saverApplication.save(any())).thenAnswer(invocation -> {
+            Application application = invocation.getArgument(0);
+            application.setId(id);
+            return application;
+        });
+        when(viewsSyncService.captureNow(id)).thenReturn(captured(3_820L));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.apply(request(campaign, YOUTUBE_URL)));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertTrue(error.getReason().contains("3820"));
+        assertTrue(error.getReason().contains("5000"));
+        verifyNoInteractions(topgiftRegistry, notifications);
+    }
+
+    @Test
+    void attachVideo_oldViewsCannotOverrideLowerFinalCapture() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setMinPaidViews(5_000L);
+        Application application = inProgress(campaign);
+        application.setViews(8_000L);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        when(viewsSyncService.captureNow(application.getId())).thenReturn(captured(4_999L));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.attachVideo(application.getId(), ApplicationVideoRequestDTO.builder()
+                        .videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).build()));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertTrue(error.getReason().contains("4999"));
+        verify(getterCampaign).getByIdForShare(campaign.getId());
+        verifyNoInteractions(topgiftRegistry, notifications);
+    }
+
+    @Test
+    void attachVideo_restrictedAccountCannotSubmitAboveItsPayableCap() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setMinPaidViews(60_000L);
+        Application application = inProgress(campaign);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(creatorTrustService.levelOf(creator.getId())).thenReturn(TrustLevel.RESTRICTED);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        when(viewsSyncService.captureNow(application.getId())).thenReturn(captured(70_000L));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.attachVideo(application.getId(), ApplicationVideoRequestDTO.builder()
+                        .videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).build()));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertTrue(error.getReason().contains("лимит"));
+        verifyNoInteractions(topgiftRegistry, notifications);
+    }
+
+    @Test
     void attachVideo_sendsWorkToReview() {
         Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setMinPaidViews(5_000L);
         Application application = inProgress(campaign);
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
@@ -308,7 +381,7 @@ class ApplicationServiceImplTest {
                 .thenReturn(Optional.of(new SocialAccount()));
         when(viewsSyncService.captureNow(application.getId())).thenAnswer(invocation -> {
             application.setVideoPublishedAt(publishedAt);
-            return null;
+            return captured(5_000L);
         });
         doThrow(new ResponseStatusException(HttpStatus.CONFLICT)).when(topgiftRegistry)
                 .claim(campaign.getId(), application.getId(), YOUTUBE_URL, publishedAt);
@@ -513,7 +586,12 @@ class ApplicationServiceImplTest {
         return application;
     }
 
+    private static CapturedViews captured(long views) {
+        return new CapturedViews(ApplicationViewSnapshot.builder().views(views).build());
+    }
+
     private Application inProgress(Campaign campaign) {
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
         return Application.builder()
                 .id(UUID.randomUUID())
                 .publicId("APP00001")

@@ -26,6 +26,7 @@ import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.campaign.PaymentModel;
 import ru.trafficmarkering.model.fraud.TrustLevel;
 import ru.trafficmarkering.repository.GetterApplication;
+import ru.trafficmarkering.repository.GetterCampaign;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterViewSnapshot;
 import ru.trafficmarkering.repository.SaverApplication;
@@ -65,6 +66,7 @@ class PlacementServiceImplTest {
     private static final String VIDEO = "https://www.youtube.com/shorts/dQw4w9WgXcQ";
 
     private final GetterApplication getterApplication = mock(GetterApplication.class);
+    private final GetterCampaign getterCampaign = mock(GetterCampaign.class);
     private final SaverApplication saverApplication = mock(SaverApplication.class);
     private final GetterCreatorProfile getterCreatorProfile = mock(GetterCreatorProfile.class);
     private final GetterViewSnapshot getterViewSnapshot = mock(GetterViewSnapshot.class);
@@ -81,7 +83,7 @@ class PlacementServiceImplTest {
     private final PlacementServiceImpl service = new PlacementServiceImpl(getterApplication, saverApplication,
             getterCreatorProfile, getterViewSnapshot, currentUserService, creatorTrustService, new FraudProperties(),
             new CommissionProperties(), videoValidator, profileLinkChecker, new PlacementDtos(mock(FileStorage.class)),
-            viewsSyncService, campaignAccrualService, notifications, placementFinalizer, topgiftRegistry);
+            viewsSyncService, campaignAccrualService, notifications, placementFinalizer, topgiftRegistry, getterCampaign);
 
     private final User customer = User.builder().id(1L).name("Заказчик").role(Role.CUSTOMER).build();
     private final User creator = User.builder().id(2L).name("Креатор").role(Role.CREATOR).build();
@@ -119,6 +121,7 @@ class PlacementServiceImplTest {
                 .promoPlacement(Placement.of(true))
                 .build();
         when(getterApplication.getById(work.getId())).thenReturn(Optional.of(work));
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.TRUSTED);
         when(getterCreatorProfile.getByUserId(any())).thenReturn(Optional.empty());
@@ -275,6 +278,76 @@ class PlacementServiceImplTest {
         assertThat(error.getReason()).contains("Выложите новый ролик");
         assertEquals(ApplicationStatus.IN_PROGRESS, work.getStatus());
         verify(notifications, never()).submitted(any());
+    }
+
+    @Test
+    void submit_rechecksMinimumAfterRoundingAndAllowsFreshQuote() {
+        campaign.setMinPaidViews(5_050L);
+        ApplicationViewSnapshot low = quoted(5_099L, PlacementCheck.FOUND);
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.submit(work.getId(), submit(low, true, true, null, "placement-proofs/pin.mp4")));
+
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        assertThat(error.getReason()).contains("5050", "5000");
+        assertEquals(ApplicationStatus.IN_PROGRESS, work.getStatus());
+        assertThat(work.getBillingSnapshot()).isNull();
+        verify(topgiftRegistry, never()).claim(any(), any(), any(), any());
+        verifyNoInteractions(notifications);
+
+        ApplicationViewSnapshot retry = quoted(5_100L, PlacementCheck.FOUND);
+        service.submit(work.getId(), submit(retry, true, true, null, "placement-proofs/pin.mp4"));
+        assertEquals(5_100L, work.getBillingViews());
+        assertThat(work.getQuoteTermsKey()).isNull();
+        verify(notifications).submitted(work);
+    }
+
+    @Test
+    void submit_rejectsNewMinimumAndChangedLimitEvenWhenViewsQualify() {
+        ApplicationViewSnapshot quote = quoted(3_820L, PlacementCheck.FOUND);
+        SnapshotSubmitRequestDTO request = submit(quote, true, true, null, "placement-proofs/pin.mp4");
+        campaign.setMinPaidViews(5_000L);
+        ResponseStatusException low = assertThrows(ResponseStatusException.class,
+                () -> service.submit(work.getId(), request));
+        assertEquals(HttpStatus.CONFLICT, low.getStatusCode());
+        assertThat(low.getReason()).contains("5000", "3800");
+
+        campaign.setMinPaidViews(null);
+        campaign.setMaxRewardPerVideoKopecks(2_000L);
+        ResponseStatusException changed = assertThrows(ResponseStatusException.class,
+                () -> service.submit(work.getId(), request));
+        assertEquals(HttpStatus.CONFLICT, changed.getStatusCode());
+        assertThat(changed.getReason()).contains("Рассчитайте работу ещё раз");
+        assertEquals(ApplicationStatus.IN_PROGRESS, work.getStatus());
+        verify(topgiftRegistry, never()).claim(any(), any(), any(), any());
+        verifyNoInteractions(notifications);
+    }
+
+    @Test
+    void submit_detectsChangedBonusButIgnoresUnrelatedCampaignSpend() {
+        ApplicationViewSnapshot quote = quoted(5_000L, PlacementCheck.FOUND);
+        SnapshotSubmitRequestDTO request = submit(quote, true, true, null, "placement-proofs/pin.mp4");
+        campaign.setPromoBonusPerThousandKopecks(2_500L);
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.submit(work.getId(), request));
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        verifyNoInteractions(notifications);
+
+        campaign.setPromoBonusPerThousandKopecks(2_000L);
+        campaign.setSpentKopecks(1_000L);
+        service.submit(work.getId(), request);
+        assertEquals(ApplicationStatus.PENDING, work.getStatus());
+    }
+
+    @Test
+    void submit_legacyQuoteWithoutTermsRequiresNewQuote() {
+        ApplicationViewSnapshot quote = quoted(5_000L, PlacementCheck.FOUND);
+        work.setQuoteTermsKey(null);
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.submit(work.getId(), submit(quote, true, true, null, "placement-proofs/pin.mp4")));
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        verify(topgiftRegistry, never()).claim(any(), any(), any(), any());
+        verifyNoInteractions(notifications);
     }
 
     @Test
