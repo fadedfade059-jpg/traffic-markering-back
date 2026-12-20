@@ -54,6 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -575,11 +576,11 @@ class PlacementServiceImplTest {
     }
 
     private void linkCheckReturns(PlacementCheck check) {
-        when(profileLinkChecker.check(any())).thenAnswer(invocation -> {
+        doAnswer(invocation -> {
             Application application = invocation.getArgument(0);
             application.link().recordCheck(check, "проверка", Instant.now());
             return check;
-        });
+        }).when(profileLinkChecker).check(any());
     }
 
     private static SnapshotSubmitRequestDTO submit(ApplicationViewSnapshot snapshot, boolean withLink, boolean withPromo,
