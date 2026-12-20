@@ -122,6 +122,12 @@ class SubmissionTermsBusinessTest extends CreatorFlowSupport {
         Map<String, Object> request = Map.of("verifiedTotalKopecks", 382L, "evidence", evidence);
         postAs(admin, request, RESTORE, id, campaign).andExpect(status().isForbidden());
 
+        assertThat(getAs(admin, "/api/admin/fraud/applications?filter=legacy").andExpect(status().isOk())
+                .json().findValuesAsText("id")).contains(id.toString());
+        postAs(root, Map.of("verifiedTotalKopecks", 383L, "evidence", evidence), RESTORE, id, campaign)
+                .andExpect(status().isBadRequest());
+        postAs(root, Map.of("verifiedTotalKopecks", 382L, "evidence", " "), RESTORE, id, campaign)
+                .andExpect(status().isBadRequest());
         JsonNode old = getAs(root, REVIEW, id, campaign).andExpect(status().isOk()).json();
         assertThat(old.required("canRestore").asBoolean()).isTrue();
         assertThat(old.required("restorationLimitKopecks").asLong()).isEqualTo(382L);
@@ -133,6 +139,10 @@ class SubmissionTermsBusinessTest extends CreatorFlowSupport {
         assertThat(accrued(id)).isZero();
         assertThat(spent(campaign)).isZero();
 
+        postAs(root, Map.of("verifiedTotalKopecks", 382L, "evidence", evidence + " Дополнение", "confirmation", preview),
+                RESTORE, id, campaign).andExpect(status().isConflict());
+        postAs(root, preview, REVIEW, id, campaign).andExpect(status().isConflict());
+        assertThat(accrued(id)).isZero();
         Map<String, Object> confirm = Map.of("verifiedTotalKopecks", 382L, "evidence", evidence, "confirmation", preview);
         postAs(root, confirm, RESTORE, id, campaign).andExpect(status().isOk());
         postAs(root, confirm, RESTORE, id, campaign).andExpect(status().isConflict());
@@ -145,6 +155,10 @@ class SubmissionTermsBusinessTest extends CreatorFlowSupport {
         credit();
         assertThat(balance(creator)).isEqualTo(382L);
         assertThat(longColumn("select count(*) from earning_source where application_id=?", id)).isEqualTo(1L);
+        assertThat(longColumn("select count(*) from application_accrual_history where application_id=? "
+                + "and previous_kopecks=0 and accrued_kopecks=382 and restored_by is not null", id)).isEqualTo(1L);
+        assertThat(getAs(admin, "/api/admin/fraud/applications?filter=legacy").andExpect(status().isOk())
+                .json().findValuesAsText("id")).doesNotContain(id.toString());
     }
 
     private Actor connectedCreator() {

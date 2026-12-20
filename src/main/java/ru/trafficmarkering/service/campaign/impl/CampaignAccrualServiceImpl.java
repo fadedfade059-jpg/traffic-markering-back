@@ -147,7 +147,12 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
                 && work.getStatus() != ApplicationStatus.COMPLETED)) {
             return credited(work);
         }
-        if (work.fraudStatus() == FraudStatus.FRAUD && work.isFraudReviewed()) return credited(work);
+        if (work.fraudStatus() == FraudStatus.FRAUD) {
+            if (work.isFraudReviewed()) return credited(work);
+            // До ручного решения не списываем резерв из-за спорного замера.
+            // У снимка отдельно проверяем отказ в надбавке по неизменным billingViews.
+            if (!work.submittedBySnapshot()) return work.accrued();
+        }
         // Лимит доверия и автоматический флаг удерживают выдачу. Явное исправление
         // замера и отказ в бонусе меняют саму сумму, в том числе у старых работ.
         long views = work.submittedBySnapshot() ? work.billingViewsValue() : work.totalViews();
