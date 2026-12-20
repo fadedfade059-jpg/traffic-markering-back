@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import ru.trafficmarkering.dto.earnings.EarningRestoreRequest;
 import ru.trafficmarkering.dto.earnings.EarningReviewDTO;
 import ru.trafficmarkering.service.earnings.EarningsService;
 
@@ -25,6 +26,12 @@ public class EarningReviewController {
     @GetMapping
     public EarningReviewDTO previewEarning(@PathVariable UUID id, @RequestParam UUID campaignId) {
         return service.reviewEarning(id, campaignId, null);
+    }
+
+    @PostMapping("/restore")
+    public EarningReviewDTO restoreEarning(@PathVariable UUID id, @RequestParam UUID campaignId,
+                                           @RequestBody EarningRestoreRequest request) {
+        return service.restoreEarning(id, campaignId, request);
     }
 
     @PostMapping

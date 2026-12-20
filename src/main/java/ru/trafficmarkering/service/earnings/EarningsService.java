@@ -1,6 +1,7 @@
 package ru.trafficmarkering.service.earnings;
 
 import ru.trafficmarkering.dto.earnings.CreatorWalletDTO;
+import ru.trafficmarkering.dto.earnings.EarningRestoreRequest;
 import ru.trafficmarkering.dto.earnings.EarningReviewDTO;
 import ru.trafficmarkering.dto.earnings.PayoutCreateRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
@@ -24,6 +25,8 @@ public interface EarningsService {
     OperationDetailDTO cancelPayout(String publicId);
 
     int creditAccrued();
+
+    EarningReviewDTO restoreEarning(UUID id, UUID campaignId, EarningRestoreRequest request);
 
     EarningReviewDTO reviewEarning(UUID id, UUID campaignId, EarningReviewDTO confirmation);
 }

@@ -13,6 +13,7 @@ import ru.trafficmarkering.dto.fraud.TrustUpdateRequestDTO;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
+import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.fraud.FraudStatus;
@@ -62,11 +63,20 @@ class FraudAdminServiceImpl implements FraudAdminService {
     public List<FraudApplicationDTO> applications(String filter) {
         currentUserService.require(Role.ADMIN);
         List<Application> applications = getterApplication.getByFraudStatusIn(statusesFor(filter));
+        boolean legacy = filter != null && "legacy".equalsIgnoreCase(filter.trim());
+        if (legacy) {
+            applications = applications.stream().filter(a -> "LEGACY".equals(a.getTermsSource())
+                    && (a.getStatus() == ApplicationStatus.APPROVED || a.getStatus() == ApplicationStatus.COMPLETED))
+                    .toList();
+        }
         List<Long> creatorIds = applications.stream().map(a -> a.getCreator().getId()).distinct().toList();
         Map<Long, CreatorProfile> profiles = getterCreatorProfile.getAllByUserIds(creatorIds).stream()
                 .collect(Collectors.toMap(profile -> profile.getUser().getId(), Function.identity()));
         return applications.stream()
-                .sorted((a, b) -> Integer.compare(b.fraudScoreValue(), a.fraudScoreValue()))
+                .sorted((a, b) -> {
+                    if (legacy && (a.accrued() == 0) != (b.accrued() == 0)) return a.accrued() == 0 ? -1 : 1;
+                    return Integer.compare(b.fraudScoreValue(), a.fraudScoreValue());
+                })
                 .map(application -> toDto(application, profiles.get(application.getCreator().getId())))
                 .toList();
     }
@@ -173,13 +183,13 @@ class FraudAdminServiceImpl implements FraudAdminService {
         String normalized = filter == null ? "attention" : filter.trim().toLowerCase(Locale.ROOT);
         return switch (normalized) {
             case "", "attention" -> EnumSet.of(FraudStatus.SUSPICIOUS, FraudStatus.FRAUD);
-            case "all" -> EnumSet.allOf(FraudStatus.class);
+            case "all", "legacy" -> EnumSet.allOf(FraudStatus.class);
             default -> {
                 try {
                     yield EnumSet.of(FraudStatus.valueOf(normalized.toUpperCase(Locale.ROOT)));
                 } catch (IllegalArgumentException e) {
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                            "Фильтр: attention, all или один из CLEAN, SUSPICIOUS, FRAUD, VERIFIED");
+                            "Фильтр: attention, all, legacy или один из CLEAN, SUSPICIOUS, FRAUD, VERIFIED");
                 }
             }
         };

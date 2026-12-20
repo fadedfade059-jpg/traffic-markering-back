@@ -10,6 +10,7 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.CommissionProperties;
 import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.dto.earnings.CreatorWalletDTO;
+import ru.trafficmarkering.dto.earnings.EarningRestoreRequest;
 import ru.trafficmarkering.dto.earnings.EarningReviewDTO;
 import ru.trafficmarkering.dto.earnings.PayoutCreateRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
@@ -290,7 +291,19 @@ class EarningsServiceImpl implements EarningsService {
     @Override
     @Transactional
     public EarningReviewDTO reviewEarning(UUID id, UUID campaignId, EarningReviewDTO confirmation) {
-        User admin = currentUserService.require(Role.ADMIN);
+        return review(id, campaignId, confirmation, null);
+    }
+
+    @Override
+    @Transactional
+    public EarningReviewDTO restoreEarning(UUID id, UUID campaignId, EarningRestoreRequest request) {
+        if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Нужны данные сверки");
+        return review(id, campaignId, request.confirmation(), request);
+    }
+
+    private EarningReviewDTO review(UUID id, UUID campaignId, EarningReviewDTO confirmation,
+                                    EarningRestoreRequest restore) {
+        User admin = currentUserService.require(restore == null ? Role.ADMIN : Role.SUPER_ADMIN);
         Campaign campaign = getterCampaign.getByIdForUpdate(campaignId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Оффер не найден"));
         Application work = getterApplication.getByIdForUpdate(id)
@@ -311,15 +324,43 @@ class EarningsServiceImpl implements EarningsService {
         // Изменяем только копию, чтобы даже автоматический flush при предпросмотре не менял БД.
         Application candidate = work.toBuilder().build();
         long previousViews = work.submittedBySnapshot() ? work.billingViewsValue() : work.totalViews();
-        long views = correctedViews(work, previousViews);
+        long views = restore == null && work.getRestoredTotalKopecks() == null
+                ? correctedViews(work, previousViews) : previousViews;
         if (work.submittedBySnapshot()) {
             candidate.setBillingViews(views);
         }
         long previous = work.accrued();
         long credited = work.getCreditedKopecks() == null ? 0L : work.getCreditedKopecks();
         long available = Math.addExact(previous, campaign.remainingKopecks());
-        long total = campaignAccrualService.previewApproval(candidate);
-        if (total > available) {
+        boolean legacy = "LEGACY".equals(work.getTermsSource());
+        boolean snapshot = work.submittedBySnapshot();
+        long rate = snapshot ? work.reservedRate() : work.rateFor(campaign);
+        // Лимит сверки — только исходные просмотры, без неподтверждённых надбавок и чужих резервов.
+        long ceiling = legacy && (!snapshot || work.reservedRate() == work.creditableRate())
+                ? PayoutCalculator.accrual(previousViews, rate, available) : 0L;
+        boolean canRestore = admin.getRole() == Role.SUPER_ADMIN && ceiling > previous && previous >= credited;
+        String evidence = null;
+        long total;
+        long expected = !work.qualifies(campaign, views) ? 0L : SnapshotPayout.reward(
+                work.cappedViews(campaign, views), rate, snapshot ? work.maximumReward(campaign) : null);
+        if (restore != null) {
+            if (!canRestore) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Восстановление недоступно. Проверьте прежнюю сверку, надбавки и остаток бюджета");
+            }
+            evidence = restore.evidence() == null ? "" : restore.evidence().strip();
+            if (evidence.length() < 10 || evidence.length() > 500 || restore.verifiedTotalKopecks() == null
+                    || restore.verifiedTotalKopecks() <= previous || restore.verifiedTotalKopecks() > ceiling) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Проверьте итоговую сумму по старым условиям и укажите основание от 10 до 500 символов");
+            }
+            total = restore.verifiedTotalKopecks();
+            candidate.setRestoredTotalKopecks(total);
+        } else {
+            total = campaignAccrualService.previewApproval(candidate);
+        }
+        if (total > available || (restore == null && work.getRestoredTotalKopecks() == null
+                && previous > 0 && total > previous && expected > available)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Свободного бюджета для доплаты недостаточно. Пополните оффер и повторите расчёт");
         }
@@ -331,13 +372,25 @@ class EarningsServiceImpl implements EarningsService {
         Instant cutoff = Instant.now().minus(Duration.ofDays(Math.max(0, holdDays)));
         long now = Math.max(0L, Math.min(total - credited, maturedUncredited(candidate, campaign, trust, cutoff)));
         EarningReviewDTO quote = new EarningReviewDTO(id, campaignId, work.getVersion(), previousViews, views,
-                previous, total, credited, now);
+                previous, total, credited, now, work.getTermsSource(), work.minimumViews(campaign),
+                work.maximumViews(campaign), campaign.getMinPaidViews(), campaign.getMaxPaidViews(),
+                snapshot ? work.maximumReward(campaign) : null, rate,
+                reason(candidate, campaign, views, expected, total, credited, now),
+                work.getSubmittedAt() == null ? null : work.getSubmittedAt().toString(),
+                canRestore, canRestore ? ceiling : 0L, evidence, campaign.getVersion());
         if (confirmation == null) {
             return quote;
         }
         if (!quote.equals(confirmation) || (previous == total && now == 0)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Расчёт изменился или уже применён. Обновите данные ролика");
+        }
+        if (restore != null) {
+            work.setRestoredTotalKopecks(total);
+            work.setTermsSource("REVIEWED");
+            work.setRestoredAt(Instant.now());
+            work.setRestoredBy(admin.getId());
+            work.setRestorationEvidence(evidence);
         }
         if (total > previous) {
             if (work.submittedBySnapshot()) {
@@ -354,6 +407,29 @@ class EarningsServiceImpl implements EarningsService {
         log.info("Перерасчёт ролика {} администратором {}: {} -> {}, в кошелёк {}",
                 work.getPublicId(), admin.getId(), previous, total, now);
         return quote;
+    }
+
+    private String reason(Application work, Campaign campaign, long views, long expected, long total,
+                          long credited, long now) {
+        if (work.getRestoredTotalKopecks() != null) {
+            return "Итог по ручной сверке. Повторно уже зачисленная сумма не выплачивается.";
+        }
+        if (!work.qualifies(campaign, views)) {
+            return "Просмотров " + views + ", для оплаты нужно от " + work.minimumViews(campaign) + ". "
+                    + ("LEGACY".equals(work.getTermsSource()) ? "Проверьте прежние условия и сумму при одобрении."
+                    : "Применяется порог на момент подачи.");
+        }
+        if (total < expected) return "Часть суммы недоступна с учётом бюджета и резервов других работ.";
+        if (total == 0) return "По ставке и оплачиваемым просмотрам сумма меньше одного цента.";
+        if (total == credited) return "Вся сумма уже зачислена в кошелёк.";
+        if (work.submittedBySnapshot() && work.reservedRate() > work.creditableRate()) {
+            return "Часть надбавок ожидает подтверждения размещения.";
+        }
+        if (now == 0) return "Начисление зарезервировано. Для зачисления нужен замер, прошедший срок удержания.";
+        if (views > work.cappedViews(campaign, views)) return "Применён верхний предел оплачиваемых просмотров.";
+        if (work.submittedBySnapshot() && work.maximumReward(campaign) != null
+                && total == work.maximumReward(campaign)) return "Достигнут лимит суммы за ролик.";
+        return "Сумма рассчитана по оплачиваемым просмотрам и ставке за 1 000.";
     }
 
     private long correctedViews(Application work, long previous) {
@@ -400,6 +476,10 @@ class EarningsServiceImpl implements EarningsService {
         if (trust.capsPayableViews()) {
             views = Math.min(views, fraudProperties.getNewCreatorMaxPayableViews());
         }
+        if (application.getRestoredTotalKopecks() != null) {
+            long rate = application.submittedBySnapshot() ? application.creditableRate() : application.rateFor(campaign);
+            return PayoutCalculator.accrual(views, rate, application.getRestoredTotalKopecks()) - credited;
+        }
         if (!application.qualifies(campaign, views)) {
             return 0L;
         }
@@ -427,6 +507,10 @@ class EarningsServiceImpl implements EarningsService {
                 long latest = SnapshotPayout.billableViews(snapshots.get(0).totalViews(), cap);
                 views = Math.min(views, latest);
             }
+        }
+        if (application.getRestoredTotalKopecks() != null) {
+            long rate = application.submittedBySnapshot() ? application.creditableRate() : application.rateFor(campaign);
+            return PayoutCalculator.accrual(views, rate, application.getRestoredTotalKopecks()) - credited;
         }
         if (!application.qualifies(campaign, views)) {
             return 0L;
