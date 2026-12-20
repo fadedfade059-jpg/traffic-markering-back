@@ -163,13 +163,68 @@ public class Application {
     @Column(name = "payout_reduction_reason", length = 500)
     private String payoutReductionReason;
 
-    /** Сколько уже ушло в кошельки по более поздним откликам на момент решения со снижением. */
+    /** Сколько уже зарезервировано по более поздним откликам на момент решения со снижением. */
     @Column(name = "payout_reduction_prior_credits_kopecks")
     private Long payoutReductionPriorCreditsKopecks;
 
     /** Тематика ролика, которую креатор выбрал при подаче; ставка по ней лежит в baseRateKopecks */
     @Column(name = "content_topic", length = 64)
     private String contentTopic;
+
+    // null в лимите означает отсутствие ограничения. Только отсутствие источника
+    // позволяет использовать текущие параметры (черновик до подачи).
+    @Column(name = "terms_source", length = 16)
+    private String termsSource;
+    @Column(name = "terms_min_views")
+    private Long termsMinViews;
+    @Column(name = "terms_max_views")
+    private Long termsMaxViews;
+    @Column(name = "terms_max_reward_kopecks")
+    private Long termsMaxRewardKopecks;
+    @Column(name = "quote_terms_key", length = 255)
+    private String quoteTermsKey;
+
+    @Column(name = "restored_total_kopecks")
+    private Long restoredTotalKopecks;
+    @Column(name = "restored_by")
+    private Long restoredBy;
+    @Column(name = "restored_at")
+    private Instant restoredAt;
+    @ToString.Exclude
+    @Column(name = "restoration_evidence", length = 500)
+    private String restorationEvidence;
+
+    public void freezeTerms(Campaign offer) {
+        if (termsSource != null) return;
+        termsSource = "SUBMISSION";
+        termsMinViews = offer.getMinPaidViews();
+        termsMaxViews = offer.getMaxPaidViews();
+        termsMaxRewardKopecks = offer.getMaxRewardPerVideoKopecks();
+        if (baseRateKopecks == null) baseRateKopecks = offer.getRatePerThousandKopecks();
+        quoteTermsKey = null;
+    }
+
+    public Long minimumViews(Campaign offer) {
+        return termsSource == null ? offer.getMinPaidViews() : termsMinViews;
+    }
+
+    public Long maximumViews(Campaign offer) {
+        return termsSource == null ? offer.getMaxPaidViews() : termsMaxViews;
+    }
+
+    public Long maximumReward(Campaign offer) {
+        return termsSource == null ? offer.getMaxRewardPerVideoKopecks() : termsMaxRewardKopecks;
+    }
+
+    public boolean qualifies(Campaign offer, long count) {
+        Long min = minimumViews(offer);
+        return min == null || count >= min;
+    }
+
+    public long cappedViews(Campaign offer, long count) {
+        Long max = maximumViews(offer);
+        return max == null ? count : Math.min(count, max);
+    }
 
     // ---- «Ссылка и промокод» (Campaign.paymentModel = SNAPSHOT) ----
 
