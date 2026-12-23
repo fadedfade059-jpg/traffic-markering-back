@@ -1,0 +1,209 @@
+package ru.trafficmarkering.service.moderation;
+
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import ru.trafficmarkering.model.application.Platform;
+import ru.trafficmarkering.service.moderation.ModerationQueue.Claim;
+import ru.trafficmarkering.service.studio.telegram.TelegramClient;
+import ru.trafficmarkering.service.studio.telegram.TelegramClient.RichDelivery;
+import ru.trafficmarkering.service.studio.telegram.TelegramClient.RichVideo;
+import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
+
+/** Никаких реальных файлов, загрузок или отправок. Ожидание ограничено только на случай ошибки в тесте. */
+@Timeout(15)
+class ModerationDeliveryTest {
+    private static final String VIDEO_URL = "https://example.invalid/video";
+    private static final String RECORDING_URL = "https://example.invalid/recording";
+    private static final Path VIDEO = Path.of("video.mp4");
+    private static final Path RECORDING = Path.of("recording.mp4");
+    private static final RichDelivery ACCEPTED = new RichDelivery(50L, "video-id", "stats-id");
+    private static final Executor NO_BACKGROUND_WORK = task -> { throw new AssertionError("Unexpected preparation"); };
+    private final TelegramClient client = mock(TelegramClient.class);
+    private final ModerationVideoFetcher fetcher = mock(ModerationVideoFetcher.class);
+    private final ExecutorService pool = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean cancelled = new AtomicBoolean();
+
+    @AfterEach
+    void stop() {
+        pool.shutdownNow();
+    }
+
+    private ModerationDelivery delivery(String videoId, String recordingId, Executor executor) {
+        var card = new ModerationCard.Data("DEMO", "Демо", null, "Пример", "TikTok", VIDEO_URL,
+                null, null, null, 0, "stats.mp4", null, 0, false, null, false);
+        var claim = new Claim(10L, 20L, ZoneOffset.UTC, card, Platform.TIKTOK,
+                VIDEO_URL, videoId, RECORDING_URL, recordingId);
+        return new ModerationDelivery(client, fetcher, claim, Duration.ofMinutes(30), cancelled::get, executor);
+    }
+
+    private void bothFilesAvailable() {
+        when(fetcher.fetch(Platform.TIKTOK, VIDEO_URL)).thenReturn(Optional.of(VIDEO));
+        when(fetcher.download(RECORDING_URL, "DEMO-stats.mp4")).thenReturn(Optional.of(RECORDING));
+    }
+
+    private void verifyBothPreparedOnceAndCleaned() {
+        verify(fetcher).fetch(Platform.TIKTOK, VIDEO_URL);
+        verify(fetcher).download(RECORDING_URL, "DEMO-stats.mp4");
+        verify(fetcher).cleanup(VIDEO);
+        verify(fetcher).cleanup(RECORDING);
+        verifyNoMoreInteractions(fetcher);
+    }
+
+    @Test
+    void preparationsOverlapWithoutChangingTheOrderOfAttachmentsOrSendingTwice() {
+        var started = new CountDownLatch(2);
+        when(fetcher.fetch(Platform.TIKTOK, VIDEO_URL)).thenAnswer(invocation -> {
+            started.countDown();
+            assertThat(started.await(5, TimeUnit.SECONDS)).as("запись начала скачиваться до конца ролика").isTrue();
+            return Optional.of(VIDEO);
+        });
+        when(fetcher.download(RECORDING_URL, "DEMO-stats.mp4")).thenAnswer(invocation -> {
+            started.countDown();
+            assertThat(started.await(5, TimeUnit.SECONDS)).as("ролик не ждёт окончания записи").isTrue();
+            return Optional.of(RECORDING);
+        });
+        var video = new RichVideo(null, VIDEO);
+        var recording = new RichVideo(null, RECORDING);
+        when(client.sendReview(eq(20L), eq(video), eq(recording), anyString(), any())).thenReturn(ACCEPTED);
+
+        var sent = delivery(null, null, pool).send();
+
+        assertThat(sent.media()).isEqualTo(ModerationCard.Media.BOTH);
+        assertThat(sent.videoId()).isEqualTo("video-id");
+        assertThat(sent.recordingId()).isEqualTo("stats-id");
+        verify(client).sendReview(eq(20L), eq(video), eq(recording), anyString(), any());
+        verifyNoMoreInteractions(client);
+        verifyBothPreparedOnceAndCleaned();
+    }
+
+    @Test
+    void cachedPairDoesNotStartAnyPreparation() {
+        when(client.sendReview(eq(20L), eq(new RichVideo("v", null)), eq(new RichVideo("s", null)),
+                anyString(), any())).thenReturn(ACCEPTED);
+        assertThat(delivery("v", "s", NO_BACKGROUND_WORK).send().messageId()).isEqualTo(50L);
+        verifyNoInteractions(fetcher);
+    }
+
+    @Test
+    void unavailableRecordingUsesLinkWithoutASecondDownload() {
+        when(fetcher.fetch(Platform.TIKTOK, VIDEO_URL)).thenReturn(Optional.of(VIDEO));
+        when(fetcher.download(RECORDING_URL, "DEMO-stats.mp4")).thenReturn(Optional.empty());
+        when(client.sendVideo(eq(20L), eq(VIDEO), eq("DEMO.mp4"), contains(RECORDING_URL), any(), isNull()))
+                .thenReturn(JsonNodeFactory.instance.objectNode().put("message_id", 50));
+        assertThat(delivery(null, null, pool).send().media()).isEqualTo(ModerationCard.Media.VIDEO);
+        verify(client).sendVideo(eq(20L), eq(VIDEO), eq("DEMO.mp4"), contains(RECORDING_URL), any(), isNull());
+        verify(fetcher).fetch(Platform.TIKTOK, VIDEO_URL);
+        verify(fetcher).download(RECORDING_URL, "DEMO-stats.mp4");
+        verify(fetcher).cleanup(VIDEO);
+        verifyNoMoreInteractions(client, fetcher);
+    }
+
+    @Test
+    void busyPoolUsesTheOriginalSequentialPathOnce() {
+        bothFilesAvailable();
+        when(client.sendReview(eq(20L), any(), any(), anyString(), any())).thenReturn(ACCEPTED);
+        Executor busy = command -> { throw new RejectedExecutionException(); };
+
+        assertThat(delivery(null, null, busy).send().messageId()).isEqualTo(50L);
+
+        var order = inOrder(fetcher, client);
+        order.verify(fetcher).fetch(Platform.TIKTOK, VIDEO_URL);
+        order.verify(fetcher).download(RECORDING_URL, "DEMO-stats.mp4");
+        order.verify(client).sendReview(eq(20L), any(), any(), anyString(), any());
+        verifyBothPreparedOnceAndCleaned();
+    }
+
+    @Test
+    void cancelledAssignmentStartsNothing() {
+        cancelled.set(true);
+        assertThat(delivery(null, null, NO_BACKGROUND_WORK).send()).isNull();
+        verifyNoInteractions(client, fetcher);
+    }
+
+    @Test
+    void cancellationDuringRecordingSkipsDeliveryAndCleansBothFiles() {
+        when(fetcher.fetch(Platform.TIKTOK, VIDEO_URL)).thenReturn(Optional.of(VIDEO));
+        when(fetcher.download(RECORDING_URL, "DEMO-stats.mp4")).thenAnswer(invocation -> {
+            cancelled.set(true);
+            return Optional.of(RECORDING);
+        });
+        assertThat(delivery(null, null, pool).send()).isNull();
+        verifyNoInteractions(client);
+        verifyBothPreparedOnceAndCleaned();
+    }
+
+    @Test
+    void videoErrorStillCollectsAndCleansTheRecording() {
+        var failedVideo = new CountDownLatch(1);
+        when(fetcher.fetch(Platform.TIKTOK, VIDEO_URL)).thenAnswer(invocation -> {
+            failedVideo.countDown();
+            throw new IllegalStateException();
+        });
+        when(fetcher.download(RECORDING_URL, "DEMO-stats.mp4")).thenAnswer(invocation -> {
+            assertThat(failedVideo.await(5, TimeUnit.SECONDS)).isTrue();
+            return Optional.of(RECORDING);
+        });
+        assertThatThrownBy(() -> delivery(null, null, pool).send()).isInstanceOf(IllegalStateException.class);
+        verify(fetcher).cleanup(RECORDING);
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void recordingErrorDoesNotOrphanTheVideo() {
+        when(fetcher.fetch(Platform.TIKTOK, VIDEO_URL)).thenReturn(Optional.of(VIDEO));
+        when(fetcher.download(RECORDING_URL, "DEMO-stats.mp4")).thenThrow(new IllegalStateException());
+        assertThatThrownBy(() -> delivery(null, null, pool).send()).hasRootCauseInstanceOf(IllegalStateException.class);
+        verify(fetcher).cleanup(VIDEO);
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void uncertainTelegramResultDoesNotStartAnotherDeliveryOrDownload() {
+        bothFilesAvailable();
+        when(client.sendReview(eq(20L), any(), any(), anyString(), any())).thenThrow(new TelegramException(0, "timeout"));
+        assertThatThrownBy(() -> delivery(null, null, pool).send()).isInstanceOf(TelegramException.class);
+        verify(client).sendReview(eq(20L), any(), any(), anyString(), any());
+        verifyNoMoreInteractions(client);
+        verifyBothPreparedOnceAndCleaned();
+    }
+
+    @Test
+    void cleanupFailureCannotDiscardAcceptedDeliveryOrSkipSecondCleanup() {
+        bothFilesAvailable();
+        doThrow(new IllegalStateException()).when(fetcher).cleanup(VIDEO);
+        when(client.sendReview(eq(20L), any(), any(), anyString(), any())).thenReturn(ACCEPTED);
+        assertThat(delivery(null, null, pool).send().messageId()).isEqualTo(50L);
+        verify(client).sendReview(eq(20L), any(), any(), anyString(), any());
+        verifyNoMoreInteractions(client);
+        verifyBothPreparedOnceAndCleaned();
+    }
+}
