@@ -6,6 +6,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -42,6 +44,10 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
@@ -163,8 +169,8 @@ class ModerationQueueTest {
 
         assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
         assertThat(active.getClosedAt()).isNotNull();
+        verify(client, timeout(5000)).sendMessage(eq(CHAT), contains("Креатор отозвал ролик"), isNull(), isNull());
         verify(client).deleteMessage(CHAT, 42L);
-        verify(client).sendMessage(eq(CHAT), contains("Креатор отозвал ролик"), isNull(), isNull());
     }
 
     @Test
@@ -180,10 +186,10 @@ class ModerationQueueTest {
 
         assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
         ArgumentCaptor<String> caption = ArgumentCaptor.forClass(String.class);
-        verify(client).editCaption(eq(CHAT), eq(42L), caption.capture(), isNull());
+        verify(client, timeout(5000)).editCaption(eq(CHAT), eq(42L), caption.capture(), isNull());
         assertThat(caption.getValue()).endsWith("ℹ️ Решено на сайте").doesNotContain("Ответьте до");
         // подпись не поменялась — хотя бы кнопки убираем
-        verify(client).editMarkup(CHAT, 42L, null);
+        verify(client, timeout(5000)).editMarkup(CHAT, 42L, null);
         verify(client, never()).sendMessage(anyLong(), anyString(), any(), any());
     }
 
@@ -199,8 +205,8 @@ class ModerationQueueTest {
         queue.tick();
 
         assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
+        verify(client, timeout(5000)).editMarkup(CHAT, 42L, null);
         verify(client).tryEditMessage(eq(CHAT), eq(42L), contains("Решено на сайте"));
-        verify(client).editMarkup(CHAT, 42L, null);
         verifyNoMoreInteractions(client);
     }
 
@@ -229,8 +235,8 @@ class ModerationQueueTest {
 
         queue.tick();
 
+        verify(client, timeout(5000)).sendMessage(eq(CHAT), contains("отозвал"), isNull(), isNull());
         verify(client, never()).deleteMessage(anyLong(), anyLong());
-        verify(client).sendMessage(eq(CHAT), contains("отозвал"), isNull(), isNull());
     }
 
     @Test
@@ -292,8 +298,8 @@ class ModerationQueueTest {
         assertThat(active.getStatus()).isEqualTo(Status.EXPIRED);
         assertThat(moderator.getMissedInRow()).isEqualTo(1);
         assertThat(moderator.isPaused()).isFalse();
+        verify(client, timeout(5000)).sendMessage(eq(CHAT), contains("вышло — она вернулась в очередь"), isNull(), isNull());
         verify(client).deleteMessage(CHAT, 42L);
-        verify(client).sendMessage(eq(CHAT), contains("вышло — она вернулась в очередь"), isNull(), isNull());
     }
 
     @Test
@@ -308,8 +314,8 @@ class ModerationQueueTest {
 
         queue.tick();
 
+        verify(client, timeout(5000)).deleteMessage(CHAT, 41L);
         verify(client).deleteMessage(CHAT, 42L);
-        verify(client).deleteMessage(CHAT, 41L);
     }
 
     @Test
@@ -327,7 +333,7 @@ class ModerationQueueTest {
 
         assertThat(moderator.getMissedInRow()).isEqualTo(3);
         assertThat(moderator.isPaused()).isTrue();
-        verify(client).sendMessage(eq(CHAT), contains("Пропущено заявок подряд: 3"), isNull(), isNull());
+        verify(client, timeout(5000)).sendMessage(eq(CHAT), contains("Пропущено заявок подряд: 3"), isNull(), isNull());
     }
 
     @Test
@@ -381,23 +387,95 @@ class ModerationQueueTest {
     }
 
     @Test
-    @DisplayName("Пока шёл обход, попросили раздать ещё раз — обход повторяется сразу")
-    void nestedTickRunsDispatchAgain() {
+    @DisplayName("Серия сигналов во время обхода вызывает один повтор сразу после него")
+    void nestedTickRunsDispatchAgain() throws Exception {
         when(telegram.enabled()).thenReturn(true);
-        int[] calls = {0};
+        var entered = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var passes = new AtomicInteger();
         when(assignments.findByStatus(Status.ACTIVE)).thenAnswer(inv -> {
-            if (calls[0]++ == 0) {
-                queue.tick();
+            if (passes.incrementAndGet() == 1) {
+                entered.countDown();
+                resume.await();
             }
             return List.of();
         });
 
-        queue.tick();
-
+        queue.scheduled();
+        try {
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            for (int i = 0; i < 50; i++) {
+                queue.kick();
+            }
+            assertThat(passes.get()).isEqualTo(1);
+        } finally {
+            resume.countDown();
+        }
+        verify(moderators, timeout(5000).times(2)).findByEnabledTrueOrderByUsername();
         verify(assignments, times(2)).findByStatus(Status.ACTIVE);
     }
 
     // ───────── диспетчер: раздача ─────────
+
+    @Test
+    @DisplayName("Медленное удаление истёкшей карточки не задерживает раздачу")
+    void expiryDoesNotBlockDispatch() throws Exception {
+        UUID id = UUID.randomUUID();
+        var old = assignment(moderator(), id);
+        old.setExpiresAt(Instant.now().minusSeconds(1));
+        onlyReview(old);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+        var deleting = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        doAnswer(inv -> {
+            deleting.countDown();
+            resume.await();
+            return true;
+        }).when(client).deleteMessage(CHAT, 42L);
+
+        queue.kick();
+        try {
+            assertThat(deleting.await(5, TimeUnit.SECONDS)).isTrue();
+            verify(moderators, timeout(5000)).findByEnabledTrueOrderByUsername();
+            assertThat(old.getStatus()).isEqualTo(Status.EXPIRED);
+        } finally {
+            resume.countDown();
+        }
+        verify(client, timeout(5000)).sendMessage(eq(CHAT), contains("вышло"), isNull(), isNull());
+    }
+
+    @Test
+    @DisplayName("Все отправители заняты: обход работает, идущая более 10 минут отправка не выдаётся снова")
+    void dispatchDuringLongUploads() throws Exception {
+        var active = waitingForDelivery();
+        active.setAssignedAt(Instant.now().minus(Duration.ofMinutes(11)));
+        onlyReview(active);
+        when(applications.getById(active.getApplicationId()))
+                .thenReturn(Optional.of(application(active.getApplicationId(), ApplicationStatus.PENDING)));
+        var uploading = new CountDownLatch(3);
+        var resume = new CountDownLatch(1);
+        when(client.sendVideoById(anyLong(), anyString(), anyString(), any())).thenAnswer(inv -> {
+            uploading.countDown();
+            resume.await();
+            return message("{\"message_id\":55}");
+        });
+        var first = claim("FILE");
+        for (int i = 0; i < 3; i++) {
+            queue.sendAsync(new ModerationQueue.Claim(11L + i, CHAT + i, first.offset(), first.card(),
+                    first.platform(), first.videoUrl(), first.fileId(), null, null));
+        }
+        try {
+            assertThat(uploading.await(5, TimeUnit.SECONDS)).isTrue();
+            queue.kick();
+            verify(moderators, timeout(5000)).findByEnabledTrueOrderByUsername();
+            assertThat(active.getStatus()).isEqualTo(Status.ACTIVE);
+            assertThat(active.getMessageId()).isNull();
+        } finally {
+            resume.countDown();
+        }
+        verify(assignments, timeout(5000).times(2)).findById(11L);
+        verify(client).sendVideoById(eq(CHAT), eq("FILE"), anyString(), any());
+    }
 
     @Test
     @DisplayName("Занятый, неактивный и вне часов менеджер заявку не получает")
@@ -618,7 +696,7 @@ class ModerationQueueTest {
         queue.tick();
 
         assertThat(active.getStatus()).isEqualTo(Status.EXPIRED);
-        verify(client).deleteMessage(CHAT, 55L);
+        verify(client, timeout(5000)).deleteMessage(CHAT, 55L);
         verifyNoInteractions(fetcher);
     }
 
@@ -724,7 +802,7 @@ class ModerationQueueTest {
 
         queue.tick();
 
-        verify(client).editCaption(eq(CHAT), eq(55L), contains("Решено на сайте"), isNull());
+        verify(client, timeout(5000)).editCaption(eq(CHAT), eq(55L), contains("Решено на сайте"), isNull());
     }
 
     @Test
@@ -773,7 +851,7 @@ class ModerationQueueTest {
 
         queue.tick();
 
-        verify(client).editMarkup(CHAT, 55L, null);
+        verify(client, timeout(5000)).editMarkup(CHAT, 55L, null);
         verify(client, never()).editReview(anyLong(), anyLong(), any(), any(), anyString());
         verify(client, never()).editCaption(anyLong(), anyLong(), anyString(), any());
     }
@@ -1014,9 +1092,9 @@ class ModerationQueueTest {
         assertThat(active.getModerator().isPaused()).isFalse();
         assertThat(queue.confirmReduction(11, TG, 52).done()).isFalse();
         assertThat(queue.skip(11, TG, 42, null).done()).isFalse();
+        verify(client, timeout(5000)).deleteMessage(CHAT, 51);
         verify(client).deleteMessage(CHAT, 41);
         verify(client).deleteMessage(CHAT, 42);
-        verify(client).deleteMessage(CHAT, 51);
         verifyNoInteractions(applicationService);
         verify(assignments, timeout(2000)).findByStatus(Status.ACTIVE);
     }
@@ -1069,8 +1147,85 @@ class ModerationQueueTest {
         assertThat(moderator.getMissedInRow()).isZero();
         assertThat(moderator.getLastSeenAt()).isNotNull();
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
-        verify(client).tryEditMessage(eq(CHAT), eq(42L), text.capture());
+        verify(client, timeout(5000)).tryEditMessage(eq(CHAT), eq(42L), text.capture());
         assertThat(text.getValue()).endsWith("✅ <b>Принято</b>");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"approve", "reject", "reply", "reduce", "skip"})
+    @DisplayName("Следующий ролик и ответ на нажатие не ждут правки или удаления предыдущего сообщения")
+    void nextVideoDoesNotWaitForOldCard(String action) throws Exception {
+        Moderator moderator = moderator();
+        UUID id = UUID.randomUUID();
+        UUID next = UUID.randomUUID();
+        var old = assignment(moderator, id);
+        if ("reply".equals(action)) {
+            old.setInputPromptId(51L);
+            old.setAwaitingReason(true);
+        } else if ("reduce".equals(action)) {
+            old.setReductionReplyId(52L);
+            old.setPayoutReductionPercent(20);
+            old.setReason("Нет звука");
+        }
+        var status = "reject".equals(action) || "reply".equals(action)
+                ? ApplicationStatus.REJECTED : ApplicationStatus.APPROVED;
+        when(telegram.enabled()).thenReturn(true);
+        when(assignments.findById(11L)).thenReturn(Optional.of(old));
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, status)));
+        when(applications.getByIdForUpdate(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+        when(moderators.findByEnabledTrueOrderByUsername()).thenReturn(List.of(moderator));
+        when(moderators.findById(7L)).thenReturn(Optional.of(moderator));
+        when(assignments.lockNextApplication(eq(7L), any())).thenReturn(Optional.of(next));
+        when(applications.getById(next)).thenReturn(Optional.of(application(next, ApplicationStatus.PENDING)));
+        when(assignments.findFirstByApplicationIdAndVideoFileIdNotNullOrderByIdDesc(next))
+                .thenReturn(Optional.of(ModerationAssignment.builder().videoFileId("NEXT").build()));
+        var fresh = assignment(moderator, next);
+        fresh.setId(12L);
+        fresh.setMessageId(null);
+        when(assignments.saveAndFlush(any())).thenAnswer(inv -> {
+            ModerationAssignment saved = inv.getArgument(0);
+            saved.setId(12L);
+            return saved;
+        });
+        when(assignments.findById(12L)).thenReturn(Optional.of(fresh));
+        when(client.sendVideoById(eq(CHAT), eq("NEXT"), anyString(), any()))
+                .thenReturn(message("{\"message_id\":77}"));
+
+        var editing = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        if ("skip".equals(action)) {
+            doAnswer(inv -> {
+                editing.countDown();
+                resume.await();
+                return true;
+            }).when(client).deleteMessage(CHAT, 42L);
+        } else {
+            when(client.editCaption(eq(CHAT), eq(42L), anyString(), isNull())).thenAnswer(inv -> {
+                editing.countDown();
+                resume.await();
+                return true;
+            });
+        }
+
+        try (var callback = Executors.newSingleThreadExecutor()) {
+            var result = callback.submit(() -> switch (action) {
+                case "reject" -> queue.decide(11L, TG, ApplicationStatus.REJECTED, "Нет звука");
+                case "reply" -> queue.rejectReply(11L, TG, 51L, "Нет звука");
+                case "reduce" -> queue.confirmReduction(11L, TG, 52L);
+                case "skip" -> queue.skip(11L, TG, 42L, null);
+                default -> queue.decide(11L, TG, ApplicationStatus.APPROVED, null);
+            });
+            try {
+                assertThat(editing.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(result.get(5, TimeUnit.SECONDS).done()).isTrue();
+                assertThat(old.getStatus()).isEqualTo("skip".equals(action) ? Status.SKIPPED : Status.DECIDED);
+                verify(client, timeout(5000)).sendVideoById(eq(CHAT), eq("NEXT"), anyString(),
+                        eq(ModerationCard.decisionKeyboard(12L)));
+                verify(assignments).saveAndFlush(any());
+            } finally {
+                resume.countDown();
+            }
+        }
     }
 
     @Test
@@ -1089,7 +1244,7 @@ class ModerationQueueTest {
         assertThat(outcome.toast()).isEqualTo("Отклонено");
         assertThat(active.getReason()).isEqualTo("Нет интеграции");
         assertThat(active.isAwaitingReason()).isFalse();
-        verify(client).editCaption(eq(CHAT), eq(42L), contains("❌ <b>Отклонено</b>: Нет интеграции"), isNull());
+        verify(client, timeout(5000)).editCaption(eq(CHAT), eq(42L), contains("❌ <b>Отклонено</b>: Нет интеграции"), isNull());
         verify(client, never()).editMarkup(anyLong(), anyLong(), any());
     }
 

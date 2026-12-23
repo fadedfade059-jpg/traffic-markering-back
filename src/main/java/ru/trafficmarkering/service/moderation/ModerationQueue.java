@@ -33,12 +33,14 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Очередь модерации: «разгребание заявок». Каждый ролик на модерации (статус PENDING) отдаётся одному
@@ -52,6 +54,7 @@ public class ModerationQueue {
 
     /** Заявка взята, но так и не ушла в Telegram (например, сервер перезапустился) — освобождаем */
     private static final Duration UNSENT_TIMEOUT = Duration.ofMinutes(10);
+    private static final int SEND_THREADS = 3;
 
     private final ModerationProperties properties;
     private final ModerationTelegram telegram;
@@ -63,15 +66,22 @@ public class ModerationQueue {
     private final CampaignAccrualService accrual;
     private final FileStorage fileStorage;
     private final TransactionTemplate tx;
-    private final AtomicBoolean ticking = new AtomicBoolean();
-    /** Пока шёл обход, попросили раздать ещё раз (менеджер освободился) — обойдём сразу же */
-    private final AtomicBoolean again = new AtomicBoolean();
-    private final ThreadPoolExecutor senders = new ThreadPoolExecutor(3, 3, 60, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(200), r -> {
-        Thread thread = new Thread(r, "moderation-send");
-        thread.setDaemon(true);
-        return thread;
-    });
+    // В очереди только одинаковые сигналы полного обхода, без данных заявок. Если слот занят,
+    // следующий обход уже запланирован. После взятия сигнала слот свободен для нового обхода.
+    private final ThreadPoolExecutor dispatcher = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(1), Thread.ofPlatform().daemon().name("moderation-dispatch").factory(),
+            new ThreadPoolExecutor.DiscardPolicy());
+    private final ThreadPoolExecutor senders = new ThreadPoolExecutor(SEND_THREADS, SEND_THREADS, 60, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(200), Thread.ofPlatform().daemon().name("moderation-send-", 1).factory());
+    private final ThreadPoolExecutor recordings = new ThreadPoolExecutor(SEND_THREADS, SEND_THREADS, 60, TimeUnit.SECONDS,
+            new SynchronousQueue<>(), Thread.ofPlatform().daemon().name("moderation-stats-", 1).factory());
+    // Правка старых карточек не занимает отправителей. При перегрузке сохраняем синхронный путь.
+    private final ThreadPoolExecutor edits = new ThreadPoolExecutor(2, 2, 60, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(200), Thread.ofPlatform().daemon().name("moderation-edit-", 1).factory(),
+            new ThreadPoolExecutor.CallerRunsPolicy());
+    // Ограничено числом отправителей. После рестарта оставшиеся без отправителя назначения
+    // снова освобождаются по UNSENT_TIMEOUT, как и до изменения.
+    private final Set<Long> sending = ConcurrentHashMap.newKeySet();
 
     public ModerationQueue(ModerationProperties properties, ModerationTelegram telegram, ModerationVideoFetcher fetcher,
                            ModeratorRepository moderators, ModerationAssignmentRepository assignments,
@@ -91,7 +101,10 @@ public class ModerationQueue {
 
     @PreDestroy
     public void stop() {
+        dispatcher.shutdownNow();
         senders.shutdownNow();
+        recordings.shutdown();
+        edits.shutdown();
     }
 
     private TelegramClient client() {
@@ -110,15 +123,13 @@ public class ModerationQueue {
 
     @Scheduled(fixedDelayString = "${moderation.dispatch-rate-ms:15000}", initialDelayString = "${moderation.initial-delay-ms:30000}")
     public void scheduled() {
-        tick();
+        kick();
     }
 
     /** Раздать сейчас, не дожидаясь расписания: менеджер решил заявку или вернулся с паузы */
     public void kick() {
-        try {
-            senders.execute(this::tick);
-        } catch (RejectedExecutionException e) {
-            log.debug("Модерация: очередь отправки занята, раздача — по расписанию");
+        if (telegram.enabled()) {
+            dispatcher.execute(this::tick);
         }
     }
 
@@ -126,17 +137,10 @@ public class ModerationQueue {
         if (!telegram.enabled()) {
             return;
         }
-        if (!ticking.compareAndSet(false, true)) {
-            again.set(true);
-            return;
-        }
         try {
-            do {
-                again.set(false);
-                dispatch();
-            } while (again.get());
-        } finally {
-            ticking.set(false);
+            dispatch();
+        } catch (RuntimeException e) {
+            log.error("Модерация: ошибка обхода очереди", e);
         }
     }
 
@@ -186,7 +190,7 @@ public class ModerationQueue {
                         assignment.separateStatsMessageId(), note, application.map(this::card).orElse(null));
             }
             if (assignment.getMessageId() == null) {
-                if (assignment.getAssignedAt().plus(UNSENT_TIMEOUT).isBefore(now)) {
+                if (assignment.getAssignedAt().plus(UNSENT_TIMEOUT).isBefore(now) && !sending.contains(assignmentId)) {
                     assignment.close(Status.FAILED, now);
                 }
                 return null;
@@ -216,13 +220,22 @@ public class ModerationQueue {
         if (review == null || review.chatId() == null) {
             return;
         }
+        editAsync(() -> finishReview(review));
+    }
+
+    private void editAsync(Runnable action) {
+        edits.execute(() -> {
+            try {
+                action.run();
+            } catch (RuntimeException e) {
+                log.warn("Модерация: не удалось обновить закрытую карточку ({})", e.getClass().getSimpleName());
+            }
+        });
+    }
+
+    private void finishReview(Review review) {
         if (review.closedAs() == Status.EXPIRED || review.card() == null) {
-            if (review.sent() != null) {
-                client().deleteMessage(review.chatId(), review.sent().messageId());
-            }
-            if (review.separateStatsId() != null) {
-                client().deleteMessage(review.chatId(), review.separateStatsId());
-            }
+            deleteCard(review.chatId(), review.sent() == null ? null : review.sent().messageId(), review.separateStatsId());
             safeSend(review.chatId(), review.note());
         } else if (review.sent() != null) {
             closeCard(review.chatId(), review.sent(), review.card(), "ℹ️ Решено на сайте");
@@ -305,10 +318,21 @@ public class ModerationQueue {
     }
 
     void send(Claim claim) {
+        if (!sending.add(claim.assignmentId())) {
+            return;
+        }
+        try {
+            deliver(claim);
+        } finally {
+            sending.remove(claim.assignmentId());
+        }
+    }
+
+    private void deliver(Claim claim) {
         Sent sent;
         try {
             sent = new ModerationDelivery(client(), fetcher, claim, hold(),
-                    () -> assignments.deliveryCancelled(claim.assignmentId(), claim.chatId())).send();
+                    () -> assignments.deliveryCancelled(claim.assignmentId(), claim.chatId()), recordings).send();
             if (sent == null) {
                 return;
             }
@@ -435,7 +459,7 @@ public class ModerationQueue {
 
     /** Закрывает только назначение. Реальная заявка остаётся PENDING, адресный тест завершается. */
     public Outcome skip(long assignmentId, long telegramId, long messageId, Long reductionReplyId) {
-        record Skipped(ModerationAssignment assignment, Long prompt) {}
+        record Skipped(long card, Long separateStats, Long prompt, boolean trial) {}
         Skipped skipped;
         try {
             skipped = tx.execute(status -> {
@@ -457,7 +481,7 @@ public class ModerationQueue {
                 }
                 Long prompt = a.getInputPromptId();
                 a.close(Status.SKIPPED, now);
-                return new Skipped(a, prompt);
+                return new Skipped(a.getMessageId(), a.separateStatsMessageId(), prompt, a.isTrial());
             });
         } catch (OptimisticLockingFailureException e) {
             return Outcome.fail("Заявка изменилась. Проверьте последнее сообщение");
@@ -467,12 +491,14 @@ public class ModerationQueue {
         }
         kick();
         if (telegram.enabled()) {
-            removeMessages(skipped.assignment(), null);
-            if (skipped.prompt() != null) {
-                client().deleteMessage(telegramId, skipped.prompt());
-            }
+            editAsync(() -> {
+                deleteCard(telegramId, skipped.card(), skipped.separateStats());
+                if (skipped.prompt() != null) {
+                    client().deleteMessage(telegramId, skipped.prompt());
+                }
+            });
         }
-        return new Outcome(true, skipped.assignment().isTrial()
+        return new Outcome(true, skipped.trial()
                 ? "Тестовая заявка пропущена" : "Ролик возвращён в очередь без отказа");
     }
 
@@ -545,10 +571,10 @@ public class ModerationQueue {
         if (decided == null) {
             return Outcome.fail(replyId == null ? "Заявка уже закрыта" : "Подтверждение устарело");
         }
-        if (decided.sent() != null) {
-            closeCard(decided.chatId(), decided.sent(), decided.card(), decided.verdict());
-        }
         kick();
+        if (decided.sent() != null) {
+            editAsync(() -> closeCard(decided.chatId(), decided.sent(), decided.card(), decided.verdict()));
+        }
         return new Outcome(true, decision == ApplicationStatus.REJECTED ? "Отклонено"
                 : replyId != null ? "Принято со снижением" : "Принято");
     }
@@ -593,8 +619,8 @@ public class ModerationQueue {
             active.ifPresent(a -> a.close(Status.CANCELLED, Instant.now()));
             return active;
         });
-        released.ifPresent(assignment -> removeMessages(assignment, note));
         kick();
+        released.ifPresent(assignment -> removeMessages(assignment, note));
     }
 
     void removeMessages(ModerationAssignment assignment, String note) {
@@ -602,14 +628,18 @@ public class ModerationQueue {
         if (chatId == null) {
             return;
         }
-        if (assignment.getMessageId() != null) {
-            client().deleteMessage(chatId, assignment.getMessageId());
-        }
-        if (assignment.separateStatsMessageId() != null) {
-            client().deleteMessage(chatId, assignment.separateStatsMessageId());
-        }
+        deleteCard(chatId, assignment.getMessageId(), assignment.separateStatsMessageId());
         if (note != null) {
             safeSend(chatId, note);
+        }
+    }
+
+    private void deleteCard(long chatId, Long messageId, Long separateStatsId) {
+        if (messageId != null) {
+            client().deleteMessage(chatId, messageId);
+        }
+        if (separateStatsId != null) {
+            client().deleteMessage(chatId, separateStatsId);
         }
     }
 

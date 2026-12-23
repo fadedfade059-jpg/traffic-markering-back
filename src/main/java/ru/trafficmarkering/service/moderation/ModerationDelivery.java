@@ -14,7 +14,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /** Одна карточка на заявку. Резервный формат пробуем только после однозначного отказа Telegram. */
 @Slf4j
@@ -48,40 +54,64 @@ final class ModerationDelivery {
     private final Claim claim;
     private final Duration hold;
     private final BooleanSupplier cancelled;
+    private final Executor recordings;
     private final Object keyboard;
     private final List<Path> temporary = new ArrayList<>(2);
+    private long videoNanos;
+    private long recordingNanos;
+    private long telegramNanos;
 
     ModerationDelivery(TelegramClient client, ModerationVideoFetcher fetcher, Claim claim, Duration hold,
-                       BooleanSupplier cancelled) {
+                       BooleanSupplier cancelled, Executor recordings) {
         this.client = client;
         this.fetcher = fetcher;
         this.claim = claim;
         this.hold = hold;
         this.cancelled = cancelled;
+        this.recordings = recordings;
         this.keyboard = ModerationCard.decisionKeyboard(claim.assignmentId());
     }
 
     Sent send() {
+        long start = System.nanoTime();
+        boolean parallel = false;
         try {
-            if (cancelled.getAsBoolean()) {
+            if (stopped()) {
                 return null;
             }
-            RichVideo video = load(Media.VIDEO, claim.fileId());
-            if (cancelled.getAsBoolean()) {
+            var pendingRecording = startRecording();
+            parallel = pendingRecording != null;
+            RichVideo video;
+            RichVideo recording = null;
+            try {
+                video = load(Media.VIDEO, claim.fileId());
+            } finally {
+                // Даже при ошибке ролика дожидаемся записи. Отмена Future могла бы потерять
+                // уже скачанный файл. Список для уборки меняет только поток отправителя.
+                if (pendingRecording != null) {
+                    recording = remember(pendingRecording.join());
+                }
+            }
+            if (stopped()) {
                 return null;
             }
-            RichVideo recording = load(Media.RECORDING, claim.statsFileId());
+            if (pendingRecording == null) {
+                recording = load(Media.RECORDING, claim.statsFileId());
+            }
             for (int attempt = 0; video != null && recording != null; attempt++) {
                 try {
                     return pair(video, recording);
                 } catch (TelegramException e) {
                     checkRejection(e);
-                    if (attempt > 0 || e.getCode() != 400 || cancelled.getAsBoolean()) {
+                    if (attempt > 0 || e.getCode() != 400 || stopped()) {
                         break;
                     }
                     // Telegram не уточняет, какой file_id устарел. Если источник недоступен,
                     // второй файл всё ещё можно отправить в паре с его сохранённым file_id.
                     RichVideo newVideo = video.fileId() == null ? null : load(Media.VIDEO, null);
+                    if (stopped()) {
+                        return null;
+                    }
                     RichVideo newRecording = recording.fileId() == null ? null : load(Media.RECORDING, null);
                     if (newVideo == null && newRecording == null) {
                         break;
@@ -99,14 +129,42 @@ final class ModerationDelivery {
             if (sent == null) {
                 sent = single(recording, Media.RECORDING);
             }
-            if (sent != null || cancelled.getAsBoolean()) {
+            if (sent != null || stopped()) {
                 return sent;
             }
             Instant deadline = Instant.now().plus(hold);
-            JsonNode text = client.sendMessage(claim.chatId(), caption(Media.LINKS, deadline), keyboard, null);
+            JsonNode text = telegram(() -> client.sendMessage(claim.chatId(), caption(Media.LINKS, deadline), keyboard, null));
             return new Sent(text.required("message_id").asLong(), Media.LINKS, null, null, deadline);
         } finally {
-            temporary.forEach(fetcher::cleanup);
+            for (Path path : temporary) {
+                try {
+                    fetcher.cleanup(path);
+                } catch (RuntimeException e) {
+                    // Сбой уборки не должен отменять учёт уже отправленной карточки или уборку второго файла.
+                    log.warn("Модерация: не удалось убрать временный файл");
+                }
+            }
+            log.info("Модерация: время карточки, мс: видео={}, запись={}, Telegram={}, всего={}, параллельно={}",
+                    TimeUnit.NANOSECONDS.toMillis(videoNanos), TimeUnit.NANOSECONDS.toMillis(recordingNanos),
+                    TimeUnit.NANOSECONDS.toMillis(telegramNanos), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start),
+                    parallel);
+        }
+    }
+
+    private boolean stopped() {
+        return Thread.currentThread().isInterrupted() || cancelled.getAsBoolean();
+    }
+
+    private CompletableFuture<Optional<Path>> startRecording() {
+        if (claim.fileId() != null || claim.statsFileId() != null || claim.statsUrl() == null
+                || claim.statsUrl().isBlank() || claim.videoUrl() == null || claim.videoUrl().isBlank()) {
+            return null;
+        }
+        try {
+            // Выделенный пул без очереди. Скачивание с площадки остаётся в потоке отправителя.
+            return CompletableFuture.supplyAsync(() -> download(Media.RECORDING), recordings);
+        } catch (RejectedExecutionException busy) {
+            return null; // оба файла подготовит сам отправитель, как раньше
         }
     }
 
@@ -117,41 +175,66 @@ final class ModerationDelivery {
         if (kind == Media.RECORDING && claim.statsUrl() == null) {
             return null;
         }
-        var file = kind == Media.VIDEO
-                ? fetcher.fetch(claim.platform(), claim.videoUrl())
-                : fetcher.download(claim.statsUrl(), filename(kind));
+        return remember(download(kind));
+    }
+
+    private Optional<Path> download(Media kind) {
+        long start = System.nanoTime();
+        try {
+            return kind == Media.VIDEO
+                    ? fetcher.fetch(claim.platform(), claim.videoUrl())
+                    : fetcher.download(claim.statsUrl(), filename(kind));
+        } finally {
+            if (kind == Media.VIDEO) {
+                videoNanos += System.nanoTime() - start;
+            } else {
+                recordingNanos += System.nanoTime() - start;
+            }
+        }
+    }
+
+    private RichVideo remember(Optional<Path> file) {
         return file.map(path -> {
             temporary.add(path);
             return new RichVideo(null, path);
         }).orElse(null);
     }
 
+    private <T> T telegram(Supplier<T> request) {
+        long start = System.nanoTime();
+        try {
+            return request.get();
+        } finally {
+            telegramNanos += System.nanoTime() - start;
+        }
+    }
+
     private Sent pair(RichVideo video, RichVideo recording) {
-        if (cancelled.getAsBoolean()) {
+        if (stopped()) {
             return null;
         }
         Instant deadline = Instant.now().plus(hold);
-        var sent = client.sendReview(claim.chatId(), video, recording, caption(Media.BOTH, deadline), keyboard);
+        var sent = telegram(() -> client.sendReview(claim.chatId(), video, recording, caption(Media.BOTH, deadline), keyboard));
         return new Sent(sent.messageId(), Media.BOTH, sent.videoFileId(), sent.statsFileId(), deadline);
     }
 
     private Sent single(RichVideo source, Media kind) {
-        if (source == null || cancelled.getAsBoolean()) {
+        if (source == null || stopped()) {
             return null;
         }
         Instant deadline = Instant.now().plus(hold);
         String caption = caption(kind, deadline);
         try {
-            JsonNode sent = source.fileId() != null
+            JsonNode sent = telegram(() -> source.fileId() != null
                     ? client.sendVideoById(claim.chatId(), source.fileId(), caption, keyboard)
-                    : client.sendVideo(claim.chatId(), source.file(), filename(kind), caption, keyboard, null);
+                    : client.sendVideo(claim.chatId(), source.file(), filename(kind), caption, keyboard, null));
             String fileId = sent.path("video").path("file_id").asText(
                     sent.path("document").path("file_id").asText(source.fileId()));
             return new Sent(sent.required("message_id").asLong(), kind, kind.hasVideo() ? fileId : null,
                     kind.hasRecording() ? fileId : null, deadline);
         } catch (TelegramException e) {
             checkRejection(e);
-            return source.fileId() != null && e.getCode() == 400 ? single(load(kind, null), kind) : null;
+            return source.fileId() != null && e.getCode() == 400 && !stopped() ? single(load(kind, null), kind) : null;
         }
     }
 
@@ -168,7 +251,6 @@ final class ModerationDelivery {
         if (error.getCode() != 400 && error.getCode() != 404 && error.getCode() != 413) {
             throw error;
         }
-        log.info("Модерация: Telegram отклонил вложения заявки {} ({}), пробуем другой формат",
-                claim.assignmentId(), error.getCode());
+        log.info("Модерация: Telegram отклонил вложения ({}), пробуем другой формат", error.getCode());
     }
 }
