@@ -44,17 +44,19 @@ public class DigestRepository {
 
     public DigestStatusDTO status(long owner, String botUsername) {
         return jdbc.sql("""
-                select id, recipient, expires_at from moderation_digest d
+                select id, recipient, confirmed_at, expires_at, report_day, attempts, retry_at
+                from moderation_digest d
                 where user_id = ? and (confirmed_at is not null or expires_at > now()) and
                 """ + ELIGIBLE).param(owner).query((rs, i) -> {
             String label = rs.getString("recipient");
-            Timestamp until = rs.getTimestamp("expires_at");
-            if (until == null) {
-                return new DigestStatusDTO(botUsername, label, null, null, null);
+            if (rs.getTimestamp("confirmed_at") != null) {
+                Timestamp retry = rs.getTimestamp("retry_at");
+                return DigestStatusDTO.active(botUsername, label, rs.getObject("report_day", LocalDate.class),
+                        rs.getInt("attempts"), retry == null ? null : retry.toInstant());
             }
             UUID pendingId = label == null ? null : rs.getObject("id", UUID.class);
-            return new DigestStatusDTO(botUsername, null, label, pendingId, until.toInstant());
-        }).optional().orElseGet(() -> new DigestStatusDTO(botUsername, null, null, null, null));
+            return DigestStatusDTO.inactive(botUsername, label, pendingId, rs.getTimestamp("expires_at").toInstant());
+        }).optional().orElseGet(() -> DigestStatusDTO.inactive(botUsername, null, null, null));
     }
 
     public boolean invite(long owner, byte[] hash, Instant expiresAt) {
