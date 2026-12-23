@@ -42,6 +42,8 @@ import static org.mockito.Mockito.when;
 @Timeout(15)
 class ModerationDeliveryTest {
     private static final String VIDEO_URL = "https://example.invalid/video";
+    private static final String PUBLIC_VIDEO = "https://www.tiktok.com/@demo/video/112233445566778899";
+    private static final ModerationVideoFetcher.Candidate KEY = new ModerationVideoFetcher.Candidate("DEMO", PUBLIC_VIDEO);
     private static final String RECORDING_URL = "https://example.invalid/recording";
     private static final Path VIDEO = Path.of("video.mp4");
     private static final Path RECORDING = Path.of("recording.mp4");
@@ -58,11 +60,74 @@ class ModerationDeliveryTest {
     }
 
     private ModerationDelivery delivery(String videoId, String recordingId, Executor executor) {
-        var card = new ModerationCard.Data("DEMO", "Демо", null, "Пример", "TikTok", VIDEO_URL,
-                null, null, null, 0, "stats.mp4", null, 0, false, null, false);
+        return delivery(videoId, recordingId, executor, VIDEO_URL, false);
+    }
+
+    private ModerationDelivery delivery(String videoId, String recordingId, Executor executor, String url, boolean trial) {
+        var card = new ModerationCard.Data("DEMO", "Демо", null, "Пример", "TikTok", url,
+                null, null, null, 0, "stats.mp4", null, 0, false, null, trial);
         var claim = new Claim(10L, 20L, ZoneOffset.UTC, card, Platform.TIKTOK,
-                VIDEO_URL, videoId, RECORDING_URL, recordingId);
+                url, videoId, RECORDING_URL, recordingId);
         return new ModerationDelivery(client, fetcher, claim, Duration.ofMinutes(30), cancelled::get, executor);
+    }
+
+    @Test
+    void preparedPublicVideoJoinsTheRecordingWithoutAnotherDownload() {
+        when(fetcher.prepared(KEY)).thenReturn(Optional.of(Optional.of(VIDEO)));
+        when(fetcher.download(RECORDING_URL, "DEMO-stats.mp4")).thenReturn(Optional.of(RECORDING));
+        when(client.sendReview(eq(20L), eq(new RichVideo(null, VIDEO)), eq(new RichVideo(null, RECORDING)),
+                anyString(), any())).thenReturn(ACCEPTED);
+        assertThat(delivery(null, null, pool, PUBLIC_VIDEO, false).send().media()).isEqualTo(ModerationCard.Media.BOTH);
+        verify(fetcher).prepared(KEY);
+        verify(fetcher).download(RECORDING_URL, "DEMO-stats.mp4");
+        verify(fetcher).cleanup(VIDEO);
+        verify(fetcher).cleanup(RECORDING);
+        verifyNoMoreInteractions(fetcher);
+    }
+
+    @Test
+    void failedPreparationAllowsOneFallbackOnlyAfterClaim() {
+        when(fetcher.prepared(KEY)).thenReturn(Optional.of(Optional.empty()));
+        when(fetcher.afterPreparationFailed(KEY)).thenReturn(Optional.of(VIDEO));
+        when(client.sendReview(eq(20L), eq(new RichVideo(null, VIDEO)), eq(new RichVideo("s", null)),
+                anyString(), any())).thenReturn(ACCEPTED);
+        assertThat(delivery(null, "s", NO_BACKGROUND_WORK, PUBLIC_VIDEO, false).send().messageId()).isEqualTo(50L);
+        verify(fetcher).prepared(KEY);
+        verify(fetcher).afterPreparationFailed(KEY);
+        verify(fetcher).cleanup(VIDEO);
+        verifyNoMoreInteractions(fetcher);
+    }
+
+    @Test
+    void withdrawalWhileWaitingPreventsProviderCallAndTelegram() {
+        when(fetcher.prepared(KEY)).thenAnswer(call -> {
+            cancelled.set(true);
+            return Optional.of(Optional.empty());
+        });
+        assertThat(delivery(null, "s", NO_BACKGROUND_WORK, PUBLIC_VIDEO, false).send()).isNull();
+        verify(fetcher).prepared(KEY);
+        verifyNoMoreInteractions(fetcher);
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void trialNeverConsumesARealPreparation() {
+        when(fetcher.fetch(Platform.TIKTOK, PUBLIC_VIDEO)).thenReturn(Optional.of(VIDEO));
+        when(client.sendReview(eq(20L), eq(new RichVideo(null, VIDEO)), eq(new RichVideo("s", null)),
+                anyString(), any())).thenReturn(ACCEPTED);
+        assertThat(delivery(null, "s", NO_BACKGROUND_WORK, PUBLIC_VIDEO, true).send().messageId()).isEqualTo(50L);
+        verify(fetcher).fetch(Platform.TIKTOK, PUBLIC_VIDEO);
+        verify(fetcher).cleanup(VIDEO);
+        verifyNoMoreInteractions(fetcher);
+    }
+
+    @Test
+    void onlyDirectPublicTikTokVideosAreCandidates() {
+        assertThat(KEY.eligible()).isTrue();
+        assertThat(new ModerationVideoFetcher.Candidate("A", PUBLIC_VIDEO + "?ref=demo").eligible()).isTrue();
+        assertThat(new ModerationVideoFetcher.Candidate("A", VIDEO_URL).eligible()).isFalse();
+        assertThat(new ModerationVideoFetcher.Candidate("A", "https://www.tiktok.com/@demo").eligible()).isFalse();
+        assertThat(new ModerationVideoFetcher.Candidate("", PUBLIC_VIDEO).eligible()).isFalse();
     }
 
     private void bothFilesAvailable() {

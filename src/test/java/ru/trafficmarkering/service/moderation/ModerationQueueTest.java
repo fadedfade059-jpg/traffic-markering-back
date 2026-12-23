@@ -48,6 +48,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
@@ -634,7 +636,8 @@ class ModerationQueueTest {
         assertThat(active.getWithVideo()).isTrue();
         assertThat(active.getVideoFileId()).isEqualTo("FILE-1");
         assertThat(active.getExpiresAt()).isCloseTo(Instant.now().plus(Duration.ofMinutes(30)), within(1, java.time.temporal.ChronoUnit.MINUTES));
-        verifyNoInteractions(fetcher);
+        verify(fetcher).prepareNext(any());
+        verifyNoMoreInteractions(fetcher);
     }
 
     private ModerationQueue.Claim claimWithStats(String statsFileId) {
@@ -650,6 +653,67 @@ class ModerationQueueTest {
         active.setMessageId(null);
         when(assignments.findById(11L)).thenReturn(Optional.of(active));
         return active;
+    }
+
+    @Test
+    @DisplayName("Кандидата выбирает только фоновая задача после сохранения карточки, с повторной проверкой доступности")
+    void prefetchChecksAvailabilityWhenWorkerRuns() {
+        var active = waitingForDelivery();
+        var job = new AtomicReference<Supplier<Optional<ModerationVideoFetcher.Candidate>>>();
+        when(client.sendVideoById(eq(CHAT), eq("FILE"), anyString(), any()))
+                .thenReturn(message("{\"message_id\":55}"));
+        doAnswer(inv -> {
+            assertThat(active.getMessageId()).isEqualTo(55L);
+            job.set(inv.getArgument(0));
+            return null;
+        }).when(fetcher).prepareNext(any());
+
+        queue.send(claim("FILE"));
+
+        verify(fetcher).prepareNext(any());
+        verifyNoMoreInteractions(fetcher);
+        verifyNoInteractions(moderators);
+        active.getModerator().setPaused(true);
+        when(moderators.findByTelegramId(CHAT)).thenReturn(Optional.of(active.getModerator()));
+        assertThat(job.get().get()).isEmpty();
+        verify(assignments, never()).peekNextVideo(anyLong(), anyLong(), anyLong(), any(), any());
+        verify(assignments, never()).lockNextApplication(anyLong(), any());
+        verify(assignments, never()).saveAndFlush(any());
+    }
+
+    @Test
+    @DisplayName("Ошибка постановки подготовки не отменяет доставленную карточку")
+    void prefetchFailureCannotInvalidateSentCard() {
+        var active = waitingForDelivery();
+        when(client.sendVideoById(eq(CHAT), eq("FILE"), anyString(), any()))
+                .thenReturn(message("{\"message_id\":55}"));
+        doAnswer(inv -> { throw new IllegalStateException("Нет свободного слота"); })
+                .when(fetcher).prepareNext(any());
+
+        queue.send(claim("FILE"));
+
+        assertThat(active.getMessageId()).isEqualTo(55L);
+        assertThat(active.getStatus()).isEqualTo(Status.ACTIVE);
+        verify(fetcher).prepareNext(any());
+        verifyNoMoreInteractions(fetcher);
+        verify(client, never()).deleteMessage(anyLong(), anyLong());
+    }
+
+    @Test
+    @DisplayName("Адресный тест не инициирует подготовку настоящего ролика")
+    void trialDoesNotPrepareRealVideo() {
+        var active = waitingForDelivery();
+        active.setApplicationId(null);
+        active.setTrial(new ModerationTrial(null, "Без оффера", null, null,
+                "https://www.tiktok.com/@test/video/1", Platform.TIKTOK, null, 1000L, 100L, 100L));
+        when(client.sendVideoById(eq(CHAT), eq("FILE"), anyString(), any()))
+                .thenReturn(message("{\"message_id\":55}"));
+
+        queue.send(new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, ModerationCard.Data.trial(active, null),
+                active.getTrial().platform(), active.getTrial().videoUrl(), "FILE", null, null));
+
+        assertThat(active.getMessageId()).isEqualTo(55L);
+        verifyNoInteractions(fetcher);
     }
 
     @Test
@@ -697,7 +761,8 @@ class ModerationQueueTest {
 
         assertThat(active.getStatus()).isEqualTo(Status.EXPIRED);
         verify(client, timeout(5000)).deleteMessage(CHAT, 55L);
-        verifyNoInteractions(fetcher);
+        verify(fetcher).prepareNext(any());
+        verifyNoMoreInteractions(fetcher);
     }
 
     @Test
@@ -759,7 +824,8 @@ class ModerationQueueTest {
         assertThat(active.getMessageId()).isEqualTo(55L);
         assertThat(active.getStatsMessageId()).isNull();
         assertThat(active.getVideoFileId()).isEqualTo("FILE-1");
-        verifyNoInteractions(fetcher);
+        verify(fetcher).prepareNext(any());
+        verifyNoMoreInteractions(fetcher);
     }
 
     @Test
@@ -1016,6 +1082,7 @@ class ModerationQueueTest {
 
         assertThat(cancelled.getMessageId()).isNull();
         verify(client).deleteMessage(CHAT, 59L);
+        verify(fetcher, never()).prepareNext(any());
     }
 
     @Test
@@ -1027,6 +1094,7 @@ class ModerationQueueTest {
         queue.send(claim(null));
 
         verify(client).deleteMessage(CHAT, 60L);
+        verify(fetcher, never()).prepareNext(any());
     }
 
     // ───────── решения менеджера ─────────

@@ -2,6 +2,7 @@ package ru.trafficmarkering.service.moderation;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.extern.slf4j.Slf4j;
+import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.moderation.ModerationAssignment;
 import ru.trafficmarkering.service.moderation.ModerationCard.Media;
 import ru.trafficmarkering.service.moderation.ModerationQueue.Claim;
@@ -181,6 +182,15 @@ final class ModerationDelivery {
     private Optional<Path> download(Media kind) {
         long start = System.nanoTime();
         try {
+            if (kind == Media.VIDEO && claim.platform() == Platform.TIKTOK && !claim.card().trial()) {
+                var key = new ModerationVideoFetcher.Candidate(claim.card().publicId(), claim.videoUrl());
+                if (key.eligible()) {
+                    var prepared = fetcher.prepared(key);
+                    if (prepared.isPresent()) {
+                        return prepared.get().or(() -> stopped() ? Optional.empty() : fetcher.afterPreparationFailed(key));
+                    }
+                }
+            }
             return kind == Media.VIDEO
                     ? fetcher.fetch(claim.platform(), claim.videoUrl())
                     : fetcher.download(claim.statsUrl(), filename(kind));
