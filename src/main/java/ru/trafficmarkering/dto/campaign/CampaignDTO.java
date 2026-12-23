@@ -65,7 +65,9 @@ public record CampaignDTO(
         @JsonInclude(JsonInclude.Include.NON_NULL)
         @Schema(description = "Версия для подтверждения передачи в кабинете") Long version,
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        @Schema(description = "Часть лимита, которую нельзя вернуть в кошелёк, в центах") Long transferredBudgetKopecks
+        @Schema(description = "Часть лимита, которую нельзя вернуть в кошелёк, в центах") Long transferredBudgetKopecks,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(description = "Была передача с историей, даже если лимит равен нулю") Boolean handedOff
 ) {
     /**
      * Агрегаты (счётчик откликов и сумма просмотров) считает сервис запросом к БД —
@@ -131,7 +133,7 @@ public record CampaignDTO(
                 totalViews,
                 campaign.getCreatedAt() != null ? campaign.getCreatedAt().toString() : null,
                 campaign.getUpdatedAt() != null ? campaign.getUpdatedAt().toString() : null,
-                campaign.getVersion(), campaign.getTransferredBudgetKopecks());
+                campaign.getVersion(), campaign.getTransferredBudgetKopecks(), campaign.isHandedOff());
     }
 
     /** Для публичной страницы: ссылку и промокод креатор получает, когда берёт оффер в работу. */
@@ -143,7 +145,7 @@ public record CampaignDTO(
                 acceptingApplications, materials, paymentModel, paymentModelDescription, null, null, promoBenefit,
                 linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, offersLink, offersPromo,
                 placementRetentionDays, maxRewardPerVideoKopecks, customerId, customerName, customerCompany,
-                applicationsCount, totalViews, createdAt, updatedAt, null, null);
+                applicationsCount, totalViews, createdAt, updatedAt, null, null, null);
     }
 
     /**
@@ -161,7 +163,7 @@ public record CampaignDTO(
                 acceptingApplications, guestMaterials, paymentModel, paymentModelDescription, null, null, promoBenefit,
                 linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, offersLink, offersPromo,
                 placementRetentionDays, maxRewardPerVideoKopecks, null, null, customerCompany,
-                null, null, createdAt, updatedAt, null, null);
+                null, null, createdAt, updatedAt, null, null, null);
     }
 
     /** Короткая форма: заказчик берётся из самого объявления (нужна открытая транзакция). */

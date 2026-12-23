@@ -169,7 +169,16 @@ class CampaignManager implements GetterCampaign, SaverCampaign, CampaignDeleter 
 
     @Override
     public Campaign saveHandoff(Campaign campaign, long previousOwnerId, long actorId, int applicationsCount) {
-        Campaign saved = campaignRepo.saveAndFlush(campaign);
+        try {
+            Campaign saved = campaignRepo.saveAndFlush(campaign);
+            recordHandoff(saved, previousOwnerId, actorId, applicationsCount);
+            return saved;
+        } catch (Exception e) {
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    private void recordHandoff(Campaign saved, long previousOwnerId, long actorId, int applicationsCount) {
         entityManager.createNativeQuery("""
                 insert into campaign_handoff (campaign_id, campaign_version, actor_id, previous_owner_id,
                     recipient_id, budget_kopecks, spent_kopecks, applications_count, status)
@@ -185,7 +194,6 @@ class CampaignManager implements GetterCampaign, SaverCampaign, CampaignDeleter 
                 .setParameter("count", applicationsCount)
                 .setParameter("status", saved.getStatus().name())
                 .executeUpdate();
-        return saved;
     }
 
     @Override

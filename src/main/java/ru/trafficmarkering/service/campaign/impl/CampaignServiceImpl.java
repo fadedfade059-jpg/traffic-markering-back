@@ -209,7 +209,8 @@ class CampaignServiceImpl implements CampaignService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Кампания изменилась. Откройте её заново и проверьте владельца, сумму и отклики.");
         }
-        if (campaign.getStatus() == CampaignStatus.DRAFT || (works.isEmpty() && budget == 0)) {
+        if (campaign.getStatus() == CampaignStatus.DRAFT
+                || (works.isEmpty() && budget == 0 && !campaign.isHandedOff())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Для черновика или пустой кампании используйте обычную передачу");
         }
@@ -232,6 +233,7 @@ class CampaignServiceImpl implements CampaignService {
 
         // Резерв уже создан. Смена владельца не меняет ни лимит, ни расход, ни условия работ.
         // При повторной передаче защищаем весь текущий лимит вместе с последующими пополнениями.
+        campaign.setHandedOff(true);
         campaign.setTransferredBudgetKopecks(budget);
         campaign.setCustomer(recipient);
         Campaign saved = saverCampaign.saveHandoff(campaign, ownerId, actor.getId(), works.size());
@@ -264,7 +266,7 @@ class CampaignServiceImpl implements CampaignService {
         if (owner != null && owner.getId().equals(recipient.getId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Объявление уже принадлежит этому заказчику");
         }
-        if (campaign.getTransferredBudgetKopecks() > 0 || campaign.getSpentKopecks() > 0
+        if (campaign.isHandedOff() || campaign.getSpentKopecks() > 0
                 || getterApplication.countByCampaignId(campaign.getId()) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Есть отклики или переданный бюджет. Используйте передачу с сохранением истории");
@@ -529,9 +531,9 @@ class CampaignServiceImpl implements CampaignService {
     }
 
     private void deleteReleasingBudget(Campaign campaign) {
-        if (campaign.getTransferredBudgetKopecks() > 0) {
+        if (campaign.isHandedOff()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Кампанию с переданным бюджетом нельзя удалить. Её можно завершить.");
+                    "Кампанию с историей передачи нельзя удалить. Её можно завершить.");
         }
         walletService.releaseBeforeDelete(campaign);
         campaignDeleter.deleteById(campaign.getId());

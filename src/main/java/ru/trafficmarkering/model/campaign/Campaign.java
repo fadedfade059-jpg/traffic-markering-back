@@ -100,6 +100,10 @@ public class Campaign {
     @Column(name = "transferred_budget_kopecks", nullable = false)
     private long transferredBudgetKopecks;
 
+    /** Журнал передачи сохраняется и при нулевом лимите после отзыва последней работы. */
+    @Column(name = "handed_off", nullable = false)
+    private boolean handedOff;
+
     @Column(name = "min_video_seconds")
     private Integer minVideoSeconds;
 

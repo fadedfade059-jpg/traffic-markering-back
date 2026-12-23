@@ -155,6 +155,29 @@ class CampaignHandoffBusinessTest extends CreatorFlowSupport {
         assertThat(wallet(recipient).required("balanceKopecks").asLong()).isZero();
     }
 
+    @Test
+    void transferJournalSurvivesWithdrawalOfLastWorkAtZeroLimit() {
+        Actor owner = fundedCustomer(LIMIT);
+        Actor recipient = newCustomer();
+        Actor creator = newCreator();
+        UUID id = launchCampaign(owner, Map.of("budgetKopecks", LIMIT));
+        UUID work = takeOffer(creator, id);
+        edit(owner, id, 0L).andExpect(status().isOk());
+        JsonNode before = card(owner.token(), id);
+        assertThat(before.required("handedOff").asBoolean()).isFalse();
+        assertThat(before.required("budgetKopecks").asLong()).isZero();
+        postAs(superAdmin(), confirmation(before, recipient), HANDOFF, id).andExpect(status().isOk());
+        deleteAs(creator.token(), "/api/applications/{id}", work).andExpect(status().isNoContent());
+        JsonNode current = card(recipient.token(), id);
+        assertThat(current.required("handedOff").asBoolean()).isTrue();
+        assertThat(current.required("applicationsCount").asInt()).isZero();
+        deleteAs(recipient.token(), CARD, id).andExpect(status().isConflict());
+        postAs(superAdmin(), Map.of("userId", owner.id()), OLD, id).andExpect(status().isConflict());
+        postAs(superAdmin(), confirmation(current, owner), HANDOFF, id).andExpect(status().isOk());
+        assertThat(longColumn("select count(*) from campaign_handoff where campaign_id=?", id)).isEqualTo(2);
+        assertThat(wallet(recipient).required("balanceKopecks").asLong()).isZero();
+    }
+
     private void addHistory(UUID campaign, long creator) {
         var batch = new ArrayList<Object[]>();
         for (int i = 0; i < 80; ++i) {

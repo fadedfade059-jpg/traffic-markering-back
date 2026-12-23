@@ -1,10 +1,12 @@
 -- Переданный лимит остаётся внутри объявления. На свободный баланс нового владельца
 -- можно вернуть только его последующее увеличение сверх этого лимита.
 ALTER TABLE campaign
+    ADD COLUMN handed_off boolean NOT NULL DEFAULT false,
     ADD COLUMN transferred_budget_kopecks bigint NOT NULL DEFAULT 0,
     ADD CONSTRAINT ck_campaign_transferred_budget CHECK (
         transferred_budget_kopecks >= 0
-        AND (transferred_budget_kopecks = 0 OR transferred_budget_kopecks <= coalesce(budget_kopecks, 0))
+        AND (transferred_budget_kopecks = 0 OR
+             (handed_off AND transferred_budget_kopecks <= coalesce(budget_kopecks, 0)))
     );
 
 -- Проводки остаются у исходных плательщиков. Здесь фиксируется только смена владельца.
