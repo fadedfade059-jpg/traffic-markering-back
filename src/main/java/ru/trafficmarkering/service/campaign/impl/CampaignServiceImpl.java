@@ -9,6 +9,7 @@ import ru.trafficmarkering.config.CampaignProperties;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
 import ru.trafficmarkering.dto.campaign.CampaignCreateUpdateRequestDTO;
 import ru.trafficmarkering.dto.campaign.CampaignDTO;
+import ru.trafficmarkering.dto.campaign.CampaignHandoffRequestDTO;
 import ru.trafficmarkering.dto.campaign.CampaignMaterialDTO;
 import ru.trafficmarkering.dto.campaign.CampaignMaterialRequestDTO;
 import ru.trafficmarkering.dto.campaign.CampaignStatusUpdateRequestDTO;
@@ -193,6 +194,57 @@ class CampaignServiceImpl implements CampaignService {
 
     @Override
     @Transactional
+    public CampaignDTO handoff(UUID id, CampaignHandoffRequestDTO request) {
+        User actor = currentUserService.require(Role.SUPER_ADMIN);
+        Campaign campaign = getterCampaign.getByIdForUpdate(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Кампания не найдена"));
+        Long ownerId = campaign.getCustomer().getId();
+        long budget = budgetOf(campaign);
+        List<Application> works = getterApplication.getByCampaignIdOrderByCreatedAt(id);
+        if (!ownerId.equals(request.expectedOwnerId())
+                || !Objects.equals(campaign.getVersion(), request.expectedVersion())
+                || budget != request.expectedBudgetKopecks()
+                || !Objects.equals(campaign.getSpentKopecks(), request.expectedSpentKopecks())
+                || works.size() != request.expectedApplicationsCount()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Кампания изменилась. Откройте её заново и проверьте владельца, сумму и отклики.");
+        }
+        if (campaign.getStatus() == CampaignStatus.DRAFT || (works.isEmpty() && budget == 0)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Для черновика или пустой кампании используйте обычную передачу");
+        }
+        if (campaign.getBudgetKopecks() == null || campaign.getSpentKopecks() > budget) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Перед передачей требуется сверка бюджета");
+        }
+        if (ownerId.equals(request.userId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Кампания уже у этого заказчика");
+        }
+        User recipient = userRepository.findForHandoff(request.userId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Заказчик не найден"));
+        if (recipient.getRole() != Role.CUSTOMER) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Для передачи с историей выберите пользователя с ролью «Заказчик»");
+        }
+        if (works.stream().anyMatch(work -> recipient.getId().equals(work.getCreator().getId()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Получатель уже участвовал в этой кампании как креатор");
+        }
+
+        // Резерв уже создан. Смена владельца не меняет ни лимит, ни расход, ни условия работ.
+        // При повторной передаче защищаем весь текущий лимит вместе с последующими пополнениями.
+        campaign.setTransferredBudgetKopecks(budget);
+        campaign.setCustomer(recipient);
+        Campaign saved = saverCampaign.saveHandoff(campaign, ownerId, actor.getId(), works.size());
+        userNotifier.notify(recipient, "Вам передали кампанию с историей",
+                "Кампания «" + saved.displayTitle() + "» теперь ваша. Лимит " + MoneyUtil.formatRubles(budget)
+                        + ", остаток " + MoneyUtil.formatRubles(saved.remainingKopecks())
+                        + ". Баланс кошелька не изменился.",
+                "Открыть кампанию", "/app/campaigns/" + saved.getId());
+        return toDTO(saved, customerProfile(recipient), works);
+    }
+
+    @Override
+    @Transactional
     public CampaignDTO transfer(UUID id, CampaignTransferRequestDTO request) {
         currentUserService.require(Role.SUPER_ADMIN);
         // FOR UPDATE: ждём идущие отклики (FOR SHARE) и не пускаем новые до коммита — иначе проверка «нет
@@ -212,10 +264,10 @@ class CampaignServiceImpl implements CampaignService {
         if (owner != null && owner.getId().equals(recipient.getId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Объявление уже принадлежит этому заказчику");
         }
-        if (getterApplication.countByCampaignId(campaign.getId()) > 0) {
+        if (campaign.getTransferredBudgetKopecks() > 0 || campaign.getSpentKopecks() > 0
+                || getterApplication.countByCampaignId(campaign.getId()) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "По объявлению уже есть отклики — начисления креаторам идут из кошелька нынешнего владельца, "
-                            + "поэтому передать его нельзя");
+                    "Есть отклики или переданный бюджет. Используйте передачу с сохранением истории");
         }
         long budget = request.budgetKopecks() != null ? request.budgetKopecks() : 0L;
         if (budget > 0 && campaign.getStatus() == CampaignStatus.COMPLETED) {
@@ -225,7 +277,7 @@ class CampaignServiceImpl implements CampaignService {
         // Всё в одной транзакции: бюджет возвращается в кошелёк прежнего владельца (RELEASE), объявление
         // переходит получателю, и бюджет резервируется уже из его кошелька (ALLOCATION). Не хватит денег у
         // получателя или объявление не готово к запуску — откатывается всё, объявление остаётся как было.
-        // Так бюджет объявления всегда = ALLOCATION − RELEASE в кошельке нынешнего владельца
+        // Этот путь доступен только без ранее переданного резерва.
         if (budgetOf(campaign) > 0) {
             walletService.reallocate(campaign, budgetOf(campaign), 0L);
             campaign.setBudgetKopecks(0L);
@@ -298,7 +350,10 @@ class CampaignServiceImpl implements CampaignService {
      * по одобренным откликам всё равно негде взять, кроме как из самих откликов.
      */
     private CampaignDTO toDTO(Campaign campaign, CustomerProfile customerProfile) {
-        List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
+        return toDTO(campaign, customerProfile, getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()));
+    }
+
+    private CampaignDTO toDTO(Campaign campaign, CustomerProfile customerProfile, List<Application> applications) {
         long totalViews = applications.stream()
                 .filter(Application::isAccruable)
                 .mapToLong(application -> application.getViews() != null ? application.getViews() : 0L)
@@ -474,6 +529,10 @@ class CampaignServiceImpl implements CampaignService {
     }
 
     private void deleteReleasingBudget(Campaign campaign) {
+        if (campaign.getTransferredBudgetKopecks() > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Кампанию с переданным бюджетом нельзя удалить. Её можно завершить.");
+        }
         walletService.releaseBeforeDelete(campaign);
         campaignDeleter.deleteById(campaign.getId());
     }
@@ -603,6 +662,11 @@ class CampaignServiceImpl implements CampaignService {
     private void requireBudgetCoversSpent(Campaign campaign, Long budgetKopecks) {
         long spent = campaign.getSpentKopecks() != null ? campaign.getSpentKopecks() : 0L;
         long budget = budgetKopecks != null ? budgetKopecks : 0L;
+        if (budget < campaign.getTransferredBudgetKopecks()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Бюджет нельзя уменьшить ниже переданного лимита "
+                            + MoneyUtil.formatRubles(campaign.getTransferredBudgetKopecks()));
+        }
         if (budget < spent) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Бюджет нельзя опустить ниже уже начисленного креаторам: " + MoneyUtil.formatRubles(spent));

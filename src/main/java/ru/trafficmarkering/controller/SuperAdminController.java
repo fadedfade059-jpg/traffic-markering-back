@@ -26,6 +26,7 @@ import ru.trafficmarkering.dto.admin.AssignRoleRequestDTO;
 import ru.trafficmarkering.dto.admin.PlatformDashboardDTO;
 import ru.trafficmarkering.dto.admin.PlatformSeriesDTO;
 import ru.trafficmarkering.dto.campaign.CampaignDTO;
+import ru.trafficmarkering.dto.campaign.CampaignHandoffRequestDTO;
 import ru.trafficmarkering.dto.campaign.CampaignTransferRequestDTO;
 import ru.trafficmarkering.dto.wallet.AdminCreditRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
@@ -87,6 +88,13 @@ public class SuperAdminController {
     public ResponseEntity<CampaignDTO> transferCampaign(@PathVariable("id") UUID id,
                                                         @Valid @RequestBody CampaignTransferRequestDTO request) {
         return ResponseEntity.ok(campaignService.transfer(id, request));
+    }
+
+    /** Передача с сохранением лимита и истории. Отдельный маршрут исключает старый сценарий возврата. */
+    @PostMapping("/campaigns/{id}/transfer-with-history")
+    public ResponseEntity<CampaignDTO> handoffCampaign(@PathVariable("id") UUID id,
+                                                       @Valid @RequestBody CampaignHandoffRequestDTO request) {
+        return ResponseEntity.ok(campaignService.handoff(id, request));
     }
 
     @GetMapping("/notifications/reach")

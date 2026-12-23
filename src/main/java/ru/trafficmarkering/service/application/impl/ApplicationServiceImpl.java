@@ -212,7 +212,9 @@ class ApplicationServiceImpl implements ApplicationService {
     public ApplicationDTO updateStatus(UUID id, ApplicationStatusUpdateRequestDTO request) {
         User customer = currentUserService.require(Role.CUSTOMER);
         Application application = requireApplication(id);
-        Campaign campaign = application.getCampaign();
+        // Решение может менять резерв. Проверяем владельца уже после параллельной передачи.
+        Campaign campaign = getterCampaign.getByIdForUpdate(application.getCampaign().getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Кампания не найдена"));
         if (isForeign(campaign.getCustomer().getId(), customer)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Отклик оставлен на чужое объявление");
         }
@@ -319,6 +321,9 @@ class ApplicationServiceImpl implements ApplicationService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Отозвать можно только отклик на рассмотрении");
         }
+        // Состав работ при передаче должен учитывать и отзыв заявки, и её создание.
+        getterCampaign.getByIdForShare(application.getCampaign().getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Кампания не найдена"));
         // Пересчёт не нужен: по неодобренному отклику начислений нет
         applicationDeleter.deleteById(id);
     }

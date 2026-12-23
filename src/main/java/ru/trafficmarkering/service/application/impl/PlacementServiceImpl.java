@@ -275,7 +275,9 @@ class PlacementServiceImpl implements PlacementService {
     public ApplicationDTO decide(UUID applicationId, PlacementKind kind, PlacementDecisionRequestDTO request) {
         User moderator = currentUserService.require();
         Application application = requireApplication(applicationId);
-        Campaign campaign = requireSnapshotCampaign(application);
+        Campaign campaign = getterCampaign.getByIdForUpdate(application.getCampaign().getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Кампания не найдена"));
+        requireSnapshotCampaign(application);
         boolean owner = campaign.getCustomer() != null && Objects.equals(campaign.getCustomer().getId(), moderator.getId());
         if (!owner && !moderator.getRole().isAdmin()) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Решать по надбавкам может заказчик объявления или модератор");
@@ -333,6 +335,14 @@ class PlacementServiceImpl implements PlacementService {
                     "Профиль проверяли меньше минуты назад — подождите немного");
         }
         PlacementCheck check = profileLinkChecker.check(application);
+        // Не держим блокировку во время внешнего запроса. Перед записью сверяем права ещё раз.
+        if (!ownCreator && !user.getRole().isAdmin()) {
+            Campaign current = getterCampaign.getByIdForShare(campaign.getId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Кампания не найдена"));
+            if (!Objects.equals(current.getCustomer().getId(), user.getId())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Владелец кампании изменился");
+            }
+        }
         // Автопроверка только помогает: найденная ссылка снимает ожидание, но отказ модератора не отменяет
         if (check == PlacementCheck.FOUND && link.state() == PlacementState.PENDING) {
             link.decide(PlacementState.VERIFIED, "Подтверждено автоматически: ссылка найдена в профиле", null,

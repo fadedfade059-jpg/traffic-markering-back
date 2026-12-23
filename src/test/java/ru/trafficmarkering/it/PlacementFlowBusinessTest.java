@@ -309,6 +309,41 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    void superAdminHandsOwnCampaignToCustomerWithoutChangingSnapshotOrBonus() {
+        String boss = superAdmin();
+        Actor owner = new Actor(boss, idOf(boss), SUPER_ADMIN_EMAIL);
+        Actor recipient = newCustomer();
+        postAs(boss, Map.of("amountKopecks", 100_000L, "txId", "it-handoff-" + UUID.randomUUID()),
+                "/api/superadmin/users/{id}/wallet-credit", owner.id()).andExpect(status().isCreated());
+        UUID campaign = launchSnapshotCampaign(owner, Map.of("budgetKopecks", 100_000L));
+        Actor author = newCreator();
+        connectAccount(author, "YOUTUBE_SHORTS", null);
+        UUID id = UUID.fromString(postAs(author.token(), Map.of("campaignId", campaign, "withPromo", true),
+                "/api/applications").andExpect(status().isCreated()).json().required("id").asText());
+        long snapshot = quote(author, id, 3_050L, null);
+        postAs(author.token(), submitBody(snapshot, false, true), "/api/applications/{id}/submit", id)
+                .andExpect(status().isOk());
+        decide(owner, id, "APPROVED", null).andExpect(status().isOk());
+        var originalWork = jdbc.queryForMap("select * from application where id=?", id);
+        long ownerBalance = longColumn("select balance_kopecks from wallet where user_id=?", owner.id());
+        JsonNode card = getAs(boss, "/api/campaigns/{id}", campaign).andExpect(status().isOk()).json();
+        assertThat(card.required("spentKopecks").asLong()).isEqualTo(39_000L);
+        postAs(boss, Map.of("userId", recipient.id(), "expectedOwnerId", owner.id(),
+                        "expectedVersion", card.required("version").asLong(), "expectedApplicationsCount", 1,
+                        "expectedBudgetKopecks", 100_000L, "expectedSpentKopecks", 39_000L),
+                "/api/superadmin/campaigns/{id}/transfer-with-history", campaign)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.remainingKopecks").value(61_000));
+        assertThat(jdbc.queryForMap("select * from application where id=?", id)).isEqualTo(originalWork);
+        assertThat(longColumn("select balance_kopecks from wallet where user_id=?", owner.id())).isEqualTo(ownerBalance);
+        assertThat(longColumn("select balance_kopecks from wallet where user_id=?", recipient.id())).isZero();
+        patchAs(recipient.token(), Map.of("decision", "VERIFIED"),
+                "/api/applications/{id}/placements/promo/decision", id).andExpect(status().isOk())
+                .andExpect(jsonPath("$.placement.promo.state").value("VERIFIED"));
+        assertThat(accrued(id)).isEqualTo(39_000);
+    }
+
     // Подменяем только внешнюю площадку. Условия и идентификатор снимка формирует настоящий расчёт.
     private long quote(Actor creator, UUID id, long views, String topic) {
         when(quotedShortsProvider.platform()).thenReturn(Platform.YOUTUBE_SHORTS);
