@@ -420,7 +420,8 @@ class ModerationBusinessTest extends BusinessTest {
         long telegramId = uniqueTelegramId();
         long moderatorId = linkedModerator(username, telegramId);
         UUID application = pendingApplication("Кампания для гонки");
-        long assignment = activeAssignment(application, moderatorId, null);
+        // Устаревшую кнопку нажимает настоящий получатель. Назначение без чата проверяется отдельно.
+        long assignment = activeAssignment(application, moderatorId, telegramId);
 
         // админ успел одобрить на сайте
         patchAs(staff(Role.ADMIN), Map.of("status", "APPROVED"), "/api/admin/moderation/applications/{id}", application)
@@ -438,6 +439,23 @@ class ModerationBusinessTest extends BusinessTest {
         // заявка в боте не закрылась решением — её снимет диспетчер
         assertThat(assignmentStatus(assignment)).isEqualTo("ACTIVE");
         jdbc.update("update moderation_assignment set status = 'CANCELLED', closed_at = now() where id = ?", assignment);
+    }
+
+    @Test
+    void missingRecipientCannotDecideOrRequestRevision() {
+        long chat = uniqueTelegramId();
+        long manager = linkedModerator(uniqueUsername(), chat);
+        UUID app = pendingApplication("Заявка без чата");
+        long assignment = activeAssignment(app, manager, null);
+        try {
+            assertThat(queue.decide(assignment, chat, ApplicationStatus.APPROVED, null).done()).isFalse();
+            assertThat(queue.requestRevision(assignment, chat, 52, "Новая запись").done()).isFalse();
+            assertThat(assignmentStatus(assignment)).isEqualTo("ACTIVE");
+            assertThat(jdbc.queryForObject("select status from application where id=?", String.class, app))
+                    .isEqualTo("PENDING");
+        } finally {
+            jdbc.update("update moderation_assignment set status='CANCELLED', closed_at=now() where id=?", assignment);
+        }
     }
 
     @Test

@@ -11,10 +11,13 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.dto.application.ApplicationCreateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
+import ru.trafficmarkering.dto.application.ApplicationRevisionRequestDTO;
+import ru.trafficmarkering.dto.application.ApplicationRevisionUploadRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationVideoRequestDTO;
 import ru.trafficmarkering.dto.application.ViewSnapshotDTO;
 import ru.trafficmarkering.dto.application.ViewsUpdateRequestDTO;
+import ru.trafficmarkering.dto.file.PresignUploadResponseDTO;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
@@ -90,6 +93,7 @@ class ApplicationServiceImpl implements ApplicationService {
     private final ViewsSyncService viewsSyncService;
     private final TopgiftRegistry topgiftRegistry;
     private final FraudProperties fraudProperties;
+    private final ApplicationRevisions revisions;
 
     @Override
     @Transactional
@@ -181,6 +185,64 @@ class ApplicationServiceImpl implements ApplicationService {
     }
 
     @Override
+    @Transactional
+    public void requestRevision(UUID id, String reason) {
+        String text = reason == null ? "" : reason.strip();
+        if (text.isBlank() || text.length() > 300 || text.indexOf(0) >= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите, что исправить в записи, до 300 символов");
+        }
+        Application application = lockedApplication(id);
+        if (application.getStatus() != ApplicationStatus.PENDING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Отклик уже не ждёт проверки");
+        }
+        requireNoRevision(application);
+        revisions.request(application, text);
+        notifications.revisionRequested(application);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PresignUploadResponseDTO presignRevision(UUID id, ApplicationRevisionUploadRequestDTO request) {
+        User creator = currentUserService.require(Role.CREATOR);
+        Application application = requireApplication(id);
+        requireOwnRevision(application, creator, request.revisionCount());
+        return revisions.presign(application, request.contentType());
+    }
+
+    @Override
+    @Transactional
+    public ApplicationDTO submitRevision(UUID id, ApplicationRevisionRequestDTO request) {
+        User creator = currentUserService.require(Role.CREATOR);
+        Application application = lockedApplication(id);
+        requireOwnRevision(application, creator, request.revisionCount());
+        revisions.submit(application, request.statsRecordingKey());
+        // В отличие от первой подачи здесь нет замера, смены статуса или пересчёта бюджета.
+        return toDto(application).forCreator();
+    }
+
+    private Application lockedApplication(UUID id) {
+        return getterApplication.getByIdForUpdate(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Отклик не найден"));
+    }
+
+    private static void requireOwnRevision(Application application, User creator, Integer round) {
+        // Даже служебная роль с правами креатора не может заменить чужое доказательство.
+        if (!Objects.equals(application.getCreator().getId(), creator.getId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Это чужой отклик");
+        }
+        if (application.getStatus() != ApplicationStatus.PENDING || application.getRevisionRequestedAt() == null
+                || !Objects.equals(round, application.getRevisionCount())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Доработка уже закрыта или изменилась. Обновите заявку");
+        }
+    }
+
+    private static void requireNoRevision(Application application) {
+        if (application.getRevisionRequestedAt() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Дождитесь новой записи статистики от креатора");
+        }
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public List<ApplicationDTO> getMyApplications() {
         User creator = currentUserService.require(Role.CREATOR);
@@ -226,6 +288,8 @@ class ApplicationServiceImpl implements ApplicationService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Креатор ещё не приложил ролик");
         }
 
+        requireNoRevision(application);
+        requireCurrentRecording(application, request);
         decide(application, request, customer);
         return toDto(requireApplication(id));
     }
@@ -234,7 +298,9 @@ class ApplicationServiceImpl implements ApplicationService {
     @Transactional(readOnly = true)
     public List<ApplicationDTO> getModerationQueue() {
         currentUserService.require(Role.ADMIN);
-        return toDtoList(getterApplication.getAwaitingModeration());
+        return toDtoList(getterApplication.getAwaitingModeration().stream()
+                .filter(application -> application.getRevisionRequestedAt() == null)
+                .toList());
     }
 
     @Override
@@ -242,7 +308,7 @@ class ApplicationServiceImpl implements ApplicationService {
     public ApplicationDTO moderate(UUID id, ApplicationStatusUpdateRequestDTO request) {
         User manager = currentUserService.require(Role.ADMIN);
         Application application = requirePending(id, request.getStatus());
-
+        requireCurrentRecording(application, request);
         decide(application, request, manager);
         return toDto(requireApplication(id));
     }
@@ -270,6 +336,15 @@ class ApplicationServiceImpl implements ApplicationService {
         decide(application, new ApplicationStatusUpdateRequestDTO(ApplicationStatus.APPROVED, null), null);
     }
 
+    private static void requireCurrentRecording(Application application, ApplicationStatusUpdateRequestDTO request) {
+        // Ранее открытая вкладка могла пережить полный цикл запроса и замены записи.
+        // У исходных работ старый клиент не передаёт поле. Бот сверяет версию назначения отдельно.
+        if (application.getStatus() == ApplicationStatus.PENDING
+                && application.getRevisionCount() != Objects.requireNonNullElse(request.getRevisionCount(), 0)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Запись статистики изменилась. Обновите карточку и проверьте новую запись");
+        }
+    }
+
     private Application requirePending(UUID id, ApplicationStatus status) {
         Application application = requireApplication(id);
         if (!MODERATION_DECISIONS.contains(status)) {
@@ -280,6 +355,7 @@ class ApplicationServiceImpl implements ApplicationService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Отклик уже не ждёт модерации: " + application.getStatus().getDescription().toLowerCase());
         }
+        requireNoRevision(application);
         return application;
     }
 
@@ -502,7 +578,7 @@ class ApplicationServiceImpl implements ApplicationService {
 
         return applications.stream()
                 .map(application -> placementDtos.attach(
-                        ApplicationDTO.from(application, profiles.get(application.getCreator().getId())), application))
+                        ApplicationDTO.withRevisionReason(application, profiles.get(application.getCreator().getId())), application))
                 .toList();
     }
 

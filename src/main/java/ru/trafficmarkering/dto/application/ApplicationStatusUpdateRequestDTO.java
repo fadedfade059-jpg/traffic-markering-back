@@ -24,4 +24,11 @@ public class ApplicationStatusUpdateRequestDTO {
     @Size(max = 2000, message = "Причина отказа не длиннее 2000 символов")
     @Schema(description = "Причина отказа: обязательна для REJECTED, её видит креатор", example = "Ролик не по брифу")
     private String reason;
+
+    @Schema(description = "Версия записи из открытой карточки. Обязательна после доработки при решении на сайте")
+    private Integer revisionCount;
+
+    public ApplicationStatusUpdateRequestDTO(ApplicationStatus status, String reason) {
+        this(status, reason, null);
+    }
 }

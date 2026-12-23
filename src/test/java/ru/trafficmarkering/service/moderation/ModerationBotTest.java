@@ -45,6 +45,7 @@ class ModerationBotTest {
     private final TelegramClient client = mock(TelegramClient.class);
     private final ModerationQueue queue = mock(ModerationQueue.class);
     private final ModeratorRoster roster = mock(ModeratorRoster.class);
+    private final ModerationSessions sessions = mock(ModerationSessions.class);
     private final ModerationProperties properties = new ModerationProperties();
     private ModerationBot bot;
     private Moderator moderator;
@@ -52,7 +53,8 @@ class ModerationBotTest {
     @BeforeEach
     void setUp() {
         when(telegram.client()).thenReturn(client);
-        bot = new ModerationBot(telegram, queue, roster, properties, mock(ModerationDigest.class), mock(PayoutBot.class));
+        when(sessions.status(7L)).thenReturn(new ModerationSessions.Progress(false, 0, 0, 0));
+        bot = new ModerationBot(telegram, queue, roster, properties, mock(ModerationDigest.class), mock(PayoutBot.class), sessions);
         moderator = Moderator.builder().id(7L).username("ivan_moder").telegramId(TG).chatId(CHAT)
                 .utcOffset("+00:00").workFrom(0).workTo(0).build();
         when(roster.access(eq(TG), any(), any(), anyLong())).thenAnswer(inv -> Optional.of(moderator));
@@ -278,6 +280,86 @@ class ModerationBotTest {
                 "chat", Map.of("id", CHAT, "type", "private"), "from", Map.of("id", TG),
                 "reply_to_message", Map.of("message_id", 51, "text", "Напишите причину отказа.\nЗаявка №11"),
                 "text", text)));
+    }
+
+    @Test
+    void revisionCommandCanOpenTheMenuOnAnAlreadyDeliveredCard() {
+        when(queue.currentRevisionCard(7L, TG)).thenReturn(Optional.of(new ModerationQueue.RevisionCard(11L, 47L)));
+        bot.handle(text("/revision"));
+        verify(client).editMarkup(TG, 47L, ModerationCard.revisionKeyboard(11L));
+        assertThat(lastReply()).contains("Выберите причину");
+        verify(queue, never()).requestRevision(anyLong(), anyLong(), anyLong(), any());
+    }
+
+    @Test
+    void sessionMenuStartsOnePassShowsProgressAndDoesNotResumeAPausedManager() {
+        moderator.setPaused(true);
+        bot.handle(text("/session"));
+        assertThat(lastReply()).contains("обычная очередь", "паузе", "/on");
+        verify(client).sendMessage(eq(TG), anyString(), eq(Map.of("inline_keyboard", List.of(List.of(
+                TelegramClient.button("Начать проход", "sess:start:0"))))), isNull());
+        when(sessions.start(7L, 0L)).thenReturn(new ModerationSessions.Progress(true, 5, 5, 61));
+        bot.handle(button("sess:start:0"));
+        assertThat(lastEdit()).contains("Осталось 5 из 5", "паузе", "коллеги");
+        verify(queue).kick();
+        verify(roster, never()).update(anyLong(), any());
+        assertThat(moderator.isPaused()).isTrue();
+    }
+
+    @Test
+    void finishedPassOffersRestartAndCanBeLeftWithoutDecidingAnything() {
+        when(sessions.status(7L)).thenReturn(new ModerationSessions.Progress(true, 0, 12, 72));
+        bot.handle(text("/session"));
+        assertThat(lastReply()).contains("Осталось 0 из 12", "Проход завершён");
+        when(sessions.finish(7L, 72L)).thenReturn(new ModerationSessions.Progress(false, 0, 0, 0));
+        bot.handle(button("sess:finish:72"));
+        assertThat(lastEdit()).contains("обычная очередь");
+        verify(queue).kick();
+        org.mockito.Mockito.verifyNoMoreInteractions(queue);
+    }
+
+    @Test
+    void revisionMenuPreviewsTheActualTextAndUsesTheCurrentPromptForConfirmation() {
+        assertThat(ModerationCard.decisionKeyboard(11).toString()).contains("На доработку", "rev:11");
+        assertThat(ModerationCard.decisionKeyboard(11, true).toString()).doesNotContain("rev:");
+        when(queue.openRevision(11L, TG, MSG)).thenReturn(true);
+        bot.handle(button("rev:11"));
+        verify(client).editMarkup(CHAT, MSG, ModerationCard.revisionKeyboard(11));
+        when(queue.ownsActive(11L, TG)).thenReturn(true);
+        String reason = ModerationCard.REVISION_REASONS.get(2);
+        when(client.sendMessage(eq(CHAT), contains(reason), eq(ModerationCard.revisionConfirm(11)), eq(MSG)))
+                .thenReturn(json("{\"message_id\":51}"));
+        when(queue.beginRevision(11, TG, MSG, 51, reason)).thenReturn(true);
+        bot.handle(button("rvp:11:2"));
+        verify(queue).beginRevision(11, TG, MSG, 51, reason);
+        verify(queue, never()).requestRevision(anyLong(), anyLong(), anyLong(), any());
+        when(queue.requestRevision(11, TG, 51, null)).thenReturn(new ModerationQueue.Outcome(true, "На доработке"));
+        JsonNode confirm = button("rvs:11");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) confirm.at("/callback_query/message")).put("message_id", 51);
+        bot.handle(confirm);
+        verify(queue).requestRevision(11, TG, 51, null);
+        verify(client).answerCallback("cb-1", "На доработке");
+    }
+
+    @Test
+    void customRevisionUsesExactPromptAndRejectsOversizeText() {
+        when(queue.ownsActive(11L, TG)).thenReturn(true);
+        var prompt = ArgumentCaptor.forClass(String.class);
+        when(client.sendMessage(eq(CHAT), prompt.capture(), any(), eq(MSG))).thenReturn(json("{\"message_id\":51}"));
+        when(queue.beginRevision(11, TG, MSG, 51, null)).thenReturn(true);
+        bot.handle(button("rvt:11"));
+        String note = prompt.getValue();
+        assertThat(note).contains("Доработка статистики", "300");
+        var reply = rejectionReply("А".repeat(301));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) reply.at("/message/reply_to_message")).put("text", note);
+        bot.handle(reply);
+        verify(queue, never()).requestRevision(anyLong(), anyLong(), anyLong(), any());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) reply.at("/message")).put("text", "Покажите географию");
+        when(queue.requestRevision(11, TG, 51, "Покажите географию"))
+                .thenReturn(new ModerationQueue.Outcome(true, "Возвращено"));
+        bot.handle(reply);
+        verify(queue).requestRevision(11, TG, 51, "Покажите географию");
+        verify(queue, never()).rejectReply(anyLong(), anyLong(), anyLong(), any());
     }
 
     @Test

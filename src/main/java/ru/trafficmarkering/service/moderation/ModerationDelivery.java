@@ -70,7 +70,7 @@ final class ModerationDelivery {
         this.hold = hold;
         this.cancelled = cancelled;
         this.recordings = recordings;
-        this.keyboard = ModerationCard.decisionKeyboard(claim.assignmentId());
+        this.keyboard = ModerationCard.decisionKeyboard(claim.assignmentId(), claim.card().trial());
     }
 
     Sent send() {

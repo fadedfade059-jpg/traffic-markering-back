@@ -71,8 +71,20 @@ public class Application {
     private String videoKey;
 
     /** Запись экрана со статистикой ролика из /api/files/stats-recording/presign: менеджер сверяет просмотры и гео */
+    @ToString.Exclude
     @Column(name = "stats_recording_key", length = 512)
     private String statsRecordingKey;
+
+    /** Остаётся PENDING. Запрошена только другая запись статистики, условия работы уже зафиксированы. */
+    @Column(name = "revision_requested_at")
+    private Instant revisionRequestedAt;
+
+    @ToString.Exclude
+    @Column(name = "revision_reason", length = 300)
+    private String revisionReason;
+
+    @Column(name = "revision_count", nullable = false)
+    private int revisionCount;
 
     @Column(name = "comment", columnDefinition = "TEXT")
     private String comment;

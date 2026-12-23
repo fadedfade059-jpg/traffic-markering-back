@@ -7,6 +7,7 @@ import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.ModerationProperties;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
@@ -21,6 +22,7 @@ import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.repository.ModeratorRepository;
 import ru.trafficmarkering.service.application.ApplicationService;
+import ru.trafficmarkering.service.application.ApplicationRevisionSubmitted;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.util.PayoutCalculator;
 import ru.trafficmarkering.service.moderation.ModerationDelivery.Sent;
@@ -66,6 +68,7 @@ public class ModerationQueue {
     private final CampaignAccrualService accrual;
     private final FileStorage fileStorage;
     private final TransactionTemplate tx;
+    private final ModerationSessions sessions;
     // В очереди только одинаковые сигналы полного обхода, без данных заявок. Если слот занят,
     // следующий обход уже запланирован. После взятия сигнала слот свободен для нового обхода.
     private final ThreadPoolExecutor dispatcher = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
@@ -86,7 +89,9 @@ public class ModerationQueue {
     public ModerationQueue(ModerationProperties properties, ModerationTelegram telegram, ModerationVideoFetcher fetcher,
                            ModeratorRepository moderators, ModerationAssignmentRepository assignments,
                            GetterApplication applications, ApplicationService applicationService,
-                           CampaignAccrualService accrual, FileStorage fileStorage, TransactionTemplate tx) {
+                           CampaignAccrualService accrual, FileStorage fileStorage, TransactionTemplate tx,
+                           ModerationSessions sessions) {
+        this.sessions = sessions;
         this.properties = properties;
         this.telegram = telegram;
         this.fetcher = fetcher;
@@ -126,6 +131,11 @@ public class ModerationQueue {
         kick();
     }
 
+    @TransactionalEventListener
+    public void onRevisionSubmitted(ApplicationRevisionSubmitted event) {
+        kick();
+    }
+
     /** Раздать сейчас, не дожидаясь расписания: менеджер решил заявку или вернулся с паузы */
     public void kick() {
         if (telegram.enabled()) {
@@ -158,7 +168,14 @@ public class ModerationQueue {
                 continue;
             }
             try {
-                claim(moderator.getId(), now).ifPresent(this::sendAsync);
+                var next = claim(moderator.getId(), now);
+                if (next.isPresent()) {
+                    sendAsync(next.get());
+                } else if (sessions.markFinished(moderator.getId())) {
+                    long chat = moderator.getChatId();
+                    editAsync(() -> safeSend(chat, "✅ Проход завершён. Осталось 0.\n"
+                            + "Откройте /session для нового прохода или возврата к обычной очереди."));
+                }
             } catch (DataIntegrityViolationException e) {
                 // параллельный диспетчер успел первым — следующий заход разберётся
                 log.debug("Модерация: гонка при раздаче менеджеру {}", moderator.getUsername());
@@ -182,7 +199,7 @@ public class ModerationQueue {
             Moderator moderator = assignment.getModerator();
             Optional<Application> application = assignment.getApplicationId() == null
                     ? Optional.empty() : applications.getById(assignment.getApplicationId());
-            if (!assignment.isTrial() && (application.isEmpty() || application.get().getStatus() != ApplicationStatus.PENDING)) {
+            if (!assignment.isTrial() && application.filter(app -> matchesVersion(app, assignment)).isEmpty()) {
                 assignment.close(Status.CANCELLED, now);
                 String note = application.isEmpty() ? "🗑 Креатор отозвал ролик — заявка снята."
                         : "ℹ️ Ролик уже решили на сайте — заявка снята.";
@@ -249,6 +266,7 @@ public class ModerationQueue {
 
     Optional<Claim> claim(Long moderatorId, Instant now) {
         return tx.execute(status -> {
+            sessions.lockModerator(moderatorId);
             Moderator moderator = moderators.findById(moderatorId).orElse(null);
             if (moderator == null || !moderator.available(now)) {
                 return Optional.<Claim>empty();
@@ -258,11 +276,15 @@ public class ModerationQueue {
                 return Optional.<Claim>empty();
             }
             Application application = applications.getById(next.get()).orElseThrow();
+            if (application.getStatus() != ApplicationStatus.PENDING || application.getRevisionRequestedAt() != null) {
+                return Optional.empty();
+            }
             String fileId = assignments.findFirstByApplicationIdAndVideoFileIdNotNullOrderByIdDesc(application.getId())
                     .map(ModerationAssignment::getVideoFileId).orElse(null);
             ModerationAssignment assignment = assignments.saveAndFlush(ModerationAssignment.builder()
                     .applicationId(application.getId())
                     .applicationPublicId(application.getPublicId())
+                    .revisionCount(application.getRevisionCount())
                     .moderator(moderator)
                     .status(Status.ACTIVE)
                     .chatId(moderator.getChatId())
@@ -271,10 +293,11 @@ public class ModerationQueue {
                     .build());
             String statsKey = application.getStatsRecordingKey();
             String statsFileId = statsKey == null ? null
-                    : assignments.findFirstByApplicationIdAndStatsFileIdNotNullOrderByIdDesc(application.getId())
+                    : assignments.findFirstByApplicationIdAndRevisionCountAndStatsFileIdNotNullOrderByIdDesc(
+                            application.getId(), application.getRevisionCount())
                     .map(ModerationAssignment::getStatsFileId).orElse(null);
             return Optional.of(new Claim(assignment.getId(), moderator.getChatId(), moderator.offset(),
-                    card(application), application.getPlatform(), application.getVideoUrl(), fileId,
+                    card(application, sessions.status(moderatorId).label()), application.getPlatform(), application.getVideoUrl(), fileId,
                     statsKey == null ? null : fileStorage.presignedUrl(statsKey), statsFileId));
         });
     }
@@ -295,11 +318,15 @@ public class ModerationQueue {
     }
 
     private ModerationCard.Data card(Application application) {
+        return card(application, "");
+    }
+
+    private ModerationCard.Data card(Application application, String progress) {
         long payout = application.getStatus() == ApplicationStatus.PENDING
                 ? accrual.previewApproval(application) : application.accrued();
         var history = assignments.creatorHistory(application.getCreator().getId(), application.getId());
         return ModerationCard.Data.of(application, payout, history == null ? null : new ModerationCard.History(
-                history.getApproved(), history.getRejected(), history.getReduced()));
+                history.getApproved(), history.getRejected(), history.getReduced()), progress);
     }
 
     void sendAsync(Claim claim) {
@@ -419,6 +446,118 @@ public class ModerationQueue {
         return beginInput(assignmentId, telegramId, promptId, true);
     }
 
+    private static boolean matchesVersion(Application app, ModerationAssignment a) {
+        return app.getStatus() == ApplicationStatus.PENDING && app.getRevisionRequestedAt() == null
+                && a.getRevisionCount() == app.getRevisionCount();
+    }
+
+    private ModerationAssignment revisable(long id, long telegramId) {
+        var a = ownActive(id, telegramId);
+        return a != null && !a.isTrial() && a.getMessageId() != null
+                && Objects.equals(a.getChatId(), telegramId) && a.getModerator().hasPrivateChat() ? a : null;
+    }
+
+    boolean trial(long id, long telegramId) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            var a = ownActive(id, telegramId);
+            return a != null && a.isTrial();
+        }));
+    }
+
+    boolean openRevision(long id, long telegramId, long cardId) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            var a = revisable(id, telegramId);
+            if (a == null || a.getMessageId() != cardId) {
+                return false;
+            }
+            a.resetInput();
+            return true;
+        }));
+    }
+
+    record RevisionCard(long assignmentId, long messageId) {}
+
+    /** Команда работает и для уже доставленных карточек со старым набором кнопок. */
+    Optional<RevisionCard> currentRevisionCard(long moderatorId, long chat) {
+        return tx.execute(status -> assignments.findFirstByModeratorIdAndStatus(moderatorId, Status.ACTIVE)
+                .filter(a -> a.getMessageId() != null && !a.isTrial() && Objects.equals(a.getChatId(), chat))
+                .filter(a -> openRevision(a.getId(), chat, a.getMessageId()))
+                .map(a -> new RevisionCard(a.getId(), a.getMessageId())));
+    }
+
+    // У текстового запроса нет готовой причины. Кнопка подтверждения подходит только к своему превью.
+    boolean beginRevision(long id, long telegramId, long cardId, long promptId, String reason) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            var a = revisable(id, telegramId);
+            if (a == null || a.getMessageId() != cardId || promptId <= cardId
+                    || (a.getInputPromptId() != null && a.getInputPromptId() >= promptId)) {
+                return false;
+            }
+            a.resetInput();
+            a.setAwaitingRevision(true);
+            a.setInputPromptId(promptId);
+            a.setReason(reason);
+            return true;
+        }));
+    }
+
+    boolean cancelRevision(long id, long telegramId, long promptId) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            var a = revisable(id, telegramId);
+            if (a == null || !a.isAwaitingRevision() || !Objects.equals(a.getInputPromptId(), promptId)) {
+                return false;
+            }
+            a.resetInput();
+            return true;
+        }));
+    }
+
+    public Outcome requestRevision(long id, long telegramId, long promptId, String custom) {
+        record Returned(Sent sent, String publicId, String reason) {}
+        Returned result;
+        try {
+            result = tx.execute(status -> {
+                if (!sessions.lockForAction(id, telegramId)) {
+                    return null;
+                }
+                var a = revisable(id, telegramId);
+                if (a == null || !a.isAwaitingRevision() || !Objects.equals(a.getInputPromptId(), promptId)
+                        || (custom == null) == (a.getReason() == null)) {
+                    return null;
+                }
+                String reason = custom == null ? a.getReason() : custom.strip();
+                if (reason.isBlank() || reason.length() > 300) {
+                    return null;
+                }
+                var moderator = a.getModerator();
+                if (applications.getByIdForUpdate(a.getApplicationId()).filter(app -> matchesVersion(app, a)).isEmpty()
+                        || !a.getExpiresAt().isAfter(Instant.now())) {
+                    return null;
+                }
+                applicationService.requestRevision(a.getApplicationId(), reason);
+                Instant now = Instant.now();
+                a.close(Status.REVISION, now);
+                a.setReason(reason);
+                moderator.setMissedInRow(0);
+                moderator.setLastSeenAt(now);
+                return new Returned(Sent.from(a), a.getApplicationPublicId(), reason);
+            });
+        } catch (OptimisticLockingFailureException | ResponseStatusException e) {
+            kick();
+            return Outcome.fail("Заявка изменилась. Проверьте текущую карточку.");
+        }
+        if (result == null) {
+            return Outcome.fail("Запрос устарел. Откройте текущую карточку.");
+        }
+        kick();
+        if (telegram.enabled()) {
+            editAsync(() -> closeCardText(telegramId, result.sent(),
+                    "🔄 <b>Статистика на доработке</b> · <code>" + TelegramClient.escape(result.publicId())
+                            + "</code>\n" + TelegramClient.escape(result.reason())));
+        }
+        return new Outcome(true, "Статистика отправлена на доработку");
+    }
+
     private boolean beginInput(long assignmentId, long telegramId, long promptId, boolean rejection) {
         return Boolean.TRUE.equals(tx.execute(status -> {
             ModerationAssignment assignment = ownActive(assignmentId, telegramId);
@@ -443,7 +582,7 @@ public class ModerationQueue {
         return tx.execute(status -> moderators.findByTelegramId(telegramId)
                 .filter(Moderator::isEnabled)
                 .flatMap(m -> assignments.findFirstByModeratorIdAndStatus(m.getId(), Status.ACTIVE))
-                .filter(a -> a.getExpiresAt().isAfter(Instant.now()) && !a.isAwaitingReason()
+                .filter(a -> a.getExpiresAt().isAfter(Instant.now()) && !a.isAwaitingReason() && !a.isAwaitingRevision()
                         && Objects.equals(a.getInputPromptId(), promptId))
                 .filter(a -> a.getReductionReplyId() == null || a.getReductionReplyId() < replyId)
                 .flatMap(a -> {
@@ -451,7 +590,7 @@ public class ModerationQueue {
                         return Optional.of(draft(a, replyId, percent, reason, a.getTrial().payoutKopecks(), false));
                     }
                     return Optional.ofNullable(a.getApplicationId()).flatMap(applications::getById)
-                            .filter(app -> app.getStatus() == ApplicationStatus.PENDING)
+                            .filter(app -> matchesVersion(app, a))
                             .map(app -> draft(a, replyId, percent, reason, accrual.previewApproval(app),
                                     app.submittedBySnapshot() && app.reservedRate() > app.creditableRate()));
                 }));
@@ -479,10 +618,13 @@ public class ModerationQueue {
 
     /** Закрывает только назначение. Реальная заявка остаётся PENDING, адресный тест завершается. */
     public Outcome skip(long assignmentId, long telegramId, long messageId, Long reductionReplyId) {
-        record Skipped(long card, Long separateStats, Long prompt, boolean trial) {}
+        record Skipped(long card, Long separateStats, Long prompt, boolean trial, boolean inSession) {}
         Skipped skipped;
         try {
             skipped = tx.execute(status -> {
+                if (!sessions.lockForAction(assignmentId, telegramId)) {
+                    return null;
+                }
                 ModerationAssignment a = ownActive(assignmentId, telegramId);
                 if (a == null || !Objects.equals(a.getChatId(), telegramId) || a.getMessageId() == null
                         || (reductionReplyId == null ? !Objects.equals(a.getMessageId(), messageId)
@@ -491,17 +633,22 @@ public class ModerationQueue {
                 }
                 // Та же блокировка отклика, что при решении на сайте. Версия назначения
                 // защищает от параллельного решения, отзыва теста и повторного нажатия.
-                if (!a.isTrial() && applications.getByIdForUpdate(a.getApplicationId())
-                        .filter(app -> app.getStatus() == ApplicationStatus.PENDING).isEmpty()) {
-                    return null;
+                if (!a.isTrial()) {
+                    if (applications.getByIdForUpdate(a.getApplicationId()).filter(app -> matchesVersion(app, a)).isEmpty()) {
+                        return null;
+                    }
                 }
                 Instant now = Instant.now();
                 if (!a.getExpiresAt().isAfter(now)) {
                     return null;
                 }
                 Long prompt = a.getInputPromptId();
+                boolean inSession = !a.isTrial() && sessions.status(a.getModerator().getId()).active();
+                if (inSession) {
+                    sessions.skip(a.getModerator().getId(), a.getApplicationId());
+                }
                 a.close(Status.SKIPPED, now);
-                return new Skipped(a.getMessageId(), a.separateStatsMessageId(), prompt, a.isTrial());
+                return new Skipped(a.getMessageId(), a.separateStatsMessageId(), prompt, a.isTrial(), inSession);
             });
         } catch (OptimisticLockingFailureException e) {
             return Outcome.fail("Заявка изменилась. Проверьте последнее сообщение");
@@ -519,7 +666,8 @@ public class ModerationQueue {
             });
         }
         return new Outcome(true, skipped.trial()
-                ? "Тестовая заявка пропущена" : "Ролик возвращён в очередь без отказа");
+                ? "Тестовая заявка пропущена" : skipped.inSession() ? "Ролик отложен до следующего прохода"
+                : "Ролик возвращён в очередь без отказа");
     }
 
     public Outcome confirmReduction(long assignmentId, long telegramId, long replyId) {
@@ -543,6 +691,9 @@ public class ModerationQueue {
         Decided decided;
         try {
             decided = tx.execute(status -> {
+                if (!sessions.lockForAction(assignmentId, telegramId)) {
+                    return null;
+                }
                 ModerationAssignment assignment = ownActive(assignmentId, telegramId);
                 if (assignment == null) {
                     return null;
@@ -562,6 +713,9 @@ public class ModerationQueue {
                     explanation = assignment.getReason();
                 }
                 if (!assignment.isTrial()) {
+                    if (assignments.outdatedRecording(assignment.getApplicationId(), assignment.getRevisionCount())) {
+                        return null;
+                    }
                     if (percent != null) {
                         applicationService.approveWithReduction(assignment.getApplicationId(), percent, explanation, moderator);
                     } else {
@@ -635,6 +789,7 @@ public class ModerationQueue {
     /** Менеджера убрали из списка: его заявка возвращается в очередь */
     public void release(Long moderatorId, String note) {
         Optional<ModerationAssignment> released = tx.execute(status -> {
+            sessions.finish(moderatorId);
             Optional<ModerationAssignment> active = assignments.findFirstByModeratorIdAndStatus(moderatorId, Status.ACTIVE);
             active.ifPresent(a -> a.close(Status.CANCELLED, Instant.now()));
             return active;
@@ -664,7 +819,10 @@ public class ModerationQueue {
     }
 
     private void closeCard(long chatId, Sent sent, ModerationCard.Data card, String verdict) {
-        String text = ModerationCard.closed(card, sent.media(), verdict);
+        closeCardText(chatId, sent, ModerationCard.closed(card, sent.media(), verdict));
+    }
+
+    private void closeCardText(long chatId, Sent sent, String text) {
         long messageId = sent.messageId();
         switch (sent.media()) {
             case BOTH -> {

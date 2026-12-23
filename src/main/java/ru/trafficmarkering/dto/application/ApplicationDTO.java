@@ -48,6 +48,10 @@ public record ApplicationDTO(
         @Schema(description = "Кто решил ролик: менеджер из Telegram-бота («@ivan_moder (Иван)») или пользователь сайта; "
                 + "только для админов, креатору и заказчику — null") String moderatedByName,
         @Schema(description = "Причина отказа; есть только у REJECTED") String rejectionReason,
+        @Schema(description = "Когда запросили доработку, ISO-8601. Пока заполнено, решение по ролику недоступно")
+        String revisionRequestedAt,
+        @Schema(description = "Что исправить в записи статистики. Скрыто от заказчика") String revisionReason,
+        @Schema(description = "Номер последней доработки. При первой подаче равен нулю") int revisionCount,
         @Schema(description = "На сколько процентов снижена выплата (1–99), иначе null") Integer payoutReductionPercent,
         @Schema(description = "Причина снижения для креатора") String payoutReductionReason,
         @Schema(description = "Как платит объявление: CONTINUOUS или SNAPSHOT («ссылка и промокод»)") String paymentModel,
@@ -68,6 +72,11 @@ public record ApplicationDTO(
                                       Campaign campaign,
                                       User creator,
                                       CreatorProfile creatorProfile) {
+        return from(application, campaign, creator, creatorProfile, false);
+    }
+
+    private static ApplicationDTO from(Application application, Campaign campaign, User creator,
+                                       CreatorProfile creatorProfile, boolean includeRevisionReason) {
         TrustLevel trustLevel = creatorProfile != null ? creatorProfile.trustLevel() : TrustLevel.NEW;
         return new ApplicationDTO(
                 application.getId(),
@@ -102,6 +111,9 @@ public record ApplicationDTO(
                 application.getModeratedAt() != null ? application.getModeratedAt().toString() : null,
                 moderatorName(application),
                 application.getRejectionReason(),
+                application.getRevisionRequestedAt() == null ? null : application.getRevisionRequestedAt().toString(),
+                includeRevisionReason ? application.getRevisionReason() : null,
+                application.getRevisionCount(),
                 application.getPayoutReductionPercent(),
                 application.getPayoutReductionReason(),
                 campaign != null ? campaign.paymentModel().name() : null,
@@ -118,7 +130,8 @@ public record ApplicationDTO(
                 platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, null, List.of(), creatorTrustLevel, creatorTrustLevelDescription,
-                moderatedAt, null, rejectionReason, payoutReductionPercent, payoutReductionReason,
+                moderatedAt, null, rejectionReason, revisionRequestedAt, revisionReason, revisionCount,
+                payoutReductionPercent, payoutReductionReason,
                 paymentModel, placement, createdAt, updatedAt);
     }
 
@@ -130,7 +143,8 @@ public record ApplicationDTO(
                 platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
-                moderatedAt, null, rejectionReason, payoutReductionPercent, payoutReductionReason,
+                moderatedAt, null, rejectionReason, revisionRequestedAt, null, revisionCount,
+                payoutReductionPercent, payoutReductionReason,
                 paymentModel, placement, createdAt, updatedAt);
     }
 
@@ -149,7 +163,8 @@ public record ApplicationDTO(
                 platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
-                moderatedAt, moderatedByName, rejectionReason, payoutReductionPercent, payoutReductionReason,
+                moderatedAt, moderatedByName, rejectionReason, revisionRequestedAt, revisionReason, revisionCount,
+                payoutReductionPercent, payoutReductionReason,
                 paymentModel, value, createdAt, updatedAt);
     }
 
@@ -161,12 +176,18 @@ public record ApplicationDTO(
                 platformDescription, videoUrl, url, comment, status, statusDescription, views,
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
-                moderatedAt, moderatedByName, rejectionReason, payoutReductionPercent, payoutReductionReason,
+                moderatedAt, moderatedByName, rejectionReason, revisionRequestedAt, revisionReason, revisionCount,
+                payoutReductionPercent, payoutReductionReason,
                 paymentModel, placement, createdAt, updatedAt);
     }
 
     /** Короткая форма: объявление и креатор берутся из отклика (нужна открытая транзакция). */
     public static ApplicationDTO from(Application application, CreatorProfile creatorProfile) {
         return from(application, application.getCampaign(), application.getCreator(), creatorProfile);
+    }
+
+    /** Комментарий к доработке виден только владельцу работы и модератору. */
+    public static ApplicationDTO withRevisionReason(Application application, CreatorProfile creatorProfile) {
+        return from(application, application.getCampaign(), application.getCreator(), creatorProfile, true);
     }
 }

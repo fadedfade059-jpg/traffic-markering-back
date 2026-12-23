@@ -21,9 +21,12 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.application.ApplicationCreateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
+import ru.trafficmarkering.dto.application.ApplicationRevisionRequestDTO;
+import ru.trafficmarkering.dto.application.ApplicationRevisionUploadRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationVideoRequestDTO;
 import ru.trafficmarkering.dto.application.ViewSnapshotDTO;
+import ru.trafficmarkering.dto.file.PresignUploadResponseDTO;
 import ru.trafficmarkering.dto.placement.PlacementChoiceRequestDTO;
 import ru.trafficmarkering.dto.placement.PlacementDecisionRequestDTO;
 import ru.trafficmarkering.dto.placement.PlacementProofRequestDTO;
@@ -68,6 +71,23 @@ public class ApplicationController {
     public ResponseEntity<ApplicationDTO> attachVideo(@PathVariable("id") UUID id,
                                                       @Valid @RequestBody ApplicationVideoRequestDTO request) {
         return ResponseEntity.ok(applicationService.attachVideo(id, request));
+    }
+
+    @Operation(summary = "Загрузить новую запись статистики для текущей доработки",
+            security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/{id}/revision/presign")
+    public ResponseEntity<PresignUploadResponseDTO> presignRevision(@PathVariable("id") UUID id,
+            @Valid @RequestBody ApplicationRevisionUploadRequestDTO request) {
+        return ResponseEntity.ok(applicationService.presignRevision(id, request));
+    }
+
+    @Operation(summary = "Вернуть свой отклик на проверку с новой записью статистики",
+            description = "Номер доработки берётся из отклика. Ролик, дата подачи, замер и условия оплаты сохраняются.",
+            security = @SecurityRequirement(name = "Bearer"))
+    @PutMapping("/{id}/revision")
+    public ResponseEntity<ApplicationDTO> submitRevision(@PathVariable("id") UUID id,
+            @Valid @RequestBody ApplicationRevisionRequestDTO request) {
+        return ResponseEntity.ok(applicationService.submitRevision(id, request));
     }
 
     @Operation(summary = "Мои отклики",

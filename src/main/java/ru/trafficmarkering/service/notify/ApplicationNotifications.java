@@ -13,6 +13,14 @@ public class ApplicationNotifications {
 
     private final UserNotifier notifier;
 
+    /** Причину и доказательства креатор видит только после входа в собственный кабинет. */
+    public void revisionRequested(Application application) {
+        notifier.notify(application.getCreator(), "Обновите запись статистики",
+                "Модератор запросил новую запись статистики для работы " + application.getPublicId()
+                        + ". Откройте «Мои работы», посмотрите комментарий и приложите запись к той же заявке.",
+                "Мои работы", "/app/applications");
+    }
+
     /** Креатор приложил ролик — рекламодателю пора его посмотреть */
     public void submitted(Application application) {
         Campaign campaign = application.getCampaign();
