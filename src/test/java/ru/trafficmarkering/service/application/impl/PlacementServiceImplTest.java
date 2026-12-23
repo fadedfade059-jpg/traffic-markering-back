@@ -123,6 +123,7 @@ class PlacementServiceImplTest {
                 .build();
         when(getterApplication.getById(work.getId())).thenReturn(Optional.of(work));
         when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCampaign.getByIdForUpdate(campaign.getId())).thenReturn(Optional.of(campaign));
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.TRUSTED);
         when(getterCreatorProfile.getByUserId(any())).thenReturn(Optional.empty());

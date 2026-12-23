@@ -19,6 +19,10 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @org.springframework.data.jpa.repository.Query("select u from User u where u.username = ?1")
     Optional<User> findForRegistration(String username);
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_READ)
+    @org.springframework.data.jpa.repository.Query("select u from User u where u.id = ?1")
+    Optional<User> findForHandoff(Long id);
+
     boolean existsByUsername(String username);
 
     List<User> findAllByRole(Role role);

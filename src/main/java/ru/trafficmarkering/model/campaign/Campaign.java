@@ -96,6 +96,14 @@ public class Campaign {
     @Column(name = "budget_kopecks")
     private Long budgetKopecks;
 
+    /** Лимит, принятый с объявлением. Его нельзя освободить в личный кошелёк. */
+    @Column(name = "transferred_budget_kopecks", nullable = false)
+    private long transferredBudgetKopecks;
+
+    /** Журнал передачи сохраняется и при нулевом лимите после отзыва последней работы. */
+    @Column(name = "handed_off", nullable = false)
+    private boolean handedOff;
+
     @Column(name = "min_video_seconds")
     private Integer minVideoSeconds;
 

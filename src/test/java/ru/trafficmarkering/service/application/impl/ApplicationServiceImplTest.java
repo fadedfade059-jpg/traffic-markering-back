@@ -463,6 +463,7 @@ class ApplicationServiceImplTest {
     @Test
     void updateStatus_rejectsWorkWithoutVideo() {
         Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        when(getterCampaign.getByIdForUpdate(campaign.getId())).thenReturn(Optional.of(campaign));
         Application application = inProgress(campaign);
         when(currentUserService.require(Role.CUSTOMER)).thenReturn(customer);
         when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
@@ -566,6 +567,7 @@ class ApplicationServiceImplTest {
     @Test
     void updateStatus_customerRejectionNeedsReason() {
         Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        when(getterCampaign.getByIdForUpdate(campaign.getId())).thenReturn(Optional.of(campaign));
         Application application = pending(campaign);
         when(currentUserService.require(Role.CUSTOMER)).thenReturn(customer);
         when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
