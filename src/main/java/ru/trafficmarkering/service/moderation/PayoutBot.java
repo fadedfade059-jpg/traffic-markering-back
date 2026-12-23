@@ -174,7 +174,7 @@ class PayoutBot {
                 else trials.release(user, code, card.claimed());
             }
             case "finish" -> trials.finish(user, code);
-            case "age" -> trials.advance(user, code, Integer.parseInt(revision));
+            case "expire" -> trials.simulateOverdue(user, code);
             default -> throw PayoutDesk.stale();
         }
         show(chat, message, user, trials.card(user, code));
@@ -259,8 +259,10 @@ class PayoutBot {
     private static String details(Card c) {
         return "<b>Выплата " + escape(c.code()) + "</b> · " + escape(c.creator())
                 + "\nПодана " + MSK.format(c.created()) + " МСК"
-                + (c.approved() == null ? "" : "\nОдобрение ролика " + MSK.format(c.approved()) + " МСК")
-                + "\nСрок " + MSK.format(c.due()) + " МСК"
+                + (c.status() == WalletTransactionStatus.PENDING
+                    ? "\nОтправить до " + MSK.format(c.due()) + " МСК (72 часа с подачи, включая выходные)"
+                    : "\nСрок отправки " + MSK.format(c.due()) + " МСК")
+                + (c.approved() == null || c.trial() ? "" : "\nПервое одобрение ролика в выплате " + MSK.format(c.approved()) + " МСК")
                 + "\nСумма " + money(c.amount()) + " − комиссия " + money(c.commission()) + " − сеть " + money(c.fee())
                 + "\nК переводу <b>" + money(c.net()) + " USDT · " + c.network().label() + "</b>";
     }

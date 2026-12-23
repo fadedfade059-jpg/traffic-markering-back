@@ -158,7 +158,17 @@ abstract class CreatorFlowSupport extends BusinessTest {
         return patchAs(SERVICE_TOKEN, body, "/api/tech/applications/{id}/views", applicationId);
     }
 
-    /** Сдвинуть все замеры отклика в прошлое: так данные «отлёживаются» окно удержания без ожидания */
+    /** Время идёт и для одобрения, и для уже сделанных замеров. */
+    void ageApprovedWork(UUID applicationId, Duration age) {
+        ageSnapshots(applicationId, age);
+        jdbc.update("""
+                update application a set moderated_at = greatest(moderated_at - (? * interval '1 second'),
+                   (select max(captured_at) from application_view_snapshot s where s.application_id = a.id))
+                where id = ? and moderated_at is not null
+                """, age.getSeconds(), applicationId);
+    }
+
+    /** Сдвинуть только замеры. Дату одобрения не меняем. */
     void ageSnapshots(UUID applicationId, Duration age) {
         jdbc.update("update application_view_snapshot set captured_at = captured_at - (? * interval '1 second') "
                 + "where application_id = ?", age.getSeconds(), applicationId);

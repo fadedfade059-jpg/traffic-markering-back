@@ -13,6 +13,7 @@ public enum CabinetTab {
     TOP_UPS("/app/finance/top-ups", "Пополнения", "Пополнения", "plus", false),
     PAYOUTS("/app/finance/payouts", "Выплаты", "Выплаты", "download", false),
     OPERATIONS("/app/finance/operations", "Все операции", "Операции", "chart", false),
+    ADMIN_OFFERS("/app/admin/offers", "Все офферы", "Офферы", "eye", false),
     MODERATION("/app/admin/moderation", "Модерация", "Модерация", "check", false),
     FRAUD("/app/admin/fraud", "Антифрод", "Антифрод", "shield", true),
     CREATOR_TRUST("/app/admin/fraud/creators", "Репутация креаторов", "Репутация", "users", false),

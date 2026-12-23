@@ -22,7 +22,7 @@ class EarningReviewBusinessTest extends CreatorFlowSupport {
         Actor creator = newCreator();
         UUID campaign = launchCampaign(customer, Map.of("ratePerThousandKopecks", 40L, "maxPaidViews", 600_000L));
         UUID id = legacyVideo(customer, creator, campaign);
-        ageSnapshots(id, Duration.ofDays(8));
+        ageApprovedWork(id, Duration.ofDays(8));
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         assertThat(balance(creator)).isEqualTo(2_000L);
         String admin = newStaff(Role.ADMIN).token();
@@ -90,7 +90,7 @@ class EarningReviewBusinessTest extends CreatorFlowSupport {
         postAs(superAdmin(), quote, URL, id, campaign).andExpect(status().isOk());
         assertThat(longColumn("select billing_views from application where id=?", id)).isEqualTo(195_000L);
         assertThat(balance(creator)).isZero();
-        ageSnapshots(id, Duration.ofDays(8));
+        ageApprovedWork(id, Duration.ofDays(8));
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         assertThat(balance(creator)).isEqualTo(7_800L);
     }

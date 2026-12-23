@@ -20,6 +20,7 @@ public record ApplicationDTO(
         UUID campaignId,
         @Schema(description = "Короткий номер объявления для ссылки на него") String campaignPublicId,
         String campaignTitle,
+        @Schema(description = "Приём новой работы остановлен до пополнения активного оффера") boolean campaignBudgetExhausted,
         @Schema(description = "Когда объявление перестаёт принимать отклики и ролики, ISO-8601; null — бессрочно") String campaignEndsAt,
         @Schema(description = "Ставка ролика за 1000 просмотров, в центах: по выбранной тематике или общая ставка объявления") Long ratePerThousandKopecks,
         @Schema(description = "Тематика ролика, выбранная при подаче; null — объявление без ставок по тематикам") String contentTopic,
@@ -84,6 +85,8 @@ public record ApplicationDTO(
                 campaign != null ? campaign.getId() : null,
                 campaign != null ? campaign.getPublicId() : null,
                 campaign != null ? campaign.getTitle() : null,
+                campaign != null && campaign.budgetExhausted()
+                        && application.getStatus() == ru.trafficmarkering.model.application.ApplicationStatus.IN_PROGRESS,
                 campaign != null && campaign.getEndsAt() != null ? campaign.getEndsAt().toString() : null,
                 campaign != null || application.getBaseRateKopecks() != null ? application.rateFor(campaign) : null,
                 application.getContentTopic(),
@@ -124,7 +127,7 @@ public record ApplicationDTO(
 
     /** Копия для кабинета креатора: вердикт остаётся, баллы и правила скрываются. */
     public ApplicationDTO forCreator() {
-        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
+        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignBudgetExhausted, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
                 creatorId, creatorName, creatorTelegram, platform,
                 platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
@@ -137,7 +140,7 @@ public record ApplicationDTO(
 
     /** Копия для заказчика: внутренняя кухня модерации (кто из менеджеров решил) ему не нужна */
     public ApplicationDTO withoutModerator() {
-        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
+        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignBudgetExhausted, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
                 creatorId, creatorName, creatorTelegram, platform,
                 platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
@@ -157,7 +160,7 @@ public record ApplicationDTO(
 
     /** Копия с условиями «ссылка и промокод»: их собирает сервис — для доказательств нужны ссылки хранилища. */
     public ApplicationDTO withPlacement(ApplicationPlacementDTO value) {
-        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
+        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignBudgetExhausted, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
                 creatorId, creatorName, creatorTelegram, platform,
                 platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
@@ -170,7 +173,7 @@ public record ApplicationDTO(
 
     /** Копия со ссылкой на запись статистики: ссылку подписывает хранилище, его знает сервис. */
     public ApplicationDTO withStatsRecording(String url) {
-        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
+        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignBudgetExhausted, campaignEndsAt,
                 ratePerThousandKopecks, contentTopic,
                 creatorId, creatorName, creatorTelegram, platform,
                 platformDescription, videoUrl, url, comment, status, statusDescription, views,

@@ -18,12 +18,18 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -88,14 +94,14 @@ class ModerationVideoFetcherTest {
             String path = exchange.getRequestURI().getPath();
             referers.put(path, String.valueOf(exchange.getRequestHeaders().getFirst("Referer")));
             byte[] body = switch (path) {
-                case "/ok" -> video;
+                case "/ok", "/chunked" -> video;
                 case "/empty" -> new byte[0];
                 default -> null;
             };
             if (body == null) {
                 exchange.sendResponseHeaders(404, -1);
             } else {
-                exchange.sendResponseHeaders(200, body.length == 0 ? -1 : body.length);
+                exchange.sendResponseHeaders(200, path.equals("/chunked") ? 0 : body.length == 0 ? -1 : body.length);
                 try (OutputStream out = exchange.getResponseBody()) {
                     out.write(body);
                 }
@@ -133,6 +139,19 @@ class ModerationVideoFetcherTest {
     }
 
     // ───────── yt-dlp ─────────
+
+    @Test
+    void onlyAcceptsCompletedVideoAfterSuccessfulExit() throws IOException {
+        for (String name : List.of("video.f137.mp4", "video.f140.m4a", "video.mp4.part", "video.mp4.part-Frag1",
+                "video.temp.mp4", "video.m4a", "video.ytdl", "video.jpg")) {
+            Files.writeString(temp.resolve(name), "part");
+        }
+        assertThat(ModerationVideoFetcher.completedVideo(temp, 100, 0)).isEmpty();
+        Path finalFile = Files.writeString(temp.resolve("video.mp4"), "ready");
+        assertThat(ModerationVideoFetcher.completedVideo(temp, 100, 1)).isEmpty();
+        assertThat(ModerationVideoFetcher.completedVideo(temp, 4, 0)).isEmpty();
+        assertThat(ModerationVideoFetcher.completedVideo(temp, 5, 0)).contains(finalFile);
+    }
 
     @Test
     @DisplayName("yt-dlp скачал ролик — отдаём файл, cleanup убирает временную папку")
@@ -194,6 +213,46 @@ class ModerationVideoFetcherTest {
     // ───────── прямая ссылка от ScrapeCreators ─────────
 
     @Test
+    void cancelledDuringFreeAttemptNeverCallsPaidFallback() throws IOException {
+        properties.setYtDlp(temp.resolve("missing-downloader").toString());
+        AtomicBoolean expired = new AtomicBoolean();
+        when(scrape.isConfigured()).thenAnswer(call -> {
+            expired.set(true);
+            return true;
+        });
+
+        assertThat(fetcher.fetchCurrentTikTok(VIDEO, expired::get)).isEmpty();
+        assertThat(expired).isTrue();
+        verify(scrape, never()).videoFileUrl(any(), anyString());
+        assertThat(leftovers()).isZero();
+    }
+
+    @Test
+    void unavailableClaimCheckCleansUpWithoutPaidRequest() throws IOException {
+        when(scrape.isConfigured()).thenReturn(true);
+        assertThatThrownBy(() -> fetcher.fetchCurrentTikTok(VIDEO, () -> {
+            throw new IllegalStateException("unknown");
+        })).isInstanceOf(IllegalStateException.class);
+        verify(scrape, never()).videoFileUrl(any(), anyString());
+        assertThat(leftovers()).isZero();
+    }
+
+    @Test
+    void currentTikTokUsesOnePaidFallbackAndChecksChunkedSize() throws IOException {
+        String base = serve("video".getBytes(StandardCharsets.UTF_8));
+        properties.getTelegram().setOutgoingMaxBytes(5);
+        when(scrape.videoFileUrl(Platform.TIKTOK, VIDEO)).thenReturn(Optional.of(base + "/chunked"));
+        Path result = fetcher.fetchCurrentTikTok(VIDEO, () -> false).orElseThrow();
+        assertThat(Files.readString(result)).isEqualTo("video");
+        fetcher.cleanup(result);
+        verify(scrape).videoFileUrl(Platform.TIKTOK, VIDEO);
+
+        properties.getTelegram().setOutgoingMaxBytes(4);
+        assertThat(fetcher.download(base + "/chunked", "stats.mp4")).isEmpty();
+        assertThat(leftovers()).isZero();
+    }
+
+    @Test
     @DisplayName("Прямая ссылка: файл скачан, Referer площадки передан")
     void directDownload() throws IOException {
         String base = serve("direct-video".getBytes(StandardCharsets.UTF_8));
@@ -226,6 +285,49 @@ class ModerationVideoFetcherTest {
     }
 
     // ───────── запись статистики из хранилища ─────────
+
+    @Test
+    void rejectsOversizeHeadersWithoutWaitingForBody() throws Exception {
+        properties.getTelegram().setOutgoingMaxBytes(5);
+        assertStoppedBeforeEndOfBody(6);
+    }
+
+    @Test
+    void idleBodyAfterFirstChunkIsClosedAndPartialFileRemoved() throws Exception {
+        properties.setDownloadTimeoutSeconds(1);
+        assertStoppedBeforeEndOfBody(0);
+    }
+
+    private void assertStoppedBeforeEndOfBody(long length) throws Exception {
+        CountDownLatch sent = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, length);
+                if (length == 0) {
+                    exchange.getResponseBody().write(1);
+                    exchange.getResponseBody().flush();
+                }
+                sent.countDown();
+                release.await(12, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var result = pool.submit(() -> fetcher.download(url, "stats.mp4"));
+            try {
+                assertThat(sent.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(result.get(5, TimeUnit.SECONDS)).isEmpty();
+                assertThat(leftovers()).isZero();
+            } finally {
+                release.countDown();
+            }
+        }
+    }
 
     @Test
     @DisplayName("Запись статистики: файл скачан под заданным именем; 404, пустой, больше лимита — нет и мусора нет")

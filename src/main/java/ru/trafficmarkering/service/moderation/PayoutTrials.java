@@ -11,6 +11,7 @@ import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.dto.wallet.OperationRowDTO;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.wallet.PayoutNetwork;
+import ru.trafficmarkering.model.wallet.PayoutTiming;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.Wallet;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
@@ -87,6 +88,7 @@ public class PayoutTrials {
             Instant sent = instant(rs.getTimestamp("sent_at"));
             Instant closed = instant(rs.getTimestamp("closed_at"));
             return Transfer.builder().trial(true).transaction(transaction).usdtRate(BigDecimal.ONE)
+                    .payoutWindowHours(PayoutTiming.WINDOW_HOURS)
                     .network(PayoutNetwork.valueOf(rs.getString("network"))).commissionKopecks(rs.getLong("commission"))
                     .networkFeeKopecks(rs.getLong("fee")).payoutApprovedAt(rs.getTimestamp("approved_at").toInstant())
                     .claimedAt(claimed).claimedBy(claimed == null ? null : user).sentAt(sent).closedAt(closed)
@@ -133,7 +135,7 @@ public class PayoutTrials {
         return new PayoutDesk.Card(0, w.getPublicId(), w.getCreatedAt(), w.getStatus(), "Тест без перевода денег",
                 t.getNetwork(), null, -w.amount(), t.commission(), t.getNetworkFeeKopecks(),
                 owner == null ? null : owner.getId(), owner == null ? null : owner.getName(), t.getClaimedAt(),
-                t.getTxId(), t.getPayoutApprovedAt());
+                t.getTxId(), t.getPayoutApprovedAt(), t.payoutDueAt());
     }
 
     private OperationDetailDTO changed(User user, String code, int affected) {
@@ -189,16 +191,14 @@ public class PayoutTrials {
                 """, user.getId(), code));
     }
 
-    // Переводим только часы своей пробы к очередной границе, защищаясь от повторного клика.
+    // Сдвигаем только подачу своей учебной заявки, один раз и без смены статуса.
     @Transactional
-    public void advance(User user, String code, int stage) {
+    public void simulateOverdue(User user, String code) {
         check(user);
-        if (stage < 1 || stage > 3) throw PayoutDesk.stale();
-        int hours = switch (stage) { case 1 -> 144; case 2 -> 167; default -> 168; };
         changed(user, code, db.update("""
-                update payout_trial set approved_at = now() - ? * interval '1 hour', retry_at = now()
-                 where tester_id = ? and public_id = ? and status = 'PENDING' and notified = ?
-                   and approved_at > now() - ? * interval '1 hour'
-                """, hours, user.getId(), code, stage - 1, hours));
+                update payout_trial set created_at = now() - ? * interval '1 hour'
+                 where tester_id = ? and public_id = ? and status = 'PENDING' and notified = 0
+                   and created_at > now() - ? * interval '1 hour'
+                """, PayoutTiming.WINDOW_HOURS, user.getId(), code, PayoutTiming.WINDOW_HOURS));
     }
 }

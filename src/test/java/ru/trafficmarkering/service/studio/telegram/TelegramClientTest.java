@@ -312,6 +312,105 @@ class TelegramClientTest {
             ]},{"type":"paragraph"}]}}
             """;
 
+    private static final String STATS_RESPONSE = """
+            {"message_id":88,"rich_message":{"blocks":[
+              {"type":"video","video":{"file_id":"stats_456"}},{"type":"paragraph"}
+            ]}}
+            """;
+
+    @Test
+    void reviewSendsStatsEarlyThenAddsOnlyTheClipToTheSameMessage() throws Exception {
+        var stats = new TelegramClient.RichVideo(null, Files.writeString(dir.resolve("stats.mp4"), "stats-bytes"));
+        var clip = new TelegramClient.RichVideo(null, Files.writeString(dir.resolve("clip.mp4"), "clip-bytes"));
+        var buttons = TelegramClient.keyboard(List.of(List.of(TelegramClient.button("Принять", "ok:73"))));
+        answer("sendRichMessage", Answer.ok(STATS_RESPONSE));
+        answer("editMessageText", Answer.ok(REVIEW_RESPONSE));
+
+        var early = client.sendReviewStats(555, stats, "Статистика\nЗагружаем ролик", null);
+        assertThat(early).isEqualTo(new TelegramClient.RichDelivery(88, null, "stats_456"));
+        Hit first = hits("sendRichMessage").get(0);
+        assertThat(first.contentType()).startsWith("multipart/form-data");
+        assertThat(utf8(first)).contains("tg://video?id=stats", "Статистика<br>Загружаем ролик",
+                        "attach://stats", "name=\"stats\"; filename=\"stats.mp4\"", "stats-bytes\r\n--")
+                .doesNotContain("tg-collage", "clip", "reply_markup");
+
+        var edited = client.updateReview(555, early.messageId(), clip,
+                new TelegramClient.RichVideo(early.statsFileId(), null), "<b>Готово</b>", buttons);
+        assertThat(edited).isEqualTo(new TelegramClient.RichDelivery(88, "clip_321", "stats_456"));
+        assertThat(hits).hasSize(2);
+        Hit second = hits("editMessageText").get(0);
+        assertThat(second.contentType()).startsWith("multipart/form-data");
+        assertThat(utf8(second)).contains("name=\"chat_id\"\r\n\r\n555\r\n", "name=\"message_id\"\r\n\r\n88\r\n",
+                        "<tg-collage>", "<b>Готово</b>", "attach://clip", "clip-bytes\r\n--", "stats_456", "ok:73")
+                .contains("<tg-collage><video src=\\\"tg://video?id=clip\\\"></video>"
+                        + "<video src=\\\"tg://video?id=stats\\\"></video></tg-collage>")
+                .doesNotContain("attach://stats", "stats-bytes", "filename=\"stats.mp4\"");
+    }
+
+    @Test
+    void reviewEditsSingleCachedVideoInItsOwnSlotAndClearsButtons() {
+        var stats = new TelegramClient.RichVideo("stats_456", null);
+        var clip = new TelegramClient.RichVideo("clip_321", null);
+        var buttons = TelegramClient.keyboard(List.of(List.of(TelegramClient.button("Далее", "next:73"))));
+        answer("sendRichMessage", Answer.ok(STATS_RESPONSE));
+        answer("editMessageText", Answer.ok("{\"message_id\":88}"));
+        assertThat(client.sendReviewStats(555, stats, "Сначала статистика", buttons))
+                .isEqualTo(new TelegramClient.RichDelivery(88, null, "stats_456"));
+        JsonNode sent = hits.get(0).json();
+        assertThat(sent.at("/rich_message/media/0/id").asText()).isEqualTo("stats");
+        assertThat(sent.at("/reply_markup/inline_keyboard/0/0/callback_data").asText()).isEqualTo("next:73");
+        assertThat(client.updateReview(555, 88, null, stats, "Статистика", null))
+                .isEqualTo(new TelegramClient.RichDelivery(88, null, "stats_456"));
+        assertThat(client.updateReview(555, 88, clip, null, "Ролик", null))
+                .isEqualTo(new TelegramClient.RichDelivery(88, "clip_321", null));
+        assertThat(hits("editMessageText")).hasSize(2);
+        for (int i = 0; i < 2; i++) {
+            JsonNode edit = hits("editMessageText").get(i).json();
+            String id = i == 0 ? "stats" : "clip";
+            assertThat(edit.path("message_id").asLong()).isEqualTo(88);
+            assertThat(edit.at("/rich_message/media").size()).isEqualTo(1);
+            assertThat(edit.at("/rich_message/media/0/id").asText()).isEqualTo(id);
+            assertThat(edit.at("/rich_message/media/0/media/media").asText())
+                    .isEqualTo(i == 0 ? stats.fileId() : clip.fileId());
+            assertThat(edit.at("/rich_message/html").asText())
+                    .startsWith("<video src=\"tg://video?id=" + id + "\"></video><p>").doesNotContain("tg-collage");
+            assertThat(edit.at("/reply_markup/inline_keyboard").isArray()).isTrue();
+            assertThat(edit.at("/reply_markup/inline_keyboard").size()).isZero();
+        }
+    }
+
+    @Test
+    void reviewDoesNotAssignTheRemainingStatsBlockToAnUploadedClip() throws Exception {
+        var clip = new TelegramClient.RichVideo(null, Files.writeString(dir.resolve("clip.mp4"), "clip-bytes"));
+        var stats = new TelegramClient.RichVideo("stats_456", null);
+        answer("editMessageText", Answer.ok(STATS_RESPONSE));
+        assertThat(client.updateReview(555, 88, clip, stats, "Решение", null))
+                .isEqualTo(new TelegramClient.RichDelivery(88, null, "stats_456"));
+        assertThat(utf8(hits.get(0))).contains("name=\"reply_markup\"\r\n\r\n{\"inline_keyboard\":[]}");
+        assertThat(hits).hasSize(1);
+    }
+
+    @Test
+    void reviewRequiresMediaAndDoesNotRetryUnconfirmedMessageIds() {
+        var stats = new TelegramClient.RichVideo("stats_456", null);
+        assertThatThrownBy(() -> client.updateReview(555, 88, null, null, "Нет файлов", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> client.sendReviewStats(555, null, "Нет статистики", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(hits).isEmpty();
+        answer("sendRichMessage", Answer.ok("{}"));
+        assertThatThrownBy(() -> client.sendReviewStats(555, stats, "Статистика", null))
+                .isInstanceOf(TelegramClient.TelegramException.class);
+        for (String result : List.of("true", "{\"message_id\":89}", "{\"message_id\":88.5}")) {
+            answer("editMessageText", Answer.ok(result));
+            assertThatThrownBy(() -> client.updateReview(555, 88, null, stats, "Обновление", null))
+                    .isInstanceOf(TelegramClient.TelegramException.class);
+        }
+        assertThat(hits("sendRichMessage")).hasSize(1);
+        assertThat(hits("editMessageText")).hasSize(3);
+        assertThat(hits).hasSize(4);
+    }
+
     @Test
     void reviewStreamsTwoPartsWithOneKeyboardAndEditsTheSameCard() throws Exception {
         Path clip = Files.writeString(dir.resolve("first.mp4"), "clip-bytes");

@@ -29,7 +29,7 @@ class FraudBusinessTest extends CreatorFlowSupport {
         decide(customer, applicationId, "APPROVED", null).andExpect(status().isOk());
         postViews(applicationId, 10_000L, null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.fraudStatus").value("CLEAN"));
-        ageSnapshots(applicationId, Duration.ofDays(8));
+        ageApprovedWork(applicationId, Duration.ofDays(8));
 
         // Площадка списала половину просмотров: она признала накрутку раньше нас
         postViews(applicationId, 5_000L, null).andExpect(status().isOk())
@@ -93,7 +93,7 @@ class FraudBusinessTest extends CreatorFlowSupport {
                 .andExpect(jsonPath("$.accruedKopecks").value(200_000));
         assertThat(queue(admin, "fraud")).contains(first.toString());
         assertThat(longColumn("select spent_kopecks from campaign where id = ?", campaignId)).isEqualTo(200_000L);
-        ageSnapshots(first, Duration.ofDays(8));
+        ageApprovedWork(first, Duration.ofDays(8));
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         assertThat(myApplication(creator, first).path("creditedKopecks").asLong()).isZero();
 

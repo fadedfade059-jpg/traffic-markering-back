@@ -170,7 +170,7 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
                 .andExpect(status().isForbidden());
 
         // Снимок отлежал окно удержания: в кошелёк уходит только база — надбавки условные до конца срока
-        ageSnapshots(id, Duration.ofDays(8));
+        ageApprovedWork(id, Duration.ofDays(8));
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         assertThat(credited(id)).isEqualTo(200_000L);
 

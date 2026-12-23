@@ -365,7 +365,9 @@ class ApplicationServiceImpl implements ApplicationService {
         if (status == ApplicationStatus.REJECTED && reason == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите причину отказа: её увидит креатор");
         }
-        if (application.getStatus() == ApplicationStatus.PENDING || status == ApplicationStatus.REJECTED) {
+        if (application.getStatus() == ApplicationStatus.PENDING || status == ApplicationStatus.REJECTED
+                || (application.getStatus() == ApplicationStatus.REJECTED
+                    && (status == ApplicationStatus.APPROVED || status == ApplicationStatus.COMPLETED))) {
             application.setModeratedAt(Instant.now());
             application.setModeratedBy(moderator);
             if (moderator != null) {
@@ -509,6 +511,7 @@ class ApplicationServiceImpl implements ApplicationService {
                     "Объявление не принимает отклики: " + campaign.getStatus().getDescription().toLowerCase());
         }
         requireWithinPeriod(campaign);
+        SubmissionBudget.requireAvailable(campaign);
     }
 
     private void requireWithinPeriod(Campaign campaign) {

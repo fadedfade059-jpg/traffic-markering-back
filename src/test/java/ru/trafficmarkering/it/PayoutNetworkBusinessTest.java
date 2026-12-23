@@ -55,12 +55,18 @@ class PayoutNetworkBusinessTest extends CustomerMoneySupport {
             assertThat(row.get("network").asText()).isEqualTo(q.network());
             assertThat(row.get("transferKopecks").asLong()).isEqualTo(q.net());
             assertThat(row.get("networkFeeKopecks").asLong()).isEqualTo(q.fee());
-            assertThat(Instant.parse(row.get("dueAt").asText()))
-                    .isEqualTo(Instant.parse(row.get("createdAt").asText()).plus(Duration.ofDays(7)));
+            Instant due = Instant.parse(row.get("createdAt").asText()).plus(Duration.ofHours(72));
+            assertThat(Instant.parse(row.get("dueAt").asText())).isEqualTo(due);
+            assertThat(Instant.parse(payout.get("dueAt").asText())).isEqualTo(due);
+            assertThat(row.get("status").asText()).isEqualTo("PENDING");
 
             getAs(creator, "/api/earnings").andExpect(jsonPath("$.balanceKopecks").value(0))
                     .andExpect(jsonPath("$.reservedKopecks").value(10_005));
             postAs(creator, null, PAYOUTS + "/{id}/cancel", publicId).andExpect(status().isOk());
+            JsonNode cancelled = getAs(creator, "/api/earnings/operations/{id}", publicId)
+                    .andExpect(status().isOk()).json();
+            assertThat(cancelled.at("/transaction/status").asText()).isEqualTo("CANCELLED");
+            assertThat(Instant.parse(cancelled.at("/transfer/dueAt").asText())).isEqualTo(due);
             getAs(creator, "/api/earnings").andExpect(jsonPath("$.balanceKopecks").value(10_005))
                     .andExpect(jsonPath("$.reservedKopecks").value(0));
         }

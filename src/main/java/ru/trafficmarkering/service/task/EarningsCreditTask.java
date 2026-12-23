@@ -17,7 +17,7 @@ public class EarningsCreditTask {
     @Value("${earnings.enabled}")
     private boolean enabled;
 
-    @Scheduled(cron = "${earnings.cron}", zone = "${earnings.zone}")
+    @Scheduled(cron = "${earnings.approval-cron}", zone = "${earnings.zone}")
     public void process() {
         if (!enabled) {
             return;
@@ -25,7 +25,7 @@ public class EarningsCreditTask {
         try {
             earningsService.creditAccrued();
         } catch (Exception e) {
-            log.error("Ночное начисление в кошельки креаторов не сработало", e);
+            log.error("Зачисление в кошельки креаторов не сработало", e);
         }
     }
 }

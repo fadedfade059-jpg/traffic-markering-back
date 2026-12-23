@@ -17,6 +17,9 @@ public interface CreatorTrustService {
 
     TrustLevel levelOf(Long creatorId);
 
+    /** Прочитать решение под блокировкой профиля в транзакции зачисления или вывода. */
+    TrustLevel levelForUpdate(Long creatorId);
+
     /** Уровни сразу для пачки креаторов — чтобы пересчёт объявления не ходил в базу по каждому отклику. */
     Map<Long, TrustLevel> levelsOf(Collection<Long> creatorIds);
 

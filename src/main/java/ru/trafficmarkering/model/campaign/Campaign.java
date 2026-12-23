@@ -266,7 +266,11 @@ public class Campaign {
     }
 
     public boolean acceptsApplicationsAt(Instant now) {
-        return status == CampaignStatus.ACTIVE && startedBy(now) && !endedBy(now);
+        return status == CampaignStatus.ACTIVE && startedBy(now) && !endedBy(now) && !budgetExhausted();
+    }
+
+    public boolean budgetExhausted() {
+        return status == CampaignStatus.ACTIVE && remainingKopecks() == 0;
     }
 
     public boolean paysViews(long views) {

@@ -7,16 +7,16 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import ru.trafficmarkering.model.wallet.PayoutTiming;
 import ru.trafficmarkering.model.wallet.Transfer;
+import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.button;
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.keyboard;
 
-/** В development доставляем пробную карточку только её автору. Пробные часы двигаются кнопками в чате. */
+/** Только development: одно уведомление автору пробы, без включения в финансовую сводку. */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -29,43 +29,40 @@ class PayoutTrialAlerts {
     @Scheduled(fixedDelay = 5000, initialDelayString = "${moderation.initial-delay-ms:10000}")
     public void dispatch() {
         if (!telegram.enabled()) return;
-        var pending = db.query("""
-                with candidates as (
-                    select t.public_id, sp.telegram_id,
-                      case when t.approved_at <= now() - interval '168 hours' then 3
-                           when t.approved_at <= now() - interval '167 hours' then 2
-                           when t.approved_at <= now() - interval '144 hours' then 1 else 0 end as stage
-                    from payout_trial t join payout_chat sp on sp.user_id = t.tester_id
-                    join users u on u.id = t.tester_id
-                    where t.status = 'PENDING' and t.retry_at <= now() and sp.telegram_id > 0
-                      and sp.telegram_linked_at is not null and u.role in ('FINANCE_MANAGER','ADMIN','SUPER_ADMIN')
-                )
-                update payout_trial t set retry_at = now() + interval '30 seconds'
-                from candidates c where t.public_id = c.public_id and t.status = 'PENDING'
-                    and t.notified < c.stage and t.retry_at <= now()
-                returning t.*, c.telegram_id, c.stage
-                """, (rs, i) -> new PayoutAlerts.Alert(0, rs.getLong("tester_id"), rs.getLong("telegram_id"),
-                rs.getString("public_id"), rs.getString("network"),
-                Transfer.payoutNetKopecks(rs.getLong("amount"), rs.getLong("commission"), rs.getLong("fee")),
-                rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("approved_at").toInstant(), rs.getInt("stage"), 1));
-        for (var a : pending) {
-            var rows = new ArrayList<List<Map<String, Object>>>();
-            rows.add(List.of(button("Открыть заявку", "pay:view:" + a.publicId())));
-            if (a.stage() < 3) {
-                String label = switch (a.stage()) {
-                    case 0 -> "Тест · до срока сутки";
-                    case 1 -> "Тест · до срока час";
-                    default -> "Тест · просрочено";
-                };
-                rows.add(List.of(button(label, "pay:age:" + a.publicId() + ":" + (a.stage() + 1))));
-            }
-            rows.add(List.of(button("Все выплаты", "pay:list:0")));
+        for (int i = 0; i < 50; i++) {
+            var pending = db.query("""
+                    with candidate as (
+                        select t.public_id, sp.telegram_id
+                        from payout_trial t join payout_chat sp on sp.user_id = t.tester_id
+                        join users u on u.id = t.tester_id
+                        where t.status = 'PENDING' and t.notified < 0 and t.retry_at <= now() and sp.telegram_id > 0
+                          and sp.telegram_linked_at is not null and u.role in ('FINANCE_MANAGER','ADMIN','SUPER_ADMIN')
+                        order by t.created_at, t.public_id limit 1
+                    )
+                    update payout_trial t set notified = 0 from candidate c
+                    where t.public_id = c.public_id and t.status = 'PENDING' and t.notified < 0 and t.retry_at <= now()
+                    returning t.*, c.telegram_id
+                    """, (rs, row) -> {
+                var created = rs.getTimestamp("created_at").toInstant();
+                return new PayoutAlerts.Alert(rs.getLong("telegram_id"), rs.getString("public_id"), rs.getString("network"),
+                        Transfer.payoutNetKopecks(rs.getLong("amount"), rs.getLong("commission"), rs.getLong("fee")),
+                        created, PayoutTiming.dueFromSubmission(created), false, 1);
+            });
+            if (pending.isEmpty()) return;
+            var alert = pending.getFirst();
             try {
-                telegram.client().sendMessage(a.chat(), "<b>ТЕСТ · деньги не переводить</b>\n" + a.text(), keyboard(rows), null);
-                db.update("update payout_trial set notified = ?, retry_at = now() where public_id = ? and notified < ?",
-                        a.stage(), a.publicId(), a.stage());
+                telegram.client().sendMessage(alert.chat(), "<b>ТЕСТ · деньги не переводить</b>\n" + alert.text(),
+                        keyboard(List.of(List.of(button("Открыть заявку", "pay:view:" + alert.publicId())),
+                                List.of(button("Тест · просрочено", "pay:expire:" + alert.publicId())),
+                                List.of(button("Все выплаты", "pay:list:0")))), null);
             } catch (RuntimeException error) {
-                log.warn("Не удалось доставить пробную выплату {}, повтор через 30 секунд", a.publicId());
+                if (error instanceof TelegramException te && te.getCode() > 0) {
+                    db.update("""
+                            update payout_trial set notified = -1, retry_at = now() + interval '30 seconds'
+                            where public_id = ? and notified = 0 and status = 'PENDING'
+                            """, alert.publicId());
+                }
+                log.warn("Доставка пробного уведомления о выплате не подтверждена");
             }
         }
     }

@@ -74,6 +74,10 @@ final class ModerationDelivery {
     }
 
     Sent send() {
+        return send(null);
+    }
+
+    Sent send(ModerationFastCard fast) {
         long start = System.nanoTime();
         boolean parallel = false;
         try {
@@ -85,7 +89,13 @@ final class ModerationDelivery {
             RichVideo video;
             RichVideo recording = null;
             try {
-                video = load(Media.VIDEO, claim.fileId());
+                if (fast == null) {
+                    video = load(Media.VIDEO, claim.fileId());
+                } else {
+                    long wait = System.nanoTime();
+                    video = remember(fast.firstResult());
+                    videoNanos += System.nanoTime() - wait;
+                }
             } finally {
                 // Даже при ошибке ролика дожидаемся записи. Отмена Future могла бы потерять
                 // уже скачанный файл. Список для уборки меняет только поток отправителя.
@@ -98,6 +108,16 @@ final class ModerationDelivery {
             }
             if (pendingRecording == null) {
                 recording = load(Media.RECORDING, claim.statsFileId());
+            }
+            if (fast != null && fast.pending()) {
+                if (stopped()) {
+                    return null;
+                }
+                if (fast.ready()) {
+                    video = remember(fast.consume());
+                } else {
+                    return early(recording);
+                }
             }
             for (int attempt = 0; video != null && recording != null; attempt++) {
                 try {
@@ -145,11 +165,36 @@ final class ModerationDelivery {
                     log.warn("Модерация: не удалось убрать временный файл");
                 }
             }
-            log.info("Модерация: время карточки, мс: видео={}, запись={}, Telegram={}, всего={}, параллельно={}",
+            log.info("Модерация: время карточки, мс: видео={}, запись={}, Telegram={}, всего={}, параллельно={}, ранняя={}",
                     TimeUnit.NANOSECONDS.toMillis(videoNanos), TimeUnit.NANOSECONDS.toMillis(recordingNanos),
                     TimeUnit.NANOSECONDS.toMillis(telegramNanos), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start),
-                    parallel);
+                    parallel, fast != null && fast.pending());
         }
+    }
+
+    private Sent early(RichVideo recording) {
+        Instant deadline = Instant.now().plus(hold);
+        if (recording != null) {
+            try {
+                var accepted = telegram(() -> client.sendReviewStats(claim.chatId(), recording,
+                        ModerationCard.early(claim.card(), deadline, claim.offset(), Media.RECORDING, claim.statsUrl()),
+                        keyboard));
+                return new Sent(accepted.messageId(), Media.RECORDING, null, accepted.statsFileId(), deadline);
+            } catch (TelegramException error) {
+                checkRejection(error);
+                // Как и у single, устаревший file_id заменяем файлом из хранилища один раз.
+                if (error.getCode() == 400 && recording.fileId() != null && !stopped()) {
+                    RichVideo fresh = load(Media.RECORDING, null);
+                    return stopped() ? null : early(fresh);
+                }
+            }
+        }
+        if (stopped()) {
+            return null;
+        }
+        String text = ModerationCard.early(claim.card(), deadline, claim.offset(), Media.LINKS, claim.statsUrl());
+        var sent = telegram(() -> client.sendMessage(claim.chatId(), text, keyboard, null));
+        return new Sent(sent.required("message_id").asLong(), Media.LINKS, null, null, deadline);
     }
 
     private boolean stopped() {

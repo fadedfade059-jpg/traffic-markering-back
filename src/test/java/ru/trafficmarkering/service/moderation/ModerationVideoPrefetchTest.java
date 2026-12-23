@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -29,7 +30,9 @@ class ModerationVideoPrefetchTest {
 
     private static final Candidate FIRST = new Candidate("DEMO1", "https://www.tiktok.com/@demo/video/000001");
     private static final Candidate OTHER = new Candidate("DEMO2", "https://www.tiktok.com/@demo/video/000002");
+    private static final Candidate THIRD = new Candidate("DEMO3", "https://www.tiktok.com/@demo/video/000003");
     private static final Path FILE = Path.of("prepared.mp4");
+    private static final Path SECOND_FILE = Path.of("second.mp4");
     private final TestClock clock = new TestClock();
     private final CountDownLatch started = new CountDownLatch(1);
     private final CountDownLatch finish = new CountDownLatch(1);
@@ -39,15 +42,35 @@ class ModerationVideoPrefetchTest {
 
     private static final class TestClock extends Clock {
         private volatile Instant now = Instant.parse("2026-01-01T10:00:00Z");
+        private volatile CountDownLatch reads = new CountDownLatch(0);
 
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }
         @Override public Clock withZone(ZoneId zone) { return Clock.fixed(now, zone); }
-        @Override public Instant instant() { return now; }
+        @Override public Instant instant() {
+            Instant value = now;
+            reads.countDown();
+            return value;
+        }
+
+        void awaitReads() throws InterruptedException {
+            assertThat(reads.await(5, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    /** Переводим часы только после того, как загрузчик зафиксировал время готовности файла. */
+    private void completeLoads(int count) throws InterruptedException {
+        clock.reads = new CountDownLatch(count);
+        finish.countDown();
+        clock.awaitReads();
     }
 
     private void waitForRelease() {
+        waitFor(finish);
+    }
+
+    private static void waitFor(CountDownLatch gate) {
         try {
-            if (!finish.await(10, TimeUnit.SECONDS)) throw new AssertionError("Ожидание не завершилось");
+            if (!gate.await(10, TimeUnit.SECONDS)) throw new AssertionError("Ожидание не завершилось");
         } catch (InterruptedException stopped) {
             // При остановке работы источник или загрузчик всё ещё могут вернуть подготовленный результат.
             Thread.currentThread().interrupt();
@@ -69,6 +92,29 @@ class ModerationVideoPrefetchTest {
     void stop() {
         finish.countDown();
         if (prefetch != null) prefetch.close();
+    }
+
+    @Test
+    void takeReadyNeverWaitsOrStealsAnUnfinishedSlotAndTransfersOwnershipOnlyOnce() throws Exception {
+        start(Optional.of(FILE));
+        assertThat(prefetch.takeReady(FIRST)).isEmpty();
+        finish.countDown();
+        await().untilAsserted(() -> assertThat(prefetch.takeReady(FIRST)).contains(FILE));
+        assertThat(prefetch.takeReady(FIRST)).isEmpty();
+        assertThat(prefetch.take(FIRST)).isEmpty();
+        prefetch.close();
+        assertThat(cleaned).isEmpty();
+        assertThat(downloads).containsExactly(FIRST);
+    }
+
+    @Test
+    void takeReadyLeavesExpiredFilesForCleanup() throws Exception {
+        start(Optional.of(FILE));
+        completeLoads(1);
+        clock.now = clock.now.plus(Duration.ofMinutes(3));
+        assertThat(prefetch.takeReady(FIRST)).isEmpty();
+        prefetch.expire();
+        await().untilAsserted(() -> assertThat(cleaned).containsExactly(FILE));
     }
 
     @Test
@@ -138,7 +184,7 @@ class ModerationVideoPrefetchTest {
     @Test
     void expirationReclaimsOnlyTheUnconsumedFileAndAllowsAnotherCandidate() throws Exception {
         start(Optional.of(FILE));
-        finish.countDown();
+        completeLoads(1);
         prefetch.expire();
         assertThat(cleaned).isEmpty();
         clock.now = clock.now.plus(Duration.ofMinutes(3));
@@ -158,10 +204,10 @@ class ModerationVideoPrefetchTest {
     @Test
     void expiredMatchIsNotHandedOutEvenBeforeTheScheduledSweep() throws Exception {
         start(Optional.of(FILE));
+        completeLoads(1);
         clock.now = clock.now.plus(Duration.ofMinutes(3));
         assertThat(prefetch.take(FIRST)).isEmpty();
         assertThat(prefetch.take(FIRST)).isEmpty();
-        finish.countDown();
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(cleaned).containsExactly(FILE));
         prefetch.close();
         assertThat(cleaned).containsExactly(FILE);
@@ -171,6 +217,7 @@ class ModerationVideoPrefetchTest {
     void slowCleanupDoesNotBlockTheSlot() throws Exception {
         var cleaning = new CountDownLatch(1);
         prefetch = new ModerationVideoPrefetch(candidate -> {
+            clock.reads = new CountDownLatch(1);
             started.countDown();
             return Optional.of(FILE);
         }, path -> {
@@ -180,6 +227,7 @@ class ModerationVideoPrefetchTest {
         }, clock);
         prefetch.prepare(() -> Optional.of(FIRST));
         assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        clock.awaitReads();
         clock.now = clock.now.plus(Duration.ofMinutes(3));
         try (var callers = Executors.newFixedThreadPool(2)) {
             try {
@@ -228,5 +276,192 @@ class ModerationVideoPrefetchTest {
         prefetch.close();
         assertThat(downloads).containsExactly(FIRST);
         assertThat(cleaned).containsExactly(FILE);
+    }
+
+    @Test
+    void windowLoadsTwoDifferentPublicClipsAndReadyOneDoesNotWaitForSlowOne() throws Exception {
+        var both = new CountDownLatch(2);
+        prefetch = new ModerationVideoPrefetch(key -> {
+            downloads.add(key);
+            both.countDown();
+            if (key.equals(FIRST)) waitForRelease();
+            return Optional.of(key.equals(FIRST) ? FILE : SECOND_FILE);
+        }, cleaned::add, clock);
+        var unsupported = new Candidate("OTHER", "https://example.test/video/000004");
+        prefetch.prepareWindow(() -> List.of(unsupported, FIRST, FIRST, OTHER, THIRD));
+        assertThat(both.await(5, TimeUnit.SECONDS)).isTrue();
+        try (var caller = Executors.newSingleThreadExecutor()) {
+            try {
+                assertThat(caller.submit(() -> prefetch.take(OTHER)).get(5, TimeUnit.SECONDS))
+                        .contains(Optional.of(SECOND_FILE));
+                assertThat(prefetch.take(OTHER)).isEmpty();
+                assertThat(prefetch.take(THIRD)).isEmpty();
+            } finally {
+                finish.countDown();
+            }
+        }
+        assertThat(prefetch.take(FIRST)).contains(Optional.of(FILE));
+        assertThat(downloads).containsExactlyInAnyOrder(FIRST, OTHER);
+        assertThat(cleaned).isEmpty();
+    }
+
+    @Test
+    void slowDownloadStillHasTwoMinutesWhenItFinishes() throws Exception {
+        start(Optional.of(FILE));
+        clock.now = clock.now.plus(Duration.ofMinutes(3));
+        prefetch.expire();
+        completeLoads(1);
+        clock.now = clock.now.plusSeconds(119);
+        assertThat(prefetch.take(FIRST)).contains(Optional.of(FILE));
+        assertThat(cleaned).isEmpty();
+    }
+
+    private void startWindow() throws Exception {
+        var both = new CountDownLatch(2);
+        prefetch = new ModerationVideoPrefetch(key -> {
+            downloads.add(key);
+            both.countDown();
+            waitForRelease();
+            return Optional.of(key.equals(FIRST) ? FILE : key.equals(OTHER) ? SECOND_FILE : Path.of("third.mp4"));
+        }, cleaned::add, clock);
+        prefetch.prepareWindow(() -> List.of(FIRST, OTHER));
+        assertThat(both.await(5, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void expiredForeignKeysCannotBlockANewWindowUntilTheSweep() throws Exception {
+        startWindow();
+        completeLoads(2);
+        clock.now = clock.now.plus(Duration.ofMinutes(2));
+        prefetch.prepareWindow(() -> List.of(THIRD));
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            assertThat(downloads).containsExactlyInAnyOrder(FIRST, OTHER, THIRD);
+            assertThat(cleaned).containsExactlyInAnyOrder(FILE, SECOND_FILE);
+        });
+        assertThat(prefetch.take(FIRST)).isEmpty();
+        assertThat(prefetch.take(OTHER)).isEmpty();
+        assertThat(prefetch.take(THIRD)).contains(Optional.of(Path.of("third.mp4")));
+        prefetch.expire();
+        assertThat(cleaned).hasSize(2);
+    }
+
+    @Test
+    void twoClaimedDownloadsKeepTheirSlotsUntilCompletion() throws Exception {
+        startWindow();
+        var extra = new AtomicInteger();
+        try (var callers = Executors.newFixedThreadPool(2)) {
+            clock.reads = new CountDownLatch(2);
+            var one = callers.submit(() -> prefetch.take(FIRST));
+            var two = callers.submit(() -> prefetch.take(OTHER));
+            try {
+                clock.awaitReads();
+                assertThat(one.isDone()).isFalse();
+                assertThat(two.isDone()).isFalse();
+                for (int i = 0; i < 50; i++) {
+                    prefetch.prepareWindow(() -> {
+                        extra.incrementAndGet();
+                        return List.of(THIRD);
+                    });
+                }
+                assertThat(prefetch.take(FIRST)).isEmpty();
+                assertThat(prefetch.take(OTHER)).isEmpty();
+            } finally {
+                finish.countDown();
+            }
+            assertThat(one.get(5, TimeUnit.SECONDS)).contains(Optional.of(FILE));
+            assertThat(two.get(5, TimeUnit.SECONDS)).contains(Optional.of(SECOND_FILE));
+        }
+        assertThat(extra).hasValue(0);
+        assertThat(downloads).containsExactlyInAnyOrder(FIRST, OTHER);
+    }
+
+    @Test
+    void lateQueryCannotDownloadAClipAlreadyTakenDuringLookup() throws Exception {
+        start(Optional.of(FILE));
+        completeLoads(1);
+        var reading = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        prefetch.prepareWindow(() -> {
+            reading.countDown();
+            waitFor(resume);
+            return List.of(FIRST, OTHER);
+        });
+        try {
+            assertThat(reading.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(prefetch.take(FIRST)).contains(Optional.of(FILE));
+        } finally {
+            resume.countDown();
+        }
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(downloads).containsExactly(FIRST, OTHER));
+        assertThat(prefetch.take(FIRST)).isEmpty();
+        assertThat(prefetch.take(OTHER)).contains(Optional.of(FILE));
+    }
+
+    @Test
+    void lookupDoesNotDuplicateAnOrdinaryDownloadStartedOnAMiss() throws Exception {
+        var lookups = new AtomicInteger();
+        prefetch = new ModerationVideoPrefetch(key -> {
+            downloads.add(key);
+            return Optional.of(FILE);
+        }, cleaned::add, clock);
+        prefetch.prepareWindow(() -> {
+            lookups.incrementAndGet();
+            started.countDown();
+            waitForRelease();
+            return List.of(FIRST, OTHER);
+        });
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(prefetch.take(FIRST)).isEmpty();
+        for (int i = 0; i < 50; i++) {
+            prefetch.prepareWindow(() -> {
+                lookups.incrementAndGet();
+                return List.of(THIRD);
+            });
+        }
+        finish.countDown();
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(downloads).containsExactly(OTHER));
+        assertThat(prefetch.take(FIRST)).isEmpty();
+        assertThat(prefetch.take(OTHER)).contains(Optional.of(FILE));
+        assertThat(lookups).hasValue(1);
+    }
+
+    @Test
+    void interruptedWaiterLeavesItsLateFileForCleanupAndDoesNotAffectOtherClip() throws Exception {
+        startWindow();
+        clock.reads = new CountDownLatch(1);
+        var result = new CompletableFuture<Optional<Optional<Path>>>();
+        Thread waiter = Thread.ofPlatform().daemon().start(() -> result.complete(prefetch.take(FIRST)));
+        try {
+            clock.awaitReads();
+            waiter.interrupt();
+            assertThat(result.get(5, TimeUnit.SECONDS)).contains(Optional.empty());
+            assertThat(prefetch.take(FIRST)).isEmpty();
+        } finally {
+            finish.countDown();
+        }
+        assertThat(prefetch.take(OTHER)).contains(Optional.of(SECOND_FILE));
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(cleaned).containsExactly(FILE));
+        prefetch.close();
+        assertThat(cleaned).containsExactly(FILE);
+    }
+
+    @Test
+    void closeReclaimsBothLateFilesAndReleasesAWaitingSender() throws Exception {
+        startWindow();
+        clock.reads = new CountDownLatch(1);
+        try (var caller = Executors.newSingleThreadExecutor()) {
+            var waiting = caller.submit(() -> prefetch.take(FIRST));
+            try {
+                clock.awaitReads();
+                prefetch.close();
+                assertThat(waiting.get(5, TimeUnit.SECONDS)).contains(Optional.empty());
+            } finally {
+                finish.countDown();
+            }
+        }
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(cleaned).containsExactlyInAnyOrder(FILE, SECOND_FILE));
+        prefetch.close();
+        assertThat(cleaned).hasSize(2);
     }
 }

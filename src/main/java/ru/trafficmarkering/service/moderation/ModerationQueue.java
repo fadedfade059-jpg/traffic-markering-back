@@ -23,6 +23,7 @@ import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.repository.ModeratorRepository;
 import ru.trafficmarkering.service.application.ApplicationService;
 import ru.trafficmarkering.service.application.ApplicationRevisionSubmitted;
+import ru.trafficmarkering.service.notify.ApplicationNotifications.WorkSubmitted;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.util.PayoutCalculator;
 import ru.trafficmarkering.service.moderation.ModerationDelivery.Sent;
@@ -33,6 +34,7 @@ import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramExcept
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -85,6 +87,12 @@ public class ModerationQueue {
     // Ограничено числом отправителей. После рестарта оставшиеся без отправителя назначения
     // снова освобождаются по UNSENT_TIMEOUT, как и до изменения.
     private final Set<Long> sending = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<Long, ModerationFastCard> updating = new ConcurrentHashMap<>();
+    private final ThreadPoolExecutor videos = new ThreadPoolExecutor(SEND_THREADS, SEND_THREADS, 60, TimeUnit.SECONDS,
+            new SynchronousQueue<>(), Thread.ofPlatform().daemon().name("moderation-video-", 1).factory());
+    // В очереди остаются временные файлы. При перегрузке освобождаем файл, не занимая отправителя.
+    private final ThreadPoolExecutor uploads = new ThreadPoolExecutor(2, 2, 60, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(SEND_THREADS), Thread.ofPlatform().daemon().name("moderation-upload-", 1).factory());
 
     public ModerationQueue(ModerationProperties properties, ModerationTelegram telegram, ModerationVideoFetcher fetcher,
                            ModeratorRepository moderators, ModerationAssignmentRepository assignments,
@@ -108,6 +116,8 @@ public class ModerationQueue {
     public void stop() {
         dispatcher.shutdownNow();
         senders.shutdownNow();
+        videos.shutdownNow();
+        uploads.shutdown(); // принятые задачи должны вернуть временные файлы
         recordings.shutdown();
         edits.shutdown();
     }
@@ -131,8 +141,8 @@ public class ModerationQueue {
         kick();
     }
 
-    @TransactionalEventListener
-    public void onRevisionSubmitted(ApplicationRevisionSubmitted event) {
+    @TransactionalEventListener({ApplicationRevisionSubmitted.class, WorkSubmitted.class})
+    public void onSubmitted() {
         kick();
     }
 
@@ -348,28 +358,102 @@ public class ModerationQueue {
         if (!sending.add(claim.assignmentId())) {
             return;
         }
+        ModerationFastCard fast = null;
+        Sent saved = null;
         try {
-            deliver(claim);
+            if (claim.platform() == Platform.TIKTOK && !claim.card().trial() && claim.fileId() == null
+                    && claim.videoUrl() != null && !claim.videoUrl().isBlank()) {
+                fast = new ModerationFastCard(claim, client(), fetcher, videos,
+                        message -> assignments.canLoadVideo(claim.assignmentId(), claim.chatId(), message),
+                        Duration.ofMillis(1200));
+                updating.put(claim.assignmentId(), fast);
+            }
+            saved = deliver(claim, fast);
         } finally {
             sending.remove(claim.assignmentId());
+            if (fast != null) {
+                var active = fast;
+                fast.finish(saved, uploads, updated -> saveVideo(claim, updated), updated -> reconcileEdit(claim, updated),
+                        () -> updating.remove(claim.assignmentId(), active));
+            }
         }
     }
 
-    private void deliver(Claim claim) {
+    void noteKeyboard(long id, long chat, Object buttons) {
+        var target = updating.get(id);
+        if (target != null) {
+            target.menu(chat, buttons);
+        }
+    }
+
+    private boolean saveVideo(Claim claim, Sent updated) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            if (!sessions.lockForAction(claim.assignmentId(), claim.chatId())
+                    || !assignments.canLoadVideo(claim.assignmentId(), claim.chatId(), updated.messageId())) {
+                return false;
+            }
+            return assignments.findById(claim.assignmentId()).map(a -> {
+                if (!a.active() || !Objects.equals(a.getMessageId(), updated.messageId())) {
+                    return false;
+                }
+                updated.store(a);
+                return true;
+            }).orElse(false);
+        }));
+    }
+
+    /** Telegram принял правку, пока в БД уже завершали назначение. Восстанавливаем итог
+     * по зафиксированному решению, не возвращая кнопки и не меняя решение в базе. */
+    private void reconcileEdit(Claim claim, Sent updated) {
+        long chat = claim.chatId();
+        String text = tx.execute(status -> {
+            var a = assignments.findById(claim.assignmentId()).orElse(null);
+            if (a == null || !Objects.equals(a.getChatId(), chat) || !Objects.equals(a.getMessageId(), updated.messageId())
+                    || !a.getModerator().isEnabled() || !a.getModerator().hasPrivateChat()
+                    || !Objects.equals(a.getModerator().getChatId(), chat) || a.getApplicationId() == null) {
+                return null;
+            }
+            if (a.getStatus() == Status.REVISION) {
+                return revisionText(a.getApplicationPublicId(), a.getReason());
+            }
+            if (a.getStatus() != Status.DECIDED && a.getStatus() != Status.CANCELLED && !a.active()) {
+                return null;
+            }
+            var app = applications.getById(a.getApplicationId()).orElse(null);
+            if (app == null || app.getRevisionCount() != a.getRevisionCount()) {
+                return null;
+            }
+            if (a.getStatus() == Status.DECIDED && a.getDecision() != null) {
+                String verdict = ModerationCard.verdict(a.getDecision(), a.getReason(), a.getPayoutReductionPercent());
+                return ModerationCard.closed(card(app), updated.media(), verdict);
+            }
+            return app.getStatus() == ApplicationStatus.PENDING ? null
+                    : ModerationCard.closed(card(app), updated.media(), "ℹ️ Решено на сайте");
+        });
+        if (text == null) {
+            client().deleteMessage(chat, updated.messageId());
+        } else if (updated.media() == ModerationCard.Media.BOTH) {
+            closeCardText(chat, updated, text);
+        } else if (!closeSingleReview(chat, updated, text)) {
+            client().editMarkup(chat, updated.messageId(), null);
+        }
+    }
+
+    private Sent deliver(Claim claim, ModerationFastCard fast) {
         Sent sent;
         try {
             sent = new ModerationDelivery(client(), fetcher, claim, hold(),
-                    () -> assignments.deliveryCancelled(claim.assignmentId(), claim.chatId()), recordings).send();
+                    () -> assignments.deliveryCancelled(claim.assignmentId(), claim.chatId()), recordings).send(fast);
             if (sent == null) {
-                return;
+                return null;
             }
         } catch (TelegramException e) {
             fail(claim, e);
-            return;
+            return null;
         } catch (RuntimeException e) {
-            log.error("Модерация: заявка {} не отправлена", claim.assignmentId(), e);
+            log.error("Модерация: ошибка выдачи ({})", e.getClass().getSimpleName());
             markFailed(claim);
-            return;
+            return null;
         }
         Boolean stillActive;
         try {
@@ -386,32 +470,36 @@ public class ModerationQueue {
         if (!Boolean.TRUE.equals(stillActive)) {
             // Пока шла отправка, ролик решили на сайте, тест отменили или менеджера убрали из списка.
             client().deleteMessage(claim.chatId(), sent.messageId());
+            return null;
         } else if (!claim.card().trial()) {
             prepareNext(claim.assignmentId(), claim.chatId());
         }
+        return sent;
     }
 
     /** Сохранение карточки уже завершено. В фоновую задачу не передаём саму карточку,
      * сведения о креаторе или ссылку на запись статистики. */
     private void prepareNext(long assignmentId, long chatId) {
         try {
-            fetcher.prepareNext(() -> nextCandidate(assignmentId, chatId));
+            fetcher.prepareWindow(() -> nextCandidates(assignmentId, chatId));
         } catch (RuntimeException e) {
             log.debug("Модерация: подготовка следующего ролика недоступна ({})", e.getClass().getSimpleName());
         }
     }
 
-    Optional<ModerationVideoFetcher.Candidate> nextCandidate(long assignmentId, long chatId) {
+    List<ModerationVideoFetcher.Candidate> nextCandidates(long assignmentId, long chatId) {
         Instant now = Instant.now();
         return moderators.findByTelegramId(chatId)
                 .filter(moderator -> moderator.available(now))
-                .flatMap(moderator -> assignments.peekNextVideo(assignmentId, moderator.getId(), chatId, now, now.minus(hold())))
-                .map(video -> new ModerationVideoFetcher.Candidate(video.getPublicId(), video.getVideoUrl()));
+                .stream()
+                .flatMap(moderator -> assignments.peekNextVideos(assignmentId, moderator.getId(), chatId, now, now.minus(hold())).stream())
+                .map(video -> new ModerationVideoFetcher.Candidate(video.getPublicId(), video.getVideoUrl()))
+                .toList();
     }
 
     /** 403 — менеджер заблокировал бота: снимаем заявку и ставим его на паузу, ролик уйдёт другим */
     private void fail(Claim claim, TelegramException e) {
-        log.warn("Модерация: заявка {} не доставлена в чат {}: {}", claim.assignmentId(), claim.chatId(), e.getMessage());
+        log.warn("Модерация: карточка не доставлена, код Telegram {}", e.getCode());
         tx.executeWithoutResult(status -> assignments.findById(claim.assignmentId()).ifPresent(assignment -> {
             if (assignment.active()) {
                 assignment.close(Status.FAILED, Instant.now());
@@ -466,6 +554,7 @@ public class ModerationQueue {
 
     boolean openRevision(long id, long telegramId, long cardId) {
         return Boolean.TRUE.equals(tx.execute(status -> {
+            if (!sessions.lockForAction(id, telegramId)) return false;
             var a = revisable(id, telegramId);
             if (a == null || a.getMessageId() != cardId) {
                 return false;
@@ -479,15 +568,19 @@ public class ModerationQueue {
 
     /** Команда работает и для уже доставленных карточек со старым набором кнопок. */
     Optional<RevisionCard> currentRevisionCard(long moderatorId, long chat) {
-        return tx.execute(status -> assignments.findFirstByModeratorIdAndStatus(moderatorId, Status.ACTIVE)
-                .filter(a -> a.getMessageId() != null && !a.isTrial() && Objects.equals(a.getChatId(), chat))
-                .filter(a -> openRevision(a.getId(), chat, a.getMessageId()))
-                .map(a -> new RevisionCard(a.getId(), a.getMessageId())));
+        return tx.execute(status -> {
+            sessions.lockModerator(moderatorId);
+            return assignments.findFirstByModeratorIdAndStatus(moderatorId, Status.ACTIVE)
+                    .filter(a -> a.getMessageId() != null && !a.isTrial() && Objects.equals(a.getChatId(), chat))
+                    .filter(a -> openRevision(a.getId(), chat, a.getMessageId()))
+                    .map(a -> new RevisionCard(a.getId(), a.getMessageId()));
+        });
     }
 
     // У текстового запроса нет готовой причины. Кнопка подтверждения подходит только к своему превью.
     boolean beginRevision(long id, long telegramId, long cardId, long promptId, String reason) {
         return Boolean.TRUE.equals(tx.execute(status -> {
+            if (!sessions.lockForAction(id, telegramId)) return false;
             var a = revisable(id, telegramId);
             if (a == null || a.getMessageId() != cardId || promptId <= cardId
                     || (a.getInputPromptId() != null && a.getInputPromptId() >= promptId)) {
@@ -503,6 +596,7 @@ public class ModerationQueue {
 
     boolean cancelRevision(long id, long telegramId, long promptId) {
         return Boolean.TRUE.equals(tx.execute(status -> {
+            if (!sessions.lockForAction(id, telegramId)) return false;
             var a = revisable(id, telegramId);
             if (a == null || !a.isAwaitingRevision() || !Objects.equals(a.getInputPromptId(), promptId)) {
                 return false;
@@ -551,15 +645,20 @@ public class ModerationQueue {
         }
         kick();
         if (telegram.enabled()) {
-            editAsync(() -> closeCardText(telegramId, result.sent(),
-                    "🔄 <b>Статистика на доработке</b> · <code>" + TelegramClient.escape(result.publicId())
-                            + "</code>\n" + TelegramClient.escape(result.reason())));
+            editAsync(() -> closeCardText(telegramId, result.sent(), revisionText(result.publicId(), result.reason())));
         }
         return new Outcome(true, "Статистика отправлена на доработку");
     }
 
+    private static String revisionText(String publicId, String reason) {
+        return "🔄 <b>Статистика на доработке</b> · <code>" + TelegramClient.escape(publicId)
+                + "</code>\n" + TelegramClient.escape(reason);
+    }
+
     private boolean beginInput(long assignmentId, long telegramId, long promptId, boolean rejection) {
         return Boolean.TRUE.equals(tx.execute(status -> {
+            // Догрузка и ввод меняют одну версию назначения. Блокируем до первого чтения.
+            if (!sessions.lockForAction(assignmentId, telegramId)) return false;
             ModerationAssignment assignment = ownActive(assignmentId, telegramId);
             if (assignment == null || promptId <= 0
                     || (assignment.getInputPromptId() != null && assignment.getInputPromptId() >= promptId)) {
@@ -581,7 +680,10 @@ public class ModerationQueue {
         }
         return tx.execute(status -> moderators.findByTelegramId(telegramId)
                 .filter(Moderator::isEnabled)
-                .flatMap(m -> assignments.findFirstByModeratorIdAndStatus(m.getId(), Status.ACTIVE))
+                .flatMap(m -> {
+                    sessions.lockModerator(m.getId());
+                    return assignments.findFirstByModeratorIdAndStatus(m.getId(), Status.ACTIVE);
+                })
                 .filter(a -> a.getExpiresAt().isAfter(Instant.now()) && !a.isAwaitingReason() && !a.isAwaitingRevision()
                         && Objects.equals(a.getInputPromptId(), promptId))
                 .filter(a -> a.getReductionReplyId() == null || a.getReductionReplyId() < replyId)
@@ -607,6 +709,7 @@ public class ModerationQueue {
 
     public boolean cancelReduction(long assignmentId, long telegramId, long replyId) {
         return Boolean.TRUE.equals(tx.execute(status -> {
+            if (!sessions.lockForAction(assignmentId, telegramId)) return false;
             ModerationAssignment assignment = ownActive(assignmentId, telegramId);
             if (assignment == null || !Objects.equals(assignment.getReductionReplyId(), replyId)) {
                 return false;
@@ -756,6 +859,7 @@ public class ModerationQueue {
     /** При смене действия предыдущий ввод и кнопки подтверждения становятся недействительны. */
     public boolean resetInput(long assignmentId, long telegramId) {
         return Boolean.TRUE.equals(tx.execute(status -> {
+            if (!sessions.lockForAction(assignmentId, telegramId)) return false;
             ModerationAssignment assignment = ownActive(assignmentId, telegramId);
             if (assignment == null) {
                 return false;
@@ -832,7 +936,7 @@ public class ModerationQueue {
                 }
             }
             case VIDEO, RECORDING -> {
-                if (!client().editCaption(chatId, messageId, text, null)) {
+                if (!client().editCaption(chatId, messageId, text, null) && !closeSingleReview(chatId, sent, text)) {
                     client().editMarkup(chatId, messageId, null);
                 }
             }
@@ -841,6 +945,22 @@ public class ModerationQueue {
                     client().editMarkup(chatId, messageId, null);
                 }
             }
+        }
+    }
+
+    // У обычной карточки с одним видео подпись меняет editCaption, у ранней — rich_message.
+    private boolean closeSingleReview(long chatId, Sent sent, String text) {
+        if (sent.recordingId() == null && sent.videoId() == null) {
+            return false;
+        }
+        try {
+            client().updateReview(chatId, sent.messageId(),
+                    sent.videoId() == null ? null : new TelegramClient.RichVideo(sent.videoId(), null),
+                    sent.recordingId() == null ? null : new TelegramClient.RichVideo(sent.recordingId(), null),
+                    text, null);
+            return true;
+        } catch (TelegramException failure) {
+            return false;
         }
     }
 

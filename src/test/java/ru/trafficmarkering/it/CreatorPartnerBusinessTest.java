@@ -35,7 +35,7 @@ class CreatorPartnerBusinessTest extends CreatorFlowSupport {
             jdbc.update("update application set fraud_status=? where id=?", flag, app);
             assertThat(summary(owner).path("activeCount").asInt()).isEqualTo(flag.equals("VERIFIED") ? 1 : 0);
         }
-        ageSnapshots(app, Duration.ofDays(8));
+        ageApprovedWork(app, Duration.ofDays(8));
         earnings.process();
         String id = send(author, 300_000L);
         assertThat(summary(owner).path("earnedKopecks").asLong()).isZero();

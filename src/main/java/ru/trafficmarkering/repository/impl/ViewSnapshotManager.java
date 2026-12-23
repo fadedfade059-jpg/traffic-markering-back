@@ -23,7 +23,7 @@ class ViewSnapshotManager implements GetterViewSnapshot, SaverViewSnapshot {
             return List.of();
         }
         try {
-            return viewSnapshotRepo.findByApplicationIdOrderByCapturedAtDesc(applicationId);
+            return viewSnapshotRepo.findByApplicationIdOrderByCapturedAtDescIdDesc(applicationId);
         } catch (Exception e) {
             log.error(e);
             throw new RuntimeException("Database exception", e);

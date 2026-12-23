@@ -65,29 +65,35 @@ class AdminPayoutTrialBusinessTest extends BusinessTest {
     }
 
     @Test
-    void privateTrialCanSimulateAllThreeRemindersWithoutAdvancingTheSubmissionDate() {
+    void privateTrialSendsOneNotificationWithTheSameDeadlineAsTheSite() {
         var notices = new PayoutTrialAlerts(jdbc, telegram);
         var code = create("TON", 8650);
-        String submitted = detail(code).at("/transaction/createdAt").asText();
-        for (int stage = 0; stage <= 3; stage++) {
-            clearInvocations(client);
-            notices.dispatch();
-            notices.dispatch();
-            var text = ArgumentCaptor.forClass(String.class);
-            var menu = ArgumentCaptor.forClass(Object.class);
-            verify(client).sendMessage(eq(chat), text.capture(), menu.capture(), isNull());
-            assertThat(text.getValue()).contains(code, "ТЕСТ", "86,50 USDT",
-                    List.of("Новая заявка", "суток", "час", "истёк").get(stage));
-            assertThat(detail(code).at("/transaction/createdAt").asText()).isEqualTo(submitted);
-            verify(client, never()).sendMessage(longThat(id -> id != chat), contains(code), any(), any());
-            if (stage < 3) {
-                String next = button(menu.getAllValues(), "pay:age:" + code + ":" + (stage + 1));
-                callback(next);
-                callback(next);
-            }
-        }
-        var result = detail(code).path("transfer");
-        assertThat(java.time.Instant.parse(result.required("dueAt").asText())).isBefore(java.time.Instant.now());
+        var submitted = java.time.Instant.parse(detail(code).at("/transaction/createdAt").asText());
+        var due = submitted.plus(java.time.Duration.ofHours(72));
+        clearInvocations(client);
+        notices.dispatch();
+        notices.dispatch();
+        jdbc.update("update payout_trial set approved_at=now()-interval '10 days' where public_id=?", code);
+        new PayoutTrialAlerts(jdbc, telegram).dispatch();
+        var text = ArgumentCaptor.forClass(String.class);
+        var menu = ArgumentCaptor.forClass(Object.class);
+        verify(client).sendMessage(eq(chat), text.capture(), menu.capture(), isNull());
+        assertThat(text.getValue()).contains(code, "ТЕСТ", "86,50 USDT", "Новая заявка",
+                java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
+                        .withZone(java.time.ZoneId.of("Europe/Moscow")).format(due));
+        assertThat(menu.getValue().toString()).contains("pay:view:" + code, "pay:list:0").doesNotContain("pay:age:");
+        verify(client, never()).sendMessage(longThat(id -> id != chat), contains(code), any(), any());
+        assertThat(java.time.Instant.parse(detail(code).at("/transaction/createdAt").asText())).isEqualTo(submitted);
+        assertThat(java.time.Instant.parse(detail(code).at("/transfer/dueAt").asText())).isEqualTo(due);
+        String expire = button(menu.getValue(), "pay:expire:" + code);
+        callback(expire);
+        var expiredAt = java.time.Instant.parse(detail(code).at("/transfer/dueAt").asText());
+        assertThat(expiredAt).isBeforeOrEqualTo(java.time.Instant.now());
+        callback(expire);
+        assertThat(java.time.Instant.parse(detail(code).at("/transfer/dueAt").asText())).isEqualTo(expiredAt);
+        clearInvocations(client);
+        notices.dispatch();
+        verify(client, never()).sendMessage(eq(chat), contains(code), any(), any());
         assertNoPosting(code);
     }
 
