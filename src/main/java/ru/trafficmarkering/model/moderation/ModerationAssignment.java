@@ -40,6 +40,8 @@ public class ModerationAssignment {
         ACTIVE,
         /** Менеджер принял или отклонил */
         DECIDED,
+        /** Запрошена новая запись статистики. Это не отказ и не решение о деньгах. */
+        REVISION,
         /** Менеджер передал ролик без решения. В статистику просрочек не входит. */
         SKIPPED,
         /** Время вышло — заявка ушла следующему */
@@ -94,6 +96,12 @@ public class ModerationAssignment {
     @Builder.Default
     @Column(name = "awaiting_reason", nullable = false)
     private boolean awaitingReason = false;
+
+    @Column(name = "awaiting_revision", nullable = false)
+    private boolean awaitingRevision;
+
+    @Column(name = "revision_count", nullable = false)
+    private int revisionCount;
 
     /** Один активный запрос на заявку: причина отказа (awaitingReason) или снижение. */
     @Column(name = "reduction_prompt_id")
@@ -153,6 +161,7 @@ public class ModerationAssignment {
 
     public void resetInput() {
         awaitingReason = false;
+        awaitingRevision = false;
         inputPromptId = null;
         reductionReplyId = null;
         payoutReductionPercent = null;

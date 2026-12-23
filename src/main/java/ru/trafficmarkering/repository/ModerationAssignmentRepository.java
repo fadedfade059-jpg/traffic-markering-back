@@ -50,15 +50,24 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
                 LEFT JOIN application a ON a.id = ma.application_id
                 WHERE ma.id = :id AND ma.status = 'ACTIVE' AND ma.message_id IS NULL
                   AND ma.chat_id = :chat AND m.enabled AND m.telegram_id = :chat AND m.chat_id = :chat
-                  AND (ma.trial IS NOT NULL OR a.status = 'PENDING')
+                  AND (ma.trial IS NOT NULL OR (a.status = 'PENDING' AND a.revision_requested_at IS NULL
+                       AND a.revision_count = ma.revision_count))
             )
             """, nativeQuery = true)
     boolean deliveryCancelled(@Param("id") long assignmentId, @Param("chat") long chat);
 
+    @Query(value = """
+            SELECT EXISTS (SELECT 1 FROM application a WHERE a.id = :app
+                AND (a.revision_requested_at IS NOT NULL OR a.revision_count <> :revision))
+            """, nativeQuery = true)
+    boolean outdatedRecording(@Param("app") UUID app, @Param("revision") int revision);
+
     /** Последний file_id ролика: повторная раздача уходит без скачивания */
     Optional<ModerationAssignment> findFirstByApplicationIdAndVideoFileIdNotNullOrderByIdDesc(UUID applicationId);
 
-    Optional<ModerationAssignment> findFirstByApplicationIdAndStatsFileIdNotNullOrderByIdDesc(UUID applicationId);
+    // У одной заявки может быть несколько версий статистики. Старую запись не показываем как новую.
+    Optional<ModerationAssignment> findFirstByApplicationIdAndRevisionCountAndStatsFileIdNotNullOrderByIdDesc(
+            UUID applicationId, int revisionCount);
 
     /**
      * Общий порядок для выдачи и чтения очереди. Добровольный пропуск действует только
@@ -69,10 +78,17 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
             CROSS JOIN LATERAL (
                 SELECT count(*) AS attempts, max(m.closed_at) FILTER (WHERE m.status = 'SKIPPED') AS last_skip
                 FROM moderation_assignment m
-                WHERE m.application_id = a.id AND m.moderator_id = :moderatorId
+                WHERE m.application_id = a.id AND m.moderator_id = :moderatorId AND m.revision_count = a.revision_count
             ) seen
             WHERE a.status = 'PENDING'
-              AND (seen.last_skip IS NULL OR seen.last_skip <= :skipBefore)
+              AND a.revision_requested_at IS NULL
+              AND (
+                  ((seen.last_skip IS NULL OR seen.last_skip <= :skipBefore)
+                   AND NOT EXISTS (SELECT 1 FROM moderation_session s WHERE s.moderator_id = :moderatorId))
+                  OR EXISTS (SELECT 1 FROM moderation_session_item i
+                             WHERE i.moderator_id = :moderatorId AND i.application_id = a.id
+                               AND i.revision_count = a.revision_count AND NOT i.skipped)
+              )
               AND NOT EXISTS (SELECT 1 FROM moderation_assignment m
                               WHERE m.application_id = a.id AND m.status = 'ACTIVE')
             ORDER BY (seen.last_skip IS NOT NULL), seen.attempts, COALESCE(a.submitted_at, a.created_at), a.id
@@ -100,6 +116,7 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
                   WHERE ma.id = :assignmentId AND ma.moderator_id = :moderatorId
                     AND ma.status = 'ACTIVE' AND ma.message_id IS NOT NULL AND ma.expires_at > :now
                     AND ma.trial IS NULL AND ma.trial_owner_id IS NULL AND current_app.status = 'PENDING'
+                    AND current_app.revision_requested_at IS NULL AND current_app.revision_count = ma.revision_count
                     AND ma.chat_id = :chat AND m.chat_id = :chat AND m.telegram_id = :chat
                     AND m.enabled AND NOT m.paused
               )
@@ -113,7 +130,7 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
         String getVideoUrl();
     }
 
-    @Query(value = "SELECT count(*) FROM application a WHERE a.status = 'PENDING' AND NOT EXISTS "
+    @Query(value = "SELECT count(*) FROM application a WHERE a.status = 'PENDING' AND a.revision_requested_at IS NULL AND NOT EXISTS "
             + "(SELECT 1 FROM moderation_assignment m WHERE m.application_id = a.id AND m.status = 'ACTIVE')",
             nativeQuery = true)
     long countWaiting();

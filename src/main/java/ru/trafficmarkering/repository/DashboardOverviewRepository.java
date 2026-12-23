@@ -25,7 +25,7 @@ public class DashboardOverviewRepository {
             select creator_id, campaign_id, status, status in ('APPROVED', 'COMPLETED') as approved,
                    coalesce(submitted_at, created_at) as sent_at, views, views_synced_at,
                    submitted_at is not null and billing_views is not null as by_snapshot,
-                   accrued_kopecks, credited_kopecks
+                   accrued_kopecks, credited_kopecks, revision_requested_at
             from application where status <> 'IN_PROGRESS' and video_url is not null
             """;
 
@@ -83,7 +83,7 @@ public class DashboardOverviewRepository {
 
     private static final String QUEUE = """
             with submissions as (%s), work as (
-                select *, status = 'PENDING' as waiting,
+                select *, status = 'PENDING' and revision_requested_at is null as waiting,
                        approved and accrued_kopecks > credited_kopecks as uncredited
                 from submissions where sent_at < :until
             )

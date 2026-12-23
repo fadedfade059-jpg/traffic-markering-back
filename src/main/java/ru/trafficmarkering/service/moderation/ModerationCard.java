@@ -25,6 +25,12 @@ import static ru.trafficmarkering.service.studio.telegram.TelegramClient.keyboar
 final class ModerationCard {
 
     static final int CAPTION_LIMIT = 1024;
+    static final List<String> REVISION_REASONS = List.of(
+            "Покажите переход от профиля к ролику и его статистике без склеек.",
+            "Покажите число просмотров и дату публикации крупным планом.",
+            "Покажите страны и доли зрителей в статистике этого ролика.",
+            "Покажите разбивку аудитории ролика по возрасту.",
+            "Пришлите читаемую запись экрана целиком. Текущую не удаётся проверить.");
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
 
     /** Причины отказа одной кнопкой; креатор видит текст причины */
@@ -44,17 +50,21 @@ final class ModerationCard {
     record Data(String publicId, String campaignTitle, String memo, String creatorName, String platform,
                 String videoUrl, String contentTopic, Long rateKopecks, FraudStatus fraudStatus, int fraudScore,
                 String statsRecordingKey, Long views, long payout, boolean conditionalBonuses, History history,
-                boolean trial) {
+                boolean trial, int revisionCount, String progress) {
 
         static Data trial(ModerationAssignment assignment, History history) {
             var sample = assignment.getTrial();
             return new Data(assignment.getApplicationPublicId(), sample.campaignTitle(), sample.memo(),
                     "Тестовый креатор", sample.platform().getDescription(), sample.videoUrl(), sample.contentTopic(),
                     sample.rateKopecks(), null, 0, sample.statsRecordingKey(), sample.views(), assignment.trialPayout(),
-                    false, history, true);
+                    false, history, true, 0, "");
         }
 
         static Data of(Application application, long payout, History history) {
+            return of(application, payout, history, "");
+        }
+
+        static Data of(Application application, long payout, History history, String progress) {
             Campaign campaign = application.getCampaign();
             boolean snapshot = application.submittedBySnapshot();
             Long views = application.getViews();
@@ -69,7 +79,8 @@ final class ModerationCard {
                     application.getVideoUrl(), application.getContentTopic(),
                     snapshot ? application.reservedRate() : application.rateFor(campaign),
                     application.fraudStatus(), application.fraudScoreValue(), application.getStatsRecordingKey(),
-                    views, payout, snapshot && application.reservedRate() > application.creditableRate(), history, false);
+                    views, payout, snapshot && application.reservedRate() > application.creditableRate(), history, false,
+                    application.getRevisionCount(), progress);
         }
     }
 
@@ -105,6 +116,12 @@ final class ModerationCard {
             head.append("🧪 <b>ТЕСТ · Без начислений</b>\n");
         }
         head.append("🎬 <b>Ролик на модерацию</b> · <code>").append(escape(data.publicId())).append("</code>\n");
+        if (pending && data.progress() != null && !data.progress().isBlank()) {
+            head.append("📋 <b>").append(escape(data.progress())).append("</b>\n");
+        }
+        if (pending && data.revisionCount() > 0) {
+            head.append("🔄 Исправленная статистика · доработка №").append(data.revisionCount()).append('\n');
+        }
         head.append("Кампания: <b>").append(escape(shorten(data.campaignTitle(), 80))).append("</b>\n");
         head.append("Креатор: ").append(escape(shorten(data.creatorName(), 48)));
         if (data.platform() != null) {
@@ -206,11 +223,37 @@ final class ModerationCard {
     }
 
     static Map<String, Object> decisionKeyboard(long assignmentId) {
-        return keyboard(List.of(List.of(
+        return decisionKeyboard(assignmentId, false);
+    }
+
+    static Map<String, Object> decisionKeyboard(long assignmentId, boolean trial) {
+        List<List<Map<String, Object>>> rows = new ArrayList<>();
+        rows.add(List.of(
                 button("✅ Принять", "ok:" + assignmentId),
-                button("❌ Отклонить", "no:" + assignmentId)),
-                List.of(button("↘️ Снизить выплату", "cut:" + assignmentId)),
-                List.of(skipButton(assignmentId))));
+                button("❌ Отклонить", "no:" + assignmentId)));
+        if (!trial) {
+            rows.add(List.of(button("🔄 На доработку", "rev:" + assignmentId)));
+        }
+        rows.add(List.of(button("↘️ Снизить выплату", "cut:" + assignmentId)));
+        rows.add(List.of(skipButton(assignmentId)));
+        return keyboard(rows);
+    }
+
+    static Map<String, Object> revisionKeyboard(long id) {
+        List<List<Map<String, Object>>> rows = new ArrayList<>();
+        String[] labels = {"Профиль и переход к ролику", "Просмотры и дата", "Страны зрителей",
+                "Возраст зрителей", "Нечитаемая запись"};
+        for (int i = 0; i < labels.length; i++) {
+            rows.add(List.of(button(labels[i], "rvp:" + id + ":" + i)));
+        }
+        rows.add(List.of(button("✍️ Своя причина", "rvt:" + id)));
+        rows.add(List.of(button("↩️ Назад", "bk:" + id)));
+        return keyboard(rows);
+    }
+
+    static Map<String, Object> revisionConfirm(long id) {
+        return keyboard(List.of(List.of(button("Отправить на доработку", "rvs:" + id)),
+                List.of(button("↩️ Другой вариант", "rve:" + id))));
     }
 
     private static Map<String, Object> skipButton(long assignmentId) {

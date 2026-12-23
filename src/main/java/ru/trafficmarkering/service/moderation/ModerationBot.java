@@ -39,6 +39,8 @@ public class ModerationBot {
 
     static final int REASON_MAX = 500;
     private static final String REDUCTION_PROMPT = "Снижение выплаты";
+    private static final String REVISION_PROMPT = "Доработка статистики · заявка №";
+    private static final Pattern REVISION = Pattern.compile(REVISION_PROMPT + "([0-9]{1,18})\\n.*", Pattern.DOTALL);
     private static final Pattern REDUCTION = Pattern.compile("([1-9][0-9]?)%?\\s+(.+)", Pattern.DOTALL);
 
     /** Часовые пояса для кнопок: смещение и подсказка-город */
@@ -67,6 +69,7 @@ public class ModerationBot {
     private final ModerationProperties properties;
     private final ModerationDigest digest;
     private final PayoutBot payouts;
+    private final ModerationSessions sessions;
     private final Map<Long, Boolean> seenUpdates = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, false) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Long, Boolean> eldest) {
@@ -81,7 +84,9 @@ public class ModerationBot {
     });
 
     public ModerationBot(ModerationTelegram telegram, ModerationQueue queue, ModeratorRoster roster,
-                         ModerationProperties properties, ModerationDigest digest, PayoutBot payouts) {
+                         ModerationProperties properties, ModerationDigest digest, PayoutBot payouts,
+                         ModerationSessions sessions) {
+        this.sessions = sessions;
         this.payouts = payouts;
         this.digest = digest;
         this.properties = properties;
@@ -162,6 +167,17 @@ public class ModerationBot {
         Moderator moderator = found.get();
         if (command.isEmpty() && !text.isEmpty()) {
             JsonNode prompt = message.path("reply_to_message");
+            Matcher revision = REVISION.matcher(prompt.path("text").asText(""));
+            if (revision.matches()) {
+                if (text.length() > 300) {
+                    reply(chatId, "Укажите до 300 символов и ответьте на тот же запрос.", null);
+                    return;
+                }
+                var result = queue.requestRevision(Long.parseLong(revision.group(1)), chatId,
+                        prompt.path("message_id").asLong(), text);
+                reply(chatId, escape(result.toast()), null);
+                return;
+            }
             if (prompt.path("text").asText("").startsWith(REDUCTION_PROMPT)) {
                 reductionReply(chatId, from.path("id").asLong(), prompt.path("message_id").asLong(),
                         message.path("message_id").asLong(), text);
@@ -179,7 +195,7 @@ public class ModerationBot {
                     return;
                 }
                 ModerationQueue.Outcome outcome = queue.rejectReply(awaiting.get(), chatId, promptId, text);
-                reply(chatId, outcome.done() ? "❌ Отклонено. Следующий ролик — уже в пути." : escape(outcome.toast()), null);
+                reply(chatId, outcome.done() ? "❌ Отклонено." : escape(outcome.toast()), null);
                 return;
             }
         }
@@ -199,6 +215,11 @@ public class ModerationBot {
             case "/off", "/pause" -> pause(chatId, moderator, null);
             case "/on", "/resume" -> resume(chatId, moderator, null);
             case "/stats" -> reply(chatId, statsText(moderator), null);
+            case "/session" -> session(chatId, moderator, null, sessions.status(moderator.getId()));
+            case "/revision" -> queue.currentRevisionCard(moderator.getId(), chatId).ifPresentOrElse(card -> {
+                client().editMarkup(chatId, card.messageId(), ModerationCard.revisionKeyboard(card.assignmentId()));
+                reply(chatId, "Выберите причину под текущим роликом. «Назад» вернёт обычные кнопки.", null);
+            }, () -> reply(chatId, "Нет активной карточки для доработки статистики.", null));
             case "/help" -> reply(chatId, helpText(), null);
             default -> reply(chatId, statusText(moderator), statusKeyboard(moderator));
         }
@@ -281,6 +302,64 @@ public class ModerationBot {
         String action = parts[0];
         try {
             switch (action) {
+                case "sess" -> {
+                    long mid = moderator.getId();
+                    var state = switch (parts[1]) {
+                        case "start" -> sessions.start(mid, Long.parseLong(parts[2]));
+                        case "finish" -> sessions.finish(mid, Long.parseLong(parts[2]));
+                        default -> sessions.status(mid);
+                    };
+                    if ("start".equals(parts[1]) || "finish".equals(parts[1])) {
+                        queue.kick();
+                    }
+                    client().answerCallback(callbackId, null);
+                    session(chatId, moderator, messageId, state);
+                }
+                case "rev" -> {
+                    long id = Long.parseLong(parts[1]);
+                    if (!queue.openRevision(id, telegramId, messageId)) {
+                        client().answerCallback(callbackId, "Доработка недоступна для этой карточки");
+                        return;
+                    }
+                    client().answerCallback(callbackId, "Какую часть статистики нужно исправить?");
+                    client().editMarkup(chatId, messageId, ModerationCard.revisionKeyboard(id));
+                }
+                case "rvp", "rvt" -> {
+                    long id = Long.parseLong(parts[1]);
+                    boolean custom = "rvt".equals(action);
+                    String reason = custom ? null : ModerationCard.REVISION_REASONS.get(Integer.parseInt(parts[2]));
+                    if (!queue.ownsActive(id, telegramId) || queue.trial(id, telegramId)) {
+                        client().answerCallback(callbackId, "Запрос недоступен");
+                        return;
+                    }
+                    client().answerCallback(callbackId, null);
+                    String note = custom ? REVISION_PROMPT + id
+                            + "\nОтветьте на это сообщение. Креатор получит ваш текст сразу, до 300 символов."
+                            : "🔄 <b>Запросить новую запись статистики?</b>\n\n" + escape(reason)
+                            + "\n\nЗаявка сохранится. Креатор сможет прислать исправление в личном кабинете.";
+                    var sent = client().sendMessage(chatId, note, custom
+                            ? Map.of("force_reply", true, "input_field_placeholder", "Что исправить в записи")
+                            : ModerationCard.revisionConfirm(id), messageId);
+                    long promptId = sent.path("message_id").asLong();
+                    if (!queue.beginRevision(id, telegramId, messageId, promptId, reason) && promptId > 0) {
+                        client().deleteMessage(chatId, promptId);
+                    }
+                }
+                case "rvs", "rve" -> {
+                    long id = Long.parseLong(parts[1]);
+                    ModerationQueue.Outcome result;
+                    if ("rvs".equals(action)) {
+                        result = queue.requestRevision(id, telegramId, messageId, null);
+                    } else {
+                        result = queue.cancelRevision(id, telegramId, messageId)
+                                ? new ModerationQueue.Outcome(true, "Выберите другую причину в карточке")
+                                : ModerationQueue.Outcome.fail("Запрос устарел");
+                    }
+                    client().answerCallback(callbackId, result.toast());
+                    if (!result.done() || !client().tryEditMessage(chatId, messageId, escape(result.toast()))) {
+                        client().editMarkup(chatId, messageId, null);
+                    }
+                }
                 case "ok" -> {
                     ModerationQueue.Outcome outcome = queue.decide(Long.parseLong(parts[1]), telegramId,
                             ApplicationStatus.APPROVED, null);
@@ -361,7 +440,7 @@ public class ModerationBot {
                 case "bk" -> {
                     long id = Long.parseLong(parts[1]);
                     if (queue.resetInput(id, telegramId)) {
-                        client().editMarkup(chatId, messageId, ModerationCard.decisionKeyboard(id));
+                        client().editMarkup(chatId, messageId, ModerationCard.decisionKeyboard(id, queue.trial(id, telegramId)));
                     }
                     client().answerCallback(callbackId, null);
                 }
@@ -411,6 +490,35 @@ public class ModerationBot {
         return hour;
     }
 
+    private void session(long chatId, Moderator moderator, Long messageId, ModerationSessions.Progress state) {
+        var rows = new ArrayList<List<Map<String, Object>>>();
+        String text = "<b>Сессия модерации</b>\n";
+        if (!state.active()) {
+            text += "Сейчас работает обычная очередь. В начале прохода зафиксируем доступные заявки, включая текущую. "
+                    + "Новые заявки и исправления останутся на следующий проход. Коллеги могут работать параллельно.";
+        } else {
+            text += "<b>" + state.label() + "</b>\n" + (state.exhausted()
+                    ? "Проход завершён. Начните новый, чтобы проверить новые и отложенные ролики."
+                    : "Считаем текущую заявку и работы, которые ещё проверяют коллеги. "
+                    + "«Пропустить» отложит ролик до следующего прохода без отказа.");
+        }
+        if (!moderator.scheduled()) {
+            text += "\nСначала настройте часы приёма через /hours.";
+        } else if (!moderator.active()) {
+            text += "\nПриём на паузе. Продолжить — /on.";
+        } else if (!moderator.worksAt(Instant.now())) {
+            text += "\nКарточки поступят в ваши рабочие часы.";
+        }
+        if (!state.active() || state.exhausted()) {
+            rows.add(List.of(button(state.active() ? "Новый проход" : "Начать проход", "sess:start:" + state.sessionId())));
+        }
+        if (state.active()) {
+            rows.add(List.of(button("Обновить счётчик", "sess:show")));
+            rows.add(List.of(button("Вернуться к обычной очереди", "sess:finish:" + state.sessionId())));
+        }
+        show(chatId, messageId, text, keyboard(rows));
+    }
+
     private void saveHours(String callbackId, long chatId, long messageId, Moderator moderator, int from, int to) {
         Moderator updated = roster.update(moderator.getId(), m -> {
             m.setWorkFrom(from);
@@ -445,7 +553,9 @@ public class ModerationBot {
             show(chatId, messageId, "Сначала выберите часовой пояс:", zonesKeyboard());
             return;
         }
-        String text = updated.worksAt(Instant.now())
+        var progress = sessions.status(updated.getId());
+        String text = progress.active() ? "🟢 Приём включён по расписанию. " + progress.label() + ". Управление — /session."
+                : updated.worksAt(Instant.now())
                 ? "🟢 Вы <b>активны</b> — заявки уже идут. Роликов в очереди: " + roster.waiting() + "."
                 : "🟢 Вы <b>активны</b> — заявки придут в ваши часы: " + escape(updated.scheduleLabel()) + ".";
         show(chatId, messageId, text, statusKeyboard(updated));
@@ -472,6 +582,10 @@ public class ModerationBot {
             text.append("Статус: 🟢 активен, но сейчас не ваши часы\n");
         }
         text.append("Роликов в очереди: ").append(roster.waiting());
+        var progress = sessions.status(moderator.getId());
+        if (progress.active()) {
+            text.append("\nСессия · ").append(progress.label()).append(" · /session");
+        }
         return text.toString();
     }
 
@@ -489,7 +603,9 @@ public class ModerationBot {
                 + "• Ролики на модерации раздаются менеджерам по одному. Пока вы не ответили, следующий не придёт.\n"
                 + "• На заявку — " + holdLabel() + ". Не успели — она уйдёт другому менеджеру.\n"
                 + "• «Пропустить» вернёт ролик в очередь без отказа и штрафа. Другие менеджеры смогут взять его сразу. "
-                + "Если других роликов нет, этот может вернуться к вам через " + holdLabel() + ". Тестовая заявка завершится.\n"
+                + "В обычном режиме ролик может вернуться через " + holdLabel() + ". Тестовая заявка завершится.\n"
+                + "• /session — пройти фиксированный список. Пропущенные ролики вернутся только в новом проходе.\n"
+                + "• «На доработку» или /revision — попросить исправить запись статистики в той же заявке.\n"
                 + (properties.getPauseAfterMissed() > 0 ? "• Автопауза после " + properties.getPauseAfterMissed()
                 + " просрочек подряд. Включиться снова — /on.\n" : "")
                 + "• «Снизить выплату» — ответьте процентом и причиной, проверьте расчёт и подтвердите.\n"
@@ -519,7 +635,7 @@ public class ModerationBot {
         List<Map<String, Object>> row = new ArrayList<>();
         row.add(moderator.active() ? button("⚪ Стать неактивным", "ps") : button("🟢 Стать активным", "go"));
         row.add(button("🕘 Часы", "hr"));
-        return keyboard(List.of(row));
+        return keyboard(List.of(row, List.of(button("📋 Сессия модерации", "sess:show"))));
     }
 
     static Map<String, Object> zonesKeyboard() {

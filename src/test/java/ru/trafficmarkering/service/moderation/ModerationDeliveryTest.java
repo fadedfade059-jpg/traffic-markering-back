@@ -65,7 +65,7 @@ class ModerationDeliveryTest {
 
     private ModerationDelivery delivery(String videoId, String recordingId, Executor executor, String url, boolean trial) {
         var card = new ModerationCard.Data("DEMO", "Демо", null, "Пример", "TikTok", url,
-                null, null, null, 0, "stats.mp4", null, 0, false, null, trial);
+                null, null, null, 0, "stats.mp4", null, 0, false, null, trial, 0, "");
         var claim = new Claim(10L, 20L, ZoneOffset.UTC, card, Platform.TIKTOK,
                 url, videoId, RECORDING_URL, recordingId);
         return new ModerationDelivery(client, fetcher, claim, Duration.ofMinutes(30), cancelled::get, executor);

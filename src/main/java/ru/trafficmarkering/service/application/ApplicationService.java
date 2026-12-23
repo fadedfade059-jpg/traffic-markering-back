@@ -2,10 +2,13 @@ package ru.trafficmarkering.service.application;
 
 import ru.trafficmarkering.dto.application.ApplicationCreateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
+import ru.trafficmarkering.dto.application.ApplicationRevisionRequestDTO;
+import ru.trafficmarkering.dto.application.ApplicationRevisionUploadRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationVideoRequestDTO;
 import ru.trafficmarkering.dto.application.ViewSnapshotDTO;
 import ru.trafficmarkering.dto.application.ViewsUpdateRequestDTO;
+import ru.trafficmarkering.dto.file.PresignUploadResponseDTO;
 
 import ru.trafficmarkering.model.moderation.Moderator;
 
@@ -23,6 +26,13 @@ public interface ApplicationService {
 
     /** Приложить ролик к взятому в работу офферу: отклик уходит заказчику на рассмотрение. */
     ApplicationDTO attachVideo(UUID id, ApplicationVideoRequestDTO request);
+
+    /** Только из транзакции модератора бота после проверки назначения. */
+    void requestRevision(UUID id, String reason);
+
+    PresignUploadResponseDTO presignRevision(UUID id, ApplicationRevisionUploadRequestDTO request);
+
+    ApplicationDTO submitRevision(UUID id, ApplicationRevisionRequestDTO request);
 
     /** Отклики текущего креатора, новые сверху. */
     List<ApplicationDTO> getMyApplications();

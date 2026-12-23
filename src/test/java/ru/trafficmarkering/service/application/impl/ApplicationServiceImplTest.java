@@ -94,7 +94,7 @@ class ApplicationServiceImplTest {
             new VideoValidationChain(getterApplication, getterSocialAccount, shortLinkResolver, scrapeCreatorsApi,
                     new SocialIntegration(false)),
             notifications, new PlacementDtos(mock(ru.trafficmarkering.service.storage.FileStorage.class)),
-            viewsSyncService, topgiftRegistry, new FraudProperties());
+            viewsSyncService, topgiftRegistry, new FraudProperties(), mock(ApplicationRevisions.class));
 
     {
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.NEW);

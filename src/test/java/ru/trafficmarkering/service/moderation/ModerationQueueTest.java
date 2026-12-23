@@ -85,6 +85,7 @@ class ModerationQueueTest {
     private final GetterApplication applications = mock(GetterApplication.class);
     private final ApplicationService applicationService = mock(ApplicationService.class);
     private final FileStorage fileStorage = mock(FileStorage.class);
+    private final ModerationSessions sessions = mock(ModerationSessions.class);
     private ModerationQueue queue;
 
     /** Транзакция без базы: колбэк просто выполняется */
@@ -100,8 +101,10 @@ class ModerationQueueTest {
         when(telegram.client()).thenReturn(client);
         // фоновый kick() ничего не раздаёт, пока тест сам не включит бота
         when(telegram.enabled()).thenReturn(false);
+        when(sessions.status(7L)).thenReturn(new ModerationSessions.Progress(false, 0, 0, 0));
+        when(sessions.lockForAction(anyLong(), anyLong())).thenReturn(true);
         queue = new ModerationQueue(properties, telegram, fetcher, moderators, assignments, applications,
-                applicationService, mock(CampaignAccrualService.class), fileStorage, new DirectTx());
+                applicationService, mock(CampaignAccrualService.class), fileStorage, new DirectTx(), sessions);
     }
 
     @AfterEach
@@ -110,6 +113,50 @@ class ModerationQueueTest {
     }
 
     // ───────── фикстуры ─────────
+
+    @Test
+    void revisionAcceptsOnlyMatchingCurrentInputAndNeverDecidesOrReduces() {
+        var app = application(UUID.randomUUID(), ApplicationStatus.PENDING);
+        var a = assignment(moderator(), app.getId());
+        when(assignments.findById(11L)).thenReturn(Optional.of(a));
+        when(applications.getByIdForUpdate(app.getId())).thenReturn(Optional.of(app));
+        assertThat(queue.openRevision(11, TG, 40)).isFalse();
+        assertThat(queue.beginRevision(11, TG, 42, 53, "Покажите географию")).isTrue();
+        assertThat(queue.beginRevision(11, TG, 42, 52, null)).isFalse();
+        assertThat(queue.requestRevision(11, TG, 53, "Новый текст").done()).isFalse();
+        assertThat(queue.cancelRevision(11, TG, 53)).isTrue();
+        assertThat(queue.requestRevision(11, TG, 53, null).done()).isFalse();
+        assertThat(queue.beginRevision(11, TG, 42, 55, null)).isTrue();
+        assertThat(queue.requestRevision(11, TG, 55, null).done()).isFalse();
+        assertThat(queue.requestRevision(11, TG, 55, "А".repeat(301)).done()).isFalse();
+        assertThat(queue.requestRevision(11, TG, 54, "Старый текст").done()).isFalse();
+        assertThat(queue.rejectReply(11, TG, 55, "Запрос").done()).isFalse();
+        verifyNoInteractions(applicationService);
+        assertThat(queue.requestRevision(11, TG, 55, " Запись целиком ").done()).isTrue();
+        verify(applicationService).requestRevision(app.getId(), "Запись целиком");
+        verifyNoMoreInteractions(applicationService);
+        assertThat(a.getStatus()).isEqualTo(Status.REVISION);
+        assertThat(a.getDecision()).isNull();
+        assertThat(a.getPayoutReductionPercent()).isNull();
+        assertThat(a.getInputPromptId()).isNull();
+        assertThat(a.getReason()).isEqualTo("Запись целиком");
+    }
+
+    @Test
+    void oldRecordingMayNotBeApprovedOrReturnedAgain() {
+        var app = application(UUID.randomUUID(), ApplicationStatus.PENDING);
+        app.setRevisionCount(1);
+        var a = assignment(moderator(), app.getId());
+        when(assignments.findById(11L)).thenReturn(Optional.of(a));
+        when(applications.getByIdForUpdate(app.getId())).thenReturn(Optional.of(app));
+        when(assignments.outdatedRecording(app.getId(), 0)).thenReturn(true);
+        assertThat(queue.beginRevision(11, TG, 42, 53, "Страны")).isTrue();
+        assertThat(queue.requestRevision(11, TG, 53, null).done()).isFalse();
+        assertThat(queue.decide(11, TG, ApplicationStatus.APPROVED, null).done()).isFalse();
+        assertThat(queue.skip(11, TG, 42, null).done()).isFalse();
+        verifyNoInteractions(applicationService);
+        assertThat(a.active()).isTrue();
+    }
 
     private static Moderator moderator() {
         return Moderator.builder().id(7L).username("ivan_moder").telegramId(TG).chatId(CHAT)
