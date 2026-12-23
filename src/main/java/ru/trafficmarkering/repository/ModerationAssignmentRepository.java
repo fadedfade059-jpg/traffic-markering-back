@@ -61,12 +61,11 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
     Optional<ModerationAssignment> findFirstByApplicationIdAndStatsFileIdNotNullOrderByIdDesc(UUID applicationId);
 
     /**
-     * Добровольный пропуск действует только для этого менеджера. Другим ролик доступен сразу.
-     * Через одно окно проверки его можно назначить повторно, когда иных заявок нет.
-     * SKIP LOCKED — два диспетчера (например, во время деплоя) не возьмут один ролик.
+     * Общий порядок для выдачи и чтения очереди. Добровольный пропуск действует только
+     * для этого менеджера. Через окно проверки ролик вернётся, если других заявок нет.
      */
-    @Query(value = """
-            SELECT a.id FROM application a
+    String NEXT_APPLICATION = """
+            FROM application a
             CROSS JOIN LATERAL (
                 SELECT count(*) AS attempts, max(m.closed_at) FILTER (WHERE m.status = 'SKIPPED') AS last_skip
                 FROM moderation_assignment m
@@ -78,9 +77,41 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
                               WHERE m.application_id = a.id AND m.status = 'ACTIVE')
             ORDER BY (seen.last_skip IS NOT NULL), seen.attempts, COALESCE(a.submitted_at, a.created_at), a.id
             LIMIT 1
-            FOR UPDATE OF a SKIP LOCKED
-            """, nativeQuery = true)
+            """;
+
+    /** SKIP LOCKED — два диспетчера (например, во время деплоя) не возьмут один ролик. */
+    @Query(value = "SELECT a.id " + NEXT_APPLICATION + "FOR UPDATE OF a SKIP LOCKED", nativeQuery = true)
     Optional<UUID> lockNextApplication(@Param("moderatorId") Long moderatorId, @Param("skipBefore") Instant skipBefore);
+
+    /** Только читаем первый отклик. Если у него уже есть файл Telegram или это другая
+     * площадка, не заглядываем дальше. Назначение остаётся за обычным диспетчером. */
+    @Query(value = """
+            SELECT first_up.public_id AS "publicId", first_up.video_url AS "videoUrl"
+            FROM (SELECT a.id, a.public_id, a.platform, a.video_url
+            """ + NEXT_APPLICATION + """
+            ) first_up
+            WHERE first_up.platform = 'TIKTOK' AND btrim(first_up.video_url) <> ''
+              AND NOT EXISTS (SELECT 1 FROM moderation_assignment cached
+                              WHERE cached.application_id = first_up.id AND cached.video_file_id IS NOT NULL)
+              AND EXISTS (
+                  SELECT 1 FROM moderation_assignment ma
+                  JOIN moderator m ON m.id = ma.moderator_id
+                  JOIN application current_app ON current_app.id = ma.application_id
+                  WHERE ma.id = :assignmentId AND ma.moderator_id = :moderatorId
+                    AND ma.status = 'ACTIVE' AND ma.message_id IS NOT NULL AND ma.expires_at > :now
+                    AND ma.trial IS NULL AND ma.trial_owner_id IS NULL AND current_app.status = 'PENDING'
+                    AND ma.chat_id = :chat AND m.chat_id = :chat AND m.telegram_id = :chat
+                    AND m.enabled AND NOT m.paused
+              )
+            """, nativeQuery = true)
+    Optional<NextVideo> peekNextVideo(@Param("assignmentId") long assignmentId, @Param("moderatorId") long moderatorId,
+                                      @Param("chat") long chat, @Param("now") Instant now,
+                                      @Param("skipBefore") Instant skipBefore);
+
+    interface NextVideo {
+        String getPublicId();
+        String getVideoUrl();
+    }
 
     @Query(value = "SELECT count(*) FROM application a WHERE a.status = 'PENDING' AND NOT EXISTS "
             + "(SELECT 1 FROM moderation_assignment m WHERE m.application_id = a.id AND m.status = 'ACTIVE')",

@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -59,6 +60,7 @@ class ModerationVideoFetcherTest {
 
     @AfterEach
     void tearDown() {
+        fetcher.stop();
         if (server != null) {
             server.stop(0);
         }
@@ -112,6 +114,22 @@ class ModerationVideoFetcherTest {
         try (Stream<Path> files = Files.list(workDir)) {
             return files.count();
         }
+    }
+
+    @Test
+    void preparingNeverCallsProviderEvenWhenTheDownloaderIsUnavailable() throws IOException {
+        properties.setYtDlp(temp.resolve("missing-downloader").toString());
+        var key = new ModerationVideoFetcher.Candidate("DEMO", "https://www.tiktok.com/@demo/video/1000001");
+        fetcher.prepareNext(() -> Optional.of(key));
+        await().untilAsserted(() -> assertThat(fetcher.prepared(key)).contains(Optional.empty()));
+        org.mockito.Mockito.verifyNoInteractions(scrape);
+        assertThat(leftovers()).isZero();
+        assertThat(fetcher.prepared(key)).isEmpty();
+        when(scrape.isConfigured()).thenReturn(true);
+        when(scrape.videoFileUrl(Platform.TIKTOK, key.videoUrl())).thenReturn(Optional.empty());
+        assertThat(fetcher.afterPreparationFailed(key)).isEmpty();
+        verify(scrape).videoFileUrl(Platform.TIKTOK, key.videoUrl());
+        assertThat(leftovers()).isZero();
     }
 
     // ───────── yt-dlp ─────────

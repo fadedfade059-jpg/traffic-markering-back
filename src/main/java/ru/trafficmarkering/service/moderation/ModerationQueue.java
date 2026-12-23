@@ -359,7 +359,27 @@ public class ModerationQueue {
         if (!Boolean.TRUE.equals(stillActive)) {
             // Пока шла отправка, ролик решили на сайте, тест отменили или менеджера убрали из списка.
             client().deleteMessage(claim.chatId(), sent.messageId());
+        } else if (!claim.card().trial()) {
+            prepareNext(claim.assignmentId(), claim.chatId());
         }
+    }
+
+    /** Сохранение карточки уже завершено. В фоновую задачу не передаём саму карточку,
+     * сведения о креаторе или ссылку на запись статистики. */
+    private void prepareNext(long assignmentId, long chatId) {
+        try {
+            fetcher.prepareNext(() -> nextCandidate(assignmentId, chatId));
+        } catch (RuntimeException e) {
+            log.debug("Модерация: подготовка следующего ролика недоступна ({})", e.getClass().getSimpleName());
+        }
+    }
+
+    Optional<ModerationVideoFetcher.Candidate> nextCandidate(long assignmentId, long chatId) {
+        Instant now = Instant.now();
+        return moderators.findByTelegramId(chatId)
+                .filter(moderator -> moderator.available(now))
+                .flatMap(moderator -> assignments.peekNextVideo(assignmentId, moderator.getId(), chatId, now, now.minus(hold())))
+                .map(video -> new ModerationVideoFetcher.Candidate(video.getPublicId(), video.getVideoUrl()));
     }
 
     /** 403 — менеджер заблокировал бота: снимаем заявку и ставим его на паузу, ролик уйдёт другим */

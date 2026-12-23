@@ -1,6 +1,8 @@
 package ru.trafficmarkering.service.moderation;
 
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import ru.trafficmarkering.config.ModerationProperties;
 import ru.trafficmarkering.model.application.Platform;
@@ -15,12 +17,14 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -41,6 +45,57 @@ public class ModerationVideoFetcher {
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
     private volatile boolean ytDlpMissing;
+    private final ModerationVideoPrefetch next = new ModerationVideoPrefetch(this::freeVideo, this::cleanup, Clock.systemUTC());
+
+    record Candidate(String publicId, String videoUrl) {
+        boolean eligible() {
+            return publicId != null && !publicId.isBlank() && videoUrl != null && videoUrl.length() <= 1024
+                    && videoUrl.matches("https://(?:(?:www|m)[.])?tiktok[.]com/(?:@[A-Za-z0-9_.]+/|share/)?video/[0-9]{6,32}/?(?:[?][^# ]*)?");
+        }
+    }
+
+    void prepareNext(Supplier<Optional<Candidate>> source) {
+        if (!ytDlpMissing && properties.getYtDlp() != null && !properties.getYtDlp().isBlank()) {
+            next.prepare(() -> source.get().filter(Candidate::eligible));
+        }
+    }
+
+    @Scheduled(fixedDelay = 15000)
+    void expireNext() {
+        next.expire();
+    }
+
+    @PreDestroy
+    void stop() {
+        next.close();
+    }
+
+    private Optional<Path> freeVideo(Candidate key) {
+        // Разрешён только прямой публичный TikTok. Убираем параметры пересылки.
+        String url = key.videoUrl().split("[?]", 2)[0];
+        Path dir = workDir();
+        if (dir == null) {
+            return Optional.empty();
+        }
+        Optional<Path> file = Optional.empty();
+        try {
+            file = ytDlp(url, dir, properties.uploadLimit());
+            return file;
+        } finally {
+            if (file.isEmpty()) {
+                cleanup(dir);
+            }
+        }
+    }
+
+    /** Только после обычного назначения. Повторно yt-dlp для уже обработанной ссылки не запускаем. */
+    Optional<Optional<Path>> prepared(Candidate key) {
+        return next.take(key);
+    }
+
+    Optional<Path> afterPreparationFailed(Candidate key) {
+        return fetch(Platform.TIKTOK, key.videoUrl(), true);
+    }
 
     public ModerationVideoFetcher(ModerationProperties properties, ScrapeCreatorsApi scrape) {
         this.properties = properties;
@@ -49,6 +104,10 @@ public class ModerationVideoFetcher {
 
     /** Временная папка с роликом; вызывающий удаляет её через {@link #cleanup(Path)} */
     public Optional<Path> fetch(Platform platform, String videoUrl) {
+        return fetch(platform, videoUrl, false);
+    }
+
+    private Optional<Path> fetch(Platform platform, String videoUrl, boolean alreadyTried) {
         if (videoUrl == null || videoUrl.isBlank()) {
             return Optional.empty();
         }
@@ -57,7 +116,7 @@ public class ModerationVideoFetcher {
             return Optional.empty();
         }
         long limit = properties.uploadLimit();
-        Optional<Path> file = ytDlp(videoUrl, dir, limit);
+        Optional<Path> file = alreadyTried ? Optional.empty() : ytDlp(videoUrl, dir, limit);
         if (file.isEmpty() && platform != null && scrape.isConfigured()) {
             file = direct(platform, videoUrl, dir, limit);
         }
@@ -123,7 +182,7 @@ public class ModerationVideoFetcher {
         Process process;
         try {
             process = new ProcessBuilder(command).redirectErrorStream(true)
-                    .redirectOutput(dir.resolve("yt-dlp.log").toFile())
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .start();
         } catch (IOException e) {
             ytDlpMissing = true;
@@ -133,7 +192,7 @@ public class ModerationVideoFetcher {
         try {
             if (!process.waitFor(properties.getDownloadTimeoutSeconds(), TimeUnit.SECONDS)) {
                 process.destroyForcibly();
-                log.warn("Модерация: yt-dlp не уложился в {} с: {}", properties.getDownloadTimeoutSeconds(), videoUrl);
+                log.warn("Модерация: yt-dlp не уложился в {} с", properties.getDownloadTimeoutSeconds());
                 return Optional.empty();
             }
         } catch (InterruptedException e) {
@@ -143,7 +202,7 @@ public class ModerationVideoFetcher {
         }
         Optional<Path> file = videoIn(dir, limit);
         if (file.isEmpty()) {
-            log.info("Модерация: yt-dlp не скачал {} (код {}): {}", videoUrl, process.exitValue(), tail(dir.resolve("yt-dlp.log")));
+            log.info("Модерация: yt-dlp не скачал ролик (код {})", process.exitValue());
         }
         return file;
     }
@@ -220,15 +279,6 @@ public class ModerationVideoFetcher {
                     .findFirst();
         } catch (IOException e) {
             return Optional.empty();
-        }
-    }
-
-    private static String tail(Path log) {
-        try {
-            String text = Files.readString(log).strip();
-            return text.length() > 300 ? text.substring(text.length() - 300) : text;
-        } catch (IOException e) {
-            return "";
         }
     }
 
