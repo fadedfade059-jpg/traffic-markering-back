@@ -3,6 +3,7 @@ package ru.trafficmarkering.it;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
+import ru.trafficmarkering.dto.admin.DigestStatusDTO.DeliveryStatus;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.repository.DigestRepository;
 
@@ -25,6 +26,46 @@ class DigestRepositoryBusinessTest extends BusinessTest {
     private final String label = "Telegram ID " + chat;
     private final byte[] hash = UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII);
     private final Instant tomorrow = Instant.now().plus(1, ChronoUnit.DAYS);
+
+    @Test
+    void dailyStatusFollowsClaimsAndAcknowledgementOnlyForTheCurrentSubscription() {
+        long owner = linkedUser(Role.ADMIN, chat);
+        assertThat(subscriptions.status(owner, "bot").connected()).isFalse();
+        assertThat(subscriptions.connectLinked(chat, label)).isTrue();
+        var initial = subscriptions.status(owner, "bot");
+        assertThat(initial.connected()).isTrue();
+        assertThat(initial.deliveryStatus()).isEqualTo(DeliveryStatus.NONE);
+        assertThat(initial.attempts()).isZero();
+        assertThat(initial.reportDay()).isNull();
+
+        UUID id = jdbc.queryForObject("select id from moderation_digest where user_id = ?", UUID.class, owner);
+        LocalDate day = LocalDate.now(java.time.ZoneId.of("Europe/Moscow"));
+        Instant cutoff = day.plusDays(1).atTime(10, 0).atZone(java.time.ZoneId.of("Europe/Moscow")).toInstant();
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            Instant now = cutoff.plus(5L * (attempt - 1), ChronoUnit.MINUTES);
+            assertThat(subscriptions.claim(id, day, cutoff, now)).contains(chat);
+            var claimed = subscriptions.status(owner, "bot");
+            assertThat(claimed.reportDay()).isEqualTo(day);
+            assertThat(claimed.deliveryStatus()).isEqualTo(DeliveryStatus.UNCONFIRMED);
+            assertThat(claimed.attempts()).isEqualTo(attempt);
+            assertThat(claimed.retryAt()).isEqualTo(now.plus(5, ChronoUnit.MINUTES));
+        }
+        assertThat(subscriptions.due(day, cutoff, cutoff.plus(1, ChronoUnit.HOURS))).doesNotContain(id);
+        subscriptions.sent(id, day.minusDays(1));
+        assertThat(subscriptions.status(owner, "bot").deliveryStatus()).isEqualTo(DeliveryStatus.UNCONFIRMED);
+        subscriptions.sent(id, day);
+        var sent = subscriptions.status(owner, "bot");
+        assertThat(sent.deliveryStatus()).isEqualTo(DeliveryStatus.SENT);
+        assertThat(sent.attempts()).isEqualTo(3);
+        assertThat(sent.retryAt()).isNull();
+
+        jdbc.update("update studio_profile set telegram_id = null, telegram_linked_at = null where user_id = ?", owner);
+        var revoked = subscriptions.status(owner, "bot");
+        assertThat(revoked.connected()).isFalse();
+        assertThat(revoked.reportDay()).isNull();
+        assertThat(revoked.attempts()).isZero();
+        assertThat(revoked.deliveryStatus()).isEqualTo(DeliveryStatus.NONE);
+    }
 
     @Test
     void openingInOwnersVerifiedChatIsOneTimeAndRevokedEvenBeforeCleanup() {
@@ -66,6 +107,7 @@ class DigestRepositoryBusinessTest extends BusinessTest {
         assertThat(subscriptions.subscribed(chat)).isFalse();
         assertThat(subscriptions.recipient(owner)).isEmpty();
         var pending = subscriptions.status(owner, "bot");
+        assertThat(pending.connected()).isFalse();
         assertThat(pending.pendingRecipient()).isEqualTo(label);
         assertThat(subscriptions.confirm(owner, pending.pendingId())).isTrue();
         assertThat(subscriptions.connectLinked(chat + 1, "other")).isFalse();

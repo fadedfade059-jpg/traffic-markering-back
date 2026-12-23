@@ -82,6 +82,8 @@ class ModerationDigestBusinessTest extends BusinessTest {
 
         JsonNode active = read(postAs(admin, null, CONFIRM, id).andExpect(status().isOk()));
         assertThat(active.path("recipient").asText()).isEqualTo(pending.path("pendingRecipient").asText());
+        assertThat(active.required("connected").asBoolean()).isTrue();
+        assertThat(active.required("deliveryStatus").asText()).isEqualTo("NONE");
         postAs(admin, null, API + "/start").andExpect(status().isConflict());
         webhook(chat, "/digest");
         verify(client, timeout(5000)).sendMessage(eq(chat), contains("Активных привязок"), any(), isNull());
@@ -161,9 +163,18 @@ class ModerationDigestBusinessTest extends BusinessTest {
         digest.dispatch(ten);
         digest.dispatch(ten.plusSeconds(60));
         verify(client).sendMessage(eq(chat), contains("Offer ·"), any(), isNull());
+        JsonNode pending = read(getAs(admin, API));
+        assertThat(pending.required("deliveryStatus").asText()).isEqualTo("UNCONFIRMED");
+        assertThat(pending.required("reportDay").asText()).isEqualTo(ten.atZone(MSK).toLocalDate().minusDays(1).toString());
+        assertThat(pending.required("attempts").asInt()).isEqualTo(1);
+        assertThat(pending.hasNonNull("retryAt")).isTrue();
         digest.dispatch(ten.plusSeconds(301));
         digest.dispatch(ten.plusSeconds(700));
         verify(client, times(2)).sendMessage(eq(chat), contains("Offer ·"), any(), isNull());
+        JsonNode sent = read(getAs(admin, API));
+        assertThat(sent.required("deliveryStatus").asText()).isEqualTo("SENT");
+        assertThat(sent.required("attempts").asInt()).isEqualTo(2);
+        assertThat(sent.hasNonNull("retryAt")).isFalse();
         deleteAs(admin, API).andExpect(status().isNoContent());
     }
 
@@ -181,6 +192,7 @@ class ModerationDigestBusinessTest extends BusinessTest {
         postAs(admin, Map.of("from", "2025-01-01", "to", "2099-01-01"), url).andExpect(status().isBadRequest());
         postAs(admin, range, url).andExpect(status().isNoContent());
         verify(client).sendMessage(eq(chat), contains("28.02.2024 – 01.03.2024"), any(), isNull());
+        assertThat(read(getAs(admin, API)).required("deliveryStatus").asText()).isEqualTo("NONE");
         digest.dispatch(ten);
         verify(client, times(2)).sendMessage(eq(chat), contains("Offer ·"), any(), isNull());
         deleteAs(admin, API).andExpect(status().isNoContent());
