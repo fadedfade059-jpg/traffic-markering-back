@@ -44,6 +44,7 @@ class CreatorTrustServiceImplTest {
     @BeforeEach
     void setUp() {
         when(getterCreatorProfile.getByUserId(1L)).thenReturn(Optional.of(profile));
+        when(getterCreatorProfile.getByUserIdForUpdate(1L)).thenReturn(Optional.of(profile));
         when(saverCreatorProfile.save(any())).thenAnswer(inv -> inv.getArgument(0));
     }
 

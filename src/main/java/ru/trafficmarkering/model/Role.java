@@ -3,6 +3,7 @@ package ru.trafficmarkering.model;
 import java.util.EnumSet;
 import java.util.Set;
 
+import static ru.trafficmarkering.model.CabinetTab.ADMIN_OFFERS;
 import static ru.trafficmarkering.model.CabinetTab.APPLICATIONS;
 import static ru.trafficmarkering.model.CabinetTab.BOARD;
 import static ru.trafficmarkering.model.CabinetTab.BROADCASTS;
@@ -63,7 +64,7 @@ public enum Role {
             case ADMIN -> EnumSet.of(OVERVIEW, DASHBOARD, BOARD, RATING, CAMPAIGNS, APPLICATIONS, WALLET, EARNINGS, REFERRAL,
                     PAYOUTS, MODERATION, FRAUD, CREATOR_TRUST, STUDIO, PROFILE);
             case SUPER_ADMIN -> EnumSet.of(OVERVIEW, DASHBOARD, RATING, CAMPAIGNS, CUSTOMER_WALLETS, REFERRAL, TOP_UPS, PAYOUTS,
-                    OPERATIONS, MODERATION, FRAUD, CREATOR_TRUST, USERS, BROADCASTS, STUDIO);
+                    OPERATIONS, ADMIN_OFFERS, MODERATION, FRAUD, CREATOR_TRUST, USERS, BROADCASTS, STUDIO);
             case SERVICE -> EnumSet.noneOf(CabinetTab.class);
         };
     }

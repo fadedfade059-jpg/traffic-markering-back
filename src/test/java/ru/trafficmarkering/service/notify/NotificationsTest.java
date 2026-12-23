@@ -115,7 +115,7 @@ class NotificationsTest {
         UserNotificationListener listener = new UserNotificationListener(profiles, tasks, transactions);
         // Без контекста Spring событие доставляем подписчику напрямую — как после коммита
         var notifications = new ApplicationNotifications(
-                new UserNotifier(event -> listener.onNotification((UserNotificationEvent) event)));
+                new UserNotifier(event -> listener.onNotification((UserNotificationEvent) event)), event -> {});
         Campaign campaign = Campaign.builder().title("Кроссовки").customer(customer).build();
         Application application = Application.builder().campaign(campaign).creator(creator)
                 .status(ApplicationStatus.APPROVED).build();

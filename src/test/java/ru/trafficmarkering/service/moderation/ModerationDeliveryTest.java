@@ -22,6 +22,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -64,11 +65,99 @@ class ModerationDeliveryTest {
     }
 
     private ModerationDelivery delivery(String videoId, String recordingId, Executor executor, String url, boolean trial) {
+        return new ModerationDelivery(client, fetcher, claim(videoId, recordingId, url, trial),
+                Duration.ofMinutes(30), cancelled::get, executor);
+    }
+
+    private Claim claim(String videoId, String recordingId, String url, boolean trial) {
         var card = new ModerationCard.Data("DEMO", "Демо", null, "Пример", "TikTok", url,
                 null, null, null, 0, "stats.mp4", null, 0, false, null, trial, 0, "");
-        var claim = new Claim(10L, 20L, ZoneOffset.UTC, card, Platform.TIKTOK,
+        return new Claim(10L, 20L, ZoneOffset.UTC, card, Platform.TIKTOK,
                 url, videoId, RECORDING_URL, recordingId);
-        return new ModerationDelivery(client, fetcher, claim, Duration.ofMinutes(30), cancelled::get, executor);
+    }
+
+    private ModerationFastCard fast(String stats, String url, Executor loader) {
+        return new ModerationFastCard(claim(null, stats, url, false), client, fetcher, loader, id -> true, Duration.ZERO);
+    }
+
+    @Test
+    void saturatedDownloadPoolTakesReadyClipWithoutStartingAnotherDownload() {
+        var fast = fast("s", PUBLIC_VIDEO, command -> { throw new RejectedExecutionException(); });
+        when(fetcher.takeReady(KEY)).thenReturn(Optional.of(VIDEO));
+        when(client.sendReview(eq(20L), eq(new RichVideo(null, VIDEO)), eq(new RichVideo("s", null)),
+                anyString(), any())).thenReturn(ACCEPTED);
+        var sent = delivery(null, "s", NO_BACKGROUND_WORK, PUBLIC_VIDEO, false).send(fast);
+        assertThat(sent.media()).isEqualTo(ModerationCard.Media.BOTH);
+        assertThat(fast.pending()).isFalse();
+        verify(fetcher).takeReady(KEY);
+        verify(fetcher).cleanup(VIDEO);
+        verifyNoMoreInteractions(fetcher);
+    }
+
+    @Test
+    void clipReadyDuringFirstSendNeverEditsInlineAndExpiredStatsIdIsReplacedOnce() {
+        var worker = new AtomicReference<Runnable>();
+        var upload = new AtomicReference<Runnable>();
+        var released = new AtomicBoolean();
+        var stored = new AtomicReference<ModerationDelivery.Sent>();
+        var fast = fast("old", VIDEO_URL, worker::set);
+        when(fetcher.fetchCurrentTikTok(eq(VIDEO_URL), any())).thenReturn(Optional.of(VIDEO));
+        when(client.sendReviewStats(eq(20L), eq(new RichVideo("old", null)), anyString(), any()))
+                .thenThrow(new TelegramException(400, "old file"));
+        when(fetcher.download(RECORDING_URL, "DEMO-stats.mp4")).thenReturn(Optional.of(RECORDING));
+        when(client.sendReviewStats(eq(20L), eq(new RichVideo(null, RECORDING)), anyString(), any()))
+                .thenAnswer(call -> {
+                    worker.get().run();
+                    return new RichDelivery(50L, null, "fresh");
+                });
+        when(client.updateReview(eq(20L), eq(50L), eq(new RichVideo(null, VIDEO)), eq(new RichVideo("fresh", null)),
+                anyString(), any())).thenReturn(ACCEPTED);
+
+        var sent = delivery(null, "old", NO_BACKGROUND_WORK).send(fast);
+        fast.finish(sent, upload::set, saved -> { stored.set(saved); return true; },
+                ignored -> { throw new AssertionError(); }, () -> released.set(true));
+        assertThat(sent.recordingId()).isEqualTo("fresh");
+        assertThat(upload.get()).isNotNull();
+        assertThat(stored.get()).isNull();
+        assertThat(released).isFalse();
+        upload.get().run();
+        assertThat(stored.get().messageId()).isEqualTo(50L);
+        assertThat(stored.get().media()).isEqualTo(ModerationCard.Media.BOTH);
+        assertThat(released).isTrue();
+        verify(fetcher).download(RECORDING_URL, "DEMO-stats.mp4");
+        verify(fetcher).cleanup(RECORDING);
+        verify(fetcher).cleanup(VIDEO);
+    }
+
+    @Test
+    void rejectedUploadReleasesTheFileAndKeepsTheOriginalMessage() {
+        var worker = new AtomicReference<Runnable>();
+        var released = new AtomicBoolean();
+        var fast = fast("s", VIDEO_URL, worker::set);
+        when(fetcher.fetchCurrentTikTok(eq(VIDEO_URL), any())).thenReturn(Optional.of(VIDEO));
+        when(client.sendReviewStats(eq(20L), any(), anyString(), any())).thenReturn(new RichDelivery(50L, null, "s"));
+        var sent = delivery(null, "s", NO_BACKGROUND_WORK).send(fast);
+        fast.finish(sent, command -> { throw new RejectedExecutionException(); }, saved -> false,
+                ignored -> { throw new AssertionError(); }, () -> released.set(true));
+        worker.get().run();
+        assertThat(released).isTrue();
+        verify(fetcher).cleanup(VIDEO);
+        verify(client).sendReviewStats(eq(20L), any(), anyString(), any());
+        verifyNoMoreInteractions(client);
+    }
+
+    @Test
+    void ambiguousEarlySendNeverRetriesTheRecordingOrSendsAnotherCard() {
+        var worker = new AtomicReference<Runnable>();
+        var fast = fast("s", VIDEO_URL, worker::set);
+        when(client.sendReviewStats(eq(20L), any(), anyString(), any())).thenThrow(new TelegramException(0, "timeout"));
+        assertThatThrownBy(() -> delivery(null, "s", NO_BACKGROUND_WORK).send(fast))
+                .isInstanceOf(TelegramException.class);
+        verify(client).sendReviewStats(eq(20L), any(), anyString(), any());
+        verifyNoMoreInteractions(client);
+        verifyNoInteractions(fetcher);
+        fast.finish(null, NO_BACKGROUND_WORK, saved -> false, ignored -> {}, () -> {});
+        worker.get().run();
     }
 
     @Test

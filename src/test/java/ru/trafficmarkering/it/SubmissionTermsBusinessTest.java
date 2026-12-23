@@ -95,8 +95,8 @@ class SubmissionTermsBusinessTest extends CreatorFlowSupport {
 
         credit();
         assertThat(balance(first)).isZero();
-        ageSnapshots(approved, Duration.ofDays(8));
-        ageSnapshots(pending, Duration.ofDays(8));
+        ageApprovedWork(approved, Duration.ofDays(8));
+        ageApprovedWork(pending, Duration.ofDays(8));
         credit();
         assertThat(balance(first)).isEqualTo(382L);
         assertThat(balance(second)).isEqualTo(400L);
@@ -150,7 +150,7 @@ class SubmissionTermsBusinessTest extends CreatorFlowSupport {
         assertThat(spent(campaign)).isEqualTo(382L);
         credit();
         assertThat(balance(creator)).isZero();
-        ageSnapshots(id, Duration.ofDays(8));
+        ageApprovedWork(id, Duration.ofDays(8));
         credit();
         credit();
         assertThat(balance(creator)).isEqualTo(382L);

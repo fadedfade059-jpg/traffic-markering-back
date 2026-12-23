@@ -23,6 +23,8 @@ import java.util.UUID;
  */
 @Entity
 @Table(name = "creator_profile")
+// Правка имени или описания из ранее открытого профиля не должна перезаписывать решение антифрода.
+@org.hibernate.annotations.DynamicUpdate
 @Getter
 @Setter
 @NoArgsConstructor

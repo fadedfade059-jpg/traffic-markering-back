@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.fraud.impl;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.model.User;
@@ -41,6 +42,14 @@ class CreatorTrustServiceImpl implements CreatorTrustService {
     }
 
     @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public TrustLevel levelForUpdate(Long creatorId) {
+        return getterCreatorProfile.getByUserIdForUpdate(creatorId)
+                .map(CreatorProfile::trustLevel)
+                .orElse(TrustLevel.NEW);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public Map<Long, TrustLevel> levelsOf(Collection<Long> creatorIds) {
         Map<Long, TrustLevel> levels = new HashMap<>();
@@ -71,7 +80,7 @@ class CreatorTrustServiceImpl implements CreatorTrustService {
     @Override
     @Transactional
     public TrustLevel refresh(Long creatorId) {
-        Optional<CreatorProfile> found = getterCreatorProfile.getByUserId(creatorId);
+        Optional<CreatorProfile> found = getterCreatorProfile.getByUserIdForUpdate(creatorId);
         if (found.isEmpty()) {
             return TrustLevel.NEW;
         }
@@ -95,7 +104,7 @@ class CreatorTrustServiceImpl implements CreatorTrustService {
     @Override
     @Transactional
     public TrustLevel setManual(Long creatorId, TrustLevel level, String note, User admin) {
-        CreatorProfile profile = getterCreatorProfile.getByUserId(creatorId).orElse(null);
+        CreatorProfile profile = getterCreatorProfile.getByUserIdForUpdate(creatorId).orElse(null);
         if (profile == null) {
             return TrustLevel.NEW;
         }

@@ -16,14 +16,16 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -60,6 +62,12 @@ public class ModerationVideoFetcher {
         }
     }
 
+    void prepareWindow(Supplier<List<Candidate>> source) {
+        if (!ytDlpMissing && properties.getYtDlp() != null && !properties.getYtDlp().isBlank()) {
+            next.prepareWindow(() -> source.get().stream().limit(2).filter(Candidate::eligible).toList());
+        }
+    }
+
     @Scheduled(fixedDelay = 15000)
     void expireNext() {
         next.expire();
@@ -93,8 +101,12 @@ public class ModerationVideoFetcher {
         return next.take(key);
     }
 
+    Optional<Path> takeReady(Candidate key) {
+        return next.takeReady(key);
+    }
+
     Optional<Path> afterPreparationFailed(Candidate key) {
-        return fetch(Platform.TIKTOK, key.videoUrl(), true);
+        return fetch(Platform.TIKTOK, key.videoUrl(), true, () -> false);
     }
 
     public ModerationVideoFetcher(ModerationProperties properties, ScrapeCreatorsApi scrape) {
@@ -104,10 +116,15 @@ public class ModerationVideoFetcher {
 
     /** Временная папка с роликом; вызывающий удаляет её через {@link #cleanup(Path)} */
     public Optional<Path> fetch(Platform platform, String videoUrl) {
-        return fetch(platform, videoUrl, false);
+        return fetch(platform, videoUrl, false, () -> false);
     }
 
-    private Optional<Path> fetch(Platform platform, String videoUrl, boolean alreadyTried) {
+    /** Для назначенного TikTok проверяем актуальность ещё раз после долгой попытки yt-dlp. */
+    Optional<Path> fetchCurrentTikTok(String videoUrl, BooleanSupplier cancelled) {
+        return fetch(Platform.TIKTOK, videoUrl, false, cancelled);
+    }
+
+    private Optional<Path> fetch(Platform platform, String videoUrl, boolean alreadyTried, BooleanSupplier cancelled) {
         if (videoUrl == null || videoUrl.isBlank()) {
             return Optional.empty();
         }
@@ -115,15 +132,22 @@ public class ModerationVideoFetcher {
         if (dir == null) {
             return Optional.empty();
         }
-        long limit = properties.uploadLimit();
-        Optional<Path> file = alreadyTried ? Optional.empty() : ytDlp(videoUrl, dir, limit);
-        if (file.isEmpty() && platform != null && scrape.isConfigured()) {
-            file = direct(platform, videoUrl, dir, limit);
+        Optional<Path> file = Optional.empty();
+        try {
+            long limit = properties.uploadLimit();
+            if (!alreadyTried) {
+                file = ytDlp(videoUrl, dir, limit);
+            }
+            if (file.isEmpty() && platform != null && !Thread.currentThread().isInterrupted()
+                    && scrape.isConfigured() && !cancelled.getAsBoolean()) {
+                file = direct(platform, videoUrl, dir, limit);
+            }
+            return file;
+        } finally {
+            if (file.isEmpty()) {
+                cleanup(dir);
+            }
         }
-        if (file.isEmpty()) {
-            cleanup(dir);
-        }
-        return file;
     }
 
     /**
@@ -138,20 +162,20 @@ public class ModerationVideoFetcher {
         if (dir == null) {
             return Optional.empty();
         }
-        HttpRequest request;
+        Optional<Path> file = Optional.empty();
         try {
-            request = HttpRequest.newBuilder(URI.create(fileUrl))
+            HttpRequest request = HttpRequest.newBuilder(URI.create(fileUrl))
                     .timeout(Duration.ofSeconds(properties.getDownloadTimeoutSeconds()))
                     .GET().build();
+            file = save(request, dir.resolve(filename), properties.uploadLimit(), "запись");
+            return file;
         } catch (IllegalArgumentException e) {
-            cleanup(dir);
             return Optional.empty();
+        } finally {
+            if (file.isEmpty()) {
+                cleanup(dir);
+            }
         }
-        Optional<Path> file = save(request, dir.resolve(filename), properties.uploadLimit(), filename);
-        if (file.isEmpty()) {
-            cleanup(dir);
-        }
-        return file;
     }
 
     private Path workDir() {
@@ -160,7 +184,7 @@ public class ModerationVideoFetcher {
             Files.createDirectories(root);
             return Files.createDirectory(root.resolve(UUID.randomUUID().toString()));
         } catch (IOException e) {
-            log.warn("Модерация: нет рабочей папки для видео: {}", e.getMessage());
+            log.warn("Модерация: нет рабочей папки для видео");
             return null;
         }
     }
@@ -170,7 +194,8 @@ public class ModerationVideoFetcher {
         if (binary == null || binary.isBlank() || ytDlpMissing) {
             return Optional.empty();
         }
-        List<String> command = new ArrayList<>(List.of(binary,
+        long start = System.nanoTime();
+        List<String> command = List.of(binary,
                 "--no-playlist", "--no-progress", "--quiet", "--no-warnings",
                 "--socket-timeout", "20",
                 "--max-filesize", String.valueOf(limit),
@@ -178,42 +203,47 @@ public class ModerationVideoFetcher {
                 "-S", "res:720,ext:mp4:m4a",
                 "--merge-output-format", "mp4",
                 "-o", dir.resolve("video.%(ext)s").toString(),
-                videoUrl));
-        Process process;
+                videoUrl);
+        Process process = null;
         try {
             process = new ProcessBuilder(command).redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .start();
-        } catch (IOException e) {
-            ytDlpMissing = true;
-            log.warn("Модерация: yt-dlp не запускается ({}), дальше без него", e.getMessage());
-            return Optional.empty();
-        }
-        try {
             if (!process.waitFor(properties.getDownloadTimeoutSeconds(), TimeUnit.SECONDS)) {
-                process.destroyForcibly();
                 log.warn("Модерация: yt-dlp не уложился в {} с", properties.getDownloadTimeoutSeconds());
                 return Optional.empty();
             }
+            return completedVideo(dir, limit, process.exitValue());
+        } catch (IOException e) {
+            ytDlpMissing = true;
+            log.warn("Модерация: yt-dlp не запускается, дальше без него");
+            return Optional.empty();
         } catch (InterruptedException e) {
-            process.destroyForcibly();
             Thread.currentThread().interrupt();
             return Optional.empty();
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                try {
+                    process.destroyForcibly().waitFor(1, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            elapsed("yt-dlp", start);
         }
-        Optional<Path> file = videoIn(dir, limit);
-        if (file.isEmpty()) {
-            log.info("Модерация: yt-dlp не скачал ролик (код {})", process.exitValue());
-        }
-        return file;
     }
 
     private Optional<Path> direct(Platform platform, String videoUrl, Path dir, long limit) {
         Optional<String> fileUrl;
+        long start = System.nanoTime();
         try {
             fileUrl = scrape.videoFileUrl(platform, videoUrl);
         } catch (RuntimeException e) {
-            log.info("Модерация: ScrapeCreators не дал ссылку на файл {}: {}", videoUrl, e.getMessage());
+            log.info("Модерация: ScrapeCreators не дал ссылку на файл");
             return Optional.empty();
+        } finally {
+            elapsed("ScrapeCreators", start);
         }
         if (fileUrl.isEmpty()) {
             return Optional.empty();
@@ -226,48 +256,91 @@ public class ModerationVideoFetcher {
                     .header("Referer", platform == Platform.TIKTOK ? "https://www.tiktok.com/" : "https://www.instagram.com/")
                     .GET().build();
         } catch (IllegalArgumentException e) {
-            log.info("Модерация: не скачали файл ролика {}: {}", videoUrl, e.getMessage());
+            log.info("Модерация: некорректная ссылка на файл ролика");
             return Optional.empty();
         }
-        return save(request, dir.resolve("direct.mp4"), limit, videoUrl);
+        return save(request, dir.resolve("direct.mp4"), limit, "ролик");
+    }
+
+    private static void elapsed(String stage, long start) {
+        log.info("Модерация: время этапа {}, мс={}", stage, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
     }
 
     /** Качает ответ в файл, не больше limit байт; что угодно пошло не так — пусто */
     private Optional<Path> save(HttpRequest request, Path target, long limit, String what) {
+        long start = System.nanoTime();
         try {
             HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            if (response.statusCode() != 200) {
-                response.body().close();
-                log.info("Модерация: файл {} ответил HTTP {}", what, response.statusCode());
-                return Optional.empty();
-            }
-            try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(target)) {
-                byte[] buffer = new byte[256 * 1024];
-                long total = 0;
-                int read;
-                while ((read = in.read(buffer)) > 0) {
-                    total += read;
-                    if (total > limit) {
-                        log.info("Модерация: файл {} больше {} байт — пришлём ссылкой", what, limit);
-                        return Optional.empty();
-                    }
-                    out.write(buffer, 0, read);
+            try (InputStream in = response.body()) {
+                if (response.statusCode() != 200) {
+                    log.info("Модерация: {} ответил HTTP {}", what, response.statusCode());
+                    return Optional.empty();
                 }
+                long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+                if (length == 0 || length > limit) {
+                    return Optional.empty();
+                }
+                long total = copy(in, target, limit, request.timeout().orElseThrow());
+                return total > 0 && (length < 0 || total == length) ? Optional.of(target) : Optional.empty();
             }
-            return Files.size(target) > 0 ? Optional.of(target) : Optional.empty();
         } catch (IOException | IllegalArgumentException e) {
-            log.info("Модерация: не скачали файл {}: {}", what, e.getMessage());
+            log.info("Модерация: не скачали файл ({})", what);
             return Optional.empty();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Optional.empty();
+        } finally {
+            elapsed("прямая ссылка, " + what, start);
         }
     }
 
-    private static Optional<Path> videoIn(Path dir, long limit) {
+    // У ofInputStream таймаут HttpRequest действует до получения заголовков.
+    // Закрываем поток только при простое, чтобы не обрезать большие записи при нормальной загрузке.
+    private static long copy(InputStream in, Path target, long limit, Duration timeout) throws IOException {
+        AtomicLong progress = new AtomicLong(System.nanoTime());
+        Thread watchdog = Thread.startVirtualThread(() -> {
+            try {
+                long left = timeout.toNanos();
+                while (left > 0) {
+                    TimeUnit.NANOSECONDS.sleep(left);
+                    left = timeout.toNanos() - (System.nanoTime() - progress.get());
+                }
+                log.info("Модерация: прервано зависшее чтение файла");
+                in.close();
+            } catch (InterruptedException ignored) {
+                // Чтение завершилось.
+            } catch (IOException ignored) {
+                // Основной поток также закроет тело ответа.
+            }
+        });
+        try (OutputStream out = Files.newOutputStream(target)) {
+            byte[] buffer = new byte[256 * 1024];
+            long total = 0;
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                total += read;
+                if (total > limit) {
+                    return -1;
+                }
+                progress.set(System.nanoTime());
+                out.write(buffer, 0, read);
+            }
+            return total;
+        } finally {
+            watchdog.interrupt();
+        }
+    }
+
+    // После ошибки склейки даже файл с итоговым именем нельзя считать готовым.
+    static Optional<Path> completedVideo(Path dir, long limit, int exitCode) {
+        if (exitCode != 0) {
+            log.info("Модерация: yt-dlp завершился с кодом {}", exitCode);
+            return Optional.empty();
+        }
         try (Stream<Path> files = Files.list(dir)) {
-            return files.filter(path -> path.getFileName().toString().startsWith("video."))
-                    .filter(path -> !path.getFileName().toString().endsWith(".part"))
+            return files.filter(path -> path.getFileName().toString()
+                            .matches("(?i)video[.](mp4|webm|mov|mkv|m4v|3gp|flv|avi|ts|mpeg|mpg)"))
+                    .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
                     .filter(path -> {
                         try {
                             long size = Files.size(path);

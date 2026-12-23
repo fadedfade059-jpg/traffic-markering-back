@@ -10,6 +10,10 @@ import ru.trafficmarkering.it.BusinessTest;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -52,14 +56,23 @@ class PayoutBotBusinessTest extends BusinessTest {
                 telegram_id = excluded.telegram_id, telegram_linked_at = excluded.telegram_linked_at
                 """, managerId, chat);
         creator = creator();
+        id = submit();
+        // Первая страница очереди в общей тестовой базе независимо от порядка запуска классов.
+        jdbc.update("""
+                update wallet_transaction set created_at = (
+                    select min(created_at) - interval '1 minute' from wallet_transaction
+                    where type = 'PAYOUT' and status = 'PENDING'
+                ) where public_id = ?
+                """, id);
+    }
+
+    private String submit() {
         long owner = getAs(creator, "/api/auth/me").json().required("id").asLong();
         postAs(superAdmin(), Map.of("amountKopecks", 10_000L, "txId", "credit-" + UUID.randomUUID()),
                 "/api/superadmin/users/{id}/wallet-credit", owner).andExpect(status().isCreated());
-        id = postAs(creator, Map.of("network", "TRC20", "walletAddress", "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
+        return postAs(creator, Map.of("network", "TRC20", "walletAddress", "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
                         "amountKopecks", 10_000L, "expectedTransferKopecks", 8_450L), "/api/earnings/payouts")
                 .andExpect(status().isCreated()).json().at("/transaction/publicId").asText();
-        // Первая страница очереди в общей тестовой базе независимо от порядка запуска классов.
-        jdbc.update("update wallet_transaction set created_at = now() - interval '6 days' where public_id = ?", id);
     }
 
     private static final String LINK = "/api/finance/payout-bot/link";
@@ -170,13 +183,39 @@ class PayoutBotBusinessTest extends BusinessTest {
     }
 
     @Test
+    void queueAndCardUseSubmissionEvenWhenTheSecondRequestHasAnEarlierApproval() {
+        String second = submit();
+        jdbc.update("""
+                update wallet_transaction set created_at = (
+                    select created_at + interval '10 seconds' from wallet_transaction where public_id = ?
+                ) where public_id = ?
+                """, id, second);
+        jdbc.update("""
+                update transfer t set payout_approved_at = w.created_at - interval '12 days'
+                  from wallet_transaction w where w.id = t.transaction_id and w.public_id = ?
+                """, second);
+        assertThat(desk.page(chat, 0)).extracting(PayoutDesk.Card::code).startsWith(id, second);
+        var card = desk.card(desk.actor(chat), second);
+        var detail = getAs(finance, "/api/finance/operations/{id}", second).andExpect(status().isOk()).json();
+        assertThat(card.due()).isEqualTo(card.created().plus(Duration.ofHours(72)));
+        assertThat(card.due()).isEqualTo(Instant.parse(detail.at("/transfer/dueAt").asText()));
+        assertThat(card.approved()).isEqualTo(Instant.parse(detail.at("/transfer/approvedAt").asText()));
+        callback(chat, "pay:view:" + second);
+        String msk = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.of("Europe/Moscow")).format(card.due());
+        verify(client).editMessage(eq(chat), eq(4L), contains("Отправить до " + msk + " МСК (72 часа с подачи"), any());
+    }
+
+    @Test
     void onlyOwnerCanConfirmAndReplayingTheButtonDoesNotSendTwice() {
+        Instant due = desk.card(desk.actor(chat), id).due();
         String confirm = prepareConfirmation("/payouts");
         callback(chat + 1, confirm);
         assertThat(operation().at("/transaction/status").asText()).isEqualTo("PENDING");
         callback(chat, confirm);
         JsonNode sent = operation();
         assertThat(sent.at("/transaction/status").asText()).isEqualTo("SENT");
+        assertThat(desk.card(desk.actor(chat), id).due()).isEqualTo(due);
+        assertThat(Instant.parse(sent.at("/transfer/dueAt").asText())).isEqualTo(due);
         assertThat(sent.at("/transfer/txId").asText()).isEqualTo(txId);
         assertThat(sent.at("/transfer/proofs/0/key").asText()).isEqualTo(proof);
         assertThat(sent.at("/transfer/transferKopecks").asLong()).isEqualTo(8_450);

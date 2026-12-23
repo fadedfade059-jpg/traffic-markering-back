@@ -52,6 +52,7 @@ class RoleTest {
                 CabinetTab.TOP_UPS,
                 CabinetTab.PAYOUTS,
                 CabinetTab.OPERATIONS,
+                CabinetTab.ADMIN_OFFERS,
                 CabinetTab.MODERATION,
                 CabinetTab.FRAUD,
                 CabinetTab.CREATOR_TRUST,
@@ -62,9 +63,10 @@ class RoleTest {
     }
 
     @Test
-    void usersTabBelongsOnlyToSuperAdmin() {
+    void usersAndAllOffersTabsBelongOnlyToSuperAdmin() {
         for (Role role : Role.values()) {
             assertThat(role.tabs().contains(CabinetTab.USERS)).isEqualTo(role == Role.SUPER_ADMIN);
+            assertThat(role.tabs().contains(CabinetTab.ADMIN_OFFERS)).isEqualTo(role == Role.SUPER_ADMIN);
         }
     }
 

@@ -297,6 +297,9 @@ class ModerationBusinessTest extends BusinessTest {
 
         String views = "/api/tech/applications/{id}/views";
         String credit = "/api/tech/earnings/credit";
+        // Старая работа одобрена семь дней назад. Оба исходных замера предшествуют одобрению.
+        String approved = "update application set moderated_at = now() - interval '7 days' where id = ?";
+        jdbc.update(approved, late);
         String age = "update application_view_snapshot set captured_at = captured_at - interval '8 days' "
                 + "where application_id = ?";
         patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, early).andExpect(status().isOk());
@@ -315,7 +318,7 @@ class ModerationBusinessTest extends BusinessTest {
                 """, early)).containsEntry("accrued_kopecks", draft.reduced())
                 .containsEntry("payout_reduction_prior_credits_kopecks", 15_000L);
 
-        // Второй ролик вырос уже после того, как первый получил свой резерв.
+        // Имитируем восстановление пропущенного исходного замера после резервирования первого ролика.
         patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, late).andExpect(status().isOk());
         // Дозревшую сумму по второму ролику выдали до первого. Пересчёт не снижает первый повторно.
         jdbc.update(age, late);
@@ -324,6 +327,7 @@ class ModerationBusinessTest extends BusinessTest {
                 .isEqualTo(16_251L);
         patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, early).andExpect(status().isOk());
         jdbc.update(age, early);
+        jdbc.update(approved, early);
         postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
         postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
         assertThat(jdbc.queryForObject("select credited_kopecks from application where id = ?", Long.class, early))

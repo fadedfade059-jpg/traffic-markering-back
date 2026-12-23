@@ -579,6 +579,7 @@ class PlacementServiceImpl implements PlacementService {
         if (campaign.endedBy(now)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Срок действия объявления истёк");
         }
+        SubmissionBudget.requireAvailable(campaign);
     }
 
     private void requireNotBlocked(User creator) {

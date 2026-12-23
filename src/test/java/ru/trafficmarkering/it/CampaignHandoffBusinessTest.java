@@ -35,7 +35,7 @@ class CampaignHandoffBusinessTest extends CreatorFlowSupport {
         UUID work = submittedApplication(author, id);
         decide(owner, work, "APPROVED", null).andExpect(status().isOk());
         postViews(work, 30_000, null).andExpect(status().isOk());
-        ageSnapshots(work, Duration.ofDays(8));
+        ageApprovedWork(work, Duration.ofDays(8));
         earnings.process();
         postViews(work, 40_000, null).andExpect(status().isOk());
         UUID pending = submittedApplication(newCreator(), id);
@@ -84,7 +84,7 @@ class CampaignHandoffBusinessTest extends CreatorFlowSupport {
         // После передачи можно модерировать, продолжать зарабатывать и получать только разницу.
         decide(recipient, pending, "APPROVED", null).andExpect(status().isOk());
         postViews(work, 41_000, null).andExpect(status().isOk());
-        ageSnapshots(work, Duration.ofDays(8));
+        ageApprovedWork(work, Duration.ofDays(8));
         earnings.process();
         earnings.process();
         assertThat(myApplication(author, work).required("creditedKopecks").asLong()).isEqualTo(41_000);

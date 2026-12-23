@@ -103,14 +103,19 @@ final class ModerationCard {
     static String text(Data data, Instant expiresAt, ZoneOffset offset, Media media, String statsUrl) {
         String deadline = "\n⏳ Ответьте до " + TIME.format(expiresAt.atOffset(offset))
                 + (data.trial() ? " — потом тест завершится." : " — потом заявка уйдёт другому менеджеру.");
-        return render(data, media, statsUrl, deadline, true);
+        return render(data, media, statsUrl, deadline, true, false);
+    }
+
+    static String early(Data data, Instant expiresAt, ZoneOffset offset, Media media, String statsUrl) {
+        return render(data, media, statsUrl, "\n⏳ Ответьте до " + TIME.format(expiresAt.atOffset(offset))
+                + " — потом заявка уйдёт другому менеджеру.", true, true);
     }
 
     static String closed(Data data, Media media, String verdict) {
-        return render(data, media, null, "\n" + verdict, false);
+        return render(data, media, null, "\n" + verdict, false, false);
     }
 
-    private static String render(Data data, Media media, String statsUrl, String footer, boolean pending) {
+    private static String render(Data data, Media media, String statsUrl, String footer, boolean pending, boolean early) {
         StringBuilder head = new StringBuilder();
         if (data.trial()) {
             head.append("🧪 <b>ТЕСТ · Без начислений</b>\n");
@@ -167,7 +172,8 @@ final class ModerationCard {
         if (data.videoUrl() != null) {
             head.append(link(data.videoUrl(), media.hasVideo() ? "Ролик на площадке" : "▶️ Открыть ролик"));
             if (pending && !media.hasVideo()) {
-                head.append(" — видео не удалось загрузить в Telegram");
+                head.append(early ? " — можно смотреть сразу. Если видео загрузится, оно появится здесь."
+                        : " — видео не удалось загрузить в Telegram");
             }
             head.append('\n');
         }

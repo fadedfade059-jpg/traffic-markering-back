@@ -33,7 +33,7 @@ class ApplicationNotificationsTest {
     @BeforeEach
     void setUp() {
         notifier = mock(UserNotifier.class);
-        notifications = new ApplicationNotifications(notifier);
+        notifications = new ApplicationNotifications(notifier, event -> {});
         creator = User.builder().id(2L).name("Аня").build();
         customer = User.builder().id(1L).name("Босс").build();
         campaign = Campaign.builder().id(campaignId).title("Кроссовки").customer(customer).build();

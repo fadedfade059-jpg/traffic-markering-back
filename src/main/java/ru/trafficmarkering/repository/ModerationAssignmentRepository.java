@@ -56,6 +56,20 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
             """, nativeQuery = true)
     boolean deliveryCancelled(@Param("id") long assignmentId, @Param("chat") long chat);
 
+    /** Догрузка допустима только для исходного назначения и версии записи. */
+    @Query(value = """
+            SELECT EXISTS (
+               SELECT 1 FROM moderation_assignment ma
+               JOIN moderator m ON m.id = ma.moderator_id
+               JOIN application a ON a.id = ma.application_id
+               WHERE ma.id = :id AND ma.status = 'ACTIVE' AND ma.trial IS NULL AND ma.trial_owner_id IS NULL
+                 AND ma.chat_id = :chat AND m.enabled AND m.telegram_id = :chat AND m.chat_id = :chat
+                 AND ma.expires_at > now() AND (:message = 0 OR ma.message_id = :message)
+                 AND a.status = 'PENDING' AND a.revision_requested_at IS NULL AND a.revision_count = ma.revision_count
+            )
+            """, nativeQuery = true)
+    boolean canLoadVideo(@Param("id") long id, @Param("chat") long chat, @Param("message") long message);
+
     @Query(value = """
             SELECT EXISTS (SELECT 1 FROM application a WHERE a.id = :app
                 AND (a.revision_requested_at IS NOT NULL OR a.revision_count <> :revision))
@@ -92,19 +106,20 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
               AND NOT EXISTS (SELECT 1 FROM moderation_assignment m
                               WHERE m.application_id = a.id AND m.status = 'ACTIVE')
             ORDER BY (seen.last_skip IS NOT NULL), seen.attempts, COALESCE(a.submitted_at, a.created_at), a.id
-            LIMIT 1
             """;
 
     /** SKIP LOCKED — два диспетчера (например, во время деплоя) не возьмут один ролик. */
-    @Query(value = "SELECT a.id " + NEXT_APPLICATION + "FOR UPDATE OF a SKIP LOCKED", nativeQuery = true)
+    @Query(value = "SELECT a.id " + NEXT_APPLICATION + "LIMIT 1 FOR UPDATE OF a SKIP LOCKED", nativeQuery = true)
     Optional<UUID> lockNextApplication(@Param("moderatorId") Long moderatorId, @Param("skipBefore") Instant skipBefore);
 
-    /** Только читаем первый отклик. Если у него уже есть файл Telegram или это другая
-     * площадка, не заглядываем дальше. Назначение остаётся за обычным диспетчером. */
+    /** Сначала ограничиваем окно реальной очереди, затем отбрасываем неподходящие источники.
+     * Назначение и блокировка остаются за обычным диспетчером. */
     @Query(value = """
             SELECT first_up.public_id AS "publicId", first_up.video_url AS "videoUrl"
-            FROM (SELECT a.id, a.public_id, a.platform, a.video_url
+            FROM (SELECT a.id, a.public_id, a.platform, a.video_url, seen.last_skip IS NOT NULL AS skipped,
+                         seen.attempts, COALESCE(a.submitted_at, a.created_at) AS submitted
             """ + NEXT_APPLICATION + """
+            LIMIT 2
             ) first_up
             WHERE first_up.platform = 'TIKTOK' AND btrim(first_up.video_url) <> ''
               AND NOT EXISTS (SELECT 1 FROM moderation_assignment cached
@@ -120,8 +135,9 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
                     AND ma.chat_id = :chat AND m.chat_id = :chat AND m.telegram_id = :chat
                     AND m.enabled AND NOT m.paused
               )
+            ORDER BY first_up.skipped, first_up.attempts, first_up.submitted, first_up.id
             """, nativeQuery = true)
-    Optional<NextVideo> peekNextVideo(@Param("assignmentId") long assignmentId, @Param("moderatorId") long moderatorId,
+    List<NextVideo> peekNextVideos(@Param("assignmentId") long assignmentId, @Param("moderatorId") long moderatorId,
                                       @Param("chat") long chat, @Param("now") Instant now,
                                       @Param("skipBefore") Instant skipBefore);
 

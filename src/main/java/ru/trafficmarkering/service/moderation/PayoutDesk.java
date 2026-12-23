@@ -11,6 +11,7 @@ import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.wallet.PayoutNetwork;
+import ru.trafficmarkering.model.wallet.PayoutTiming;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
 import ru.trafficmarkering.repository.UserRepository;
@@ -61,9 +62,8 @@ public class PayoutDesk {
 
     record Card(long id, String code, Instant created, WalletTransactionStatus status, String creator,
                 PayoutNetwork network, String address, long amount, long commission, long fee,
-                Long owner, String ownerName, Instant claimed, String txId, Instant approved) {
+                Long owner, String ownerName, Instant claimed, String txId, Instant approved, Instant due) {
         long net() { return Transfer.payoutNetKopecks(amount, commission, fee); }
-        Instant due() { return (approved != null ? approved : created).plusSeconds(7 * 86400L); }
         boolean trial() { return PayoutTrials.matches(code); }
         String revision() {
             return claimed == null ? "" : Long.toString(claimed.getEpochSecond() * 1_000_000 + claimed.getNano() / 1000, 36);
@@ -79,13 +79,13 @@ public class PayoutDesk {
     private static final String CARDS = """
             select w.id, w.public_id, w.created_at, w.status, c.name, t.network, t.tron_address,
                    abs(w.amount_kopecks), t.commission_kopecks, t.network_fee_kopecks, t.claimed_by,
-                   f.name, t.claimed_at, t.tx_id, t.payout_approved_at
+                   f.name, t.claimed_at, t.tx_id, t.payout_approved_at, %s as payout_due_at
               from wallet_transaction w join transfer t on t.transaction_id = w.id
               join wallet a on a.id = w.wallet_id join users c on c.id = a.user_id
               left join users f on f.id = t.claimed_by
              where w.type = 'PAYOUT' and c.id <> ?
                and not exists (select 1 from payout_chat chat where chat.user_id = ? and chat.login_owner = c.id)
-            """;
+            """.formatted(PayoutTiming.DUE_SQL);
 
     private List<Card> cards(User user, String filter, Object... args) {
         // Администратор также бывает креатором. Свою заявку он видит только в «Мой заработок».
@@ -99,7 +99,8 @@ public class PayoutDesk {
                 PayoutNetwork.valueOf(rs.getString(6)), rs.getString(7), rs.getLong(8), rs.getLong(9),
                 rs.getLong(10), rs.getObject(11, Long.class), rs.getString(12),
                 rs.getTimestamp(13) == null ? null : rs.getTimestamp(13).toInstant(), rs.getString(14),
-                rs.getTimestamp(15) == null ? null : rs.getTimestamp(15).toInstant()), params);
+                rs.getTimestamp(15) == null ? null : rs.getTimestamp(15).toInstant(),
+                rs.getTimestamp("payout_due_at").toInstant()), params);
     }
 
     List<Card> page(long chat, int page) {
@@ -108,7 +109,7 @@ public class PayoutDesk {
         long offset = (long) page * PAGE_SIZE - (demo != null && page > 0 ? 1 : 0);
         List<Card> rows = cards(user, """
                  and w.status in ('PENDING','SENT')
-                 order by w.status, coalesce(t.payout_approved_at, w.created_at), w.created_at, w.id limit ? offset ?
+                 order by w.status, payout_due_at, w.created_at, w.id limit ? offset ?
                 """, PAGE_SIZE + 1, offset);
         if (demo != null && page == 0) rows.addFirst(demo);
         return rows;

@@ -25,6 +25,7 @@ import ru.trafficmarkering.service.rate.UsdtRateService;
 import org.springframework.test.util.ReflectionTestUtils;
 import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.PlacementState;
+import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.PaymentModel;
 import ru.trafficmarkering.model.wallet.PayoutNetwork;
@@ -59,6 +60,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -117,6 +119,7 @@ class EarningsServiceImplTest {
         when(fileStorage.presignedUrl(any())).thenAnswer(inv -> "https://s3/" + inv.getArgument(0));
         // Базовые тесты — без окна удержания и с проверенным креатором; антифрод проверяется отдельно
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.TRUSTED);
+        when(creatorTrustService.levelForUpdate(any())).thenReturn(TrustLevel.TRUSTED);
         when(usdtRateService.current()).thenReturn(new UsdtRateDTO(
                 BigDecimal.ONE, BigDecimal.ONE, Instant.now().toString(), "fixed"));
         ReflectionTestUtils.setField(service, "holdDays", 0);
@@ -315,6 +318,63 @@ class EarningsServiceImplTest {
     }
 
     @Test
+    void walletHoldsExplainOnlyTheCreatorsOutstandingAmountsInStableOrder() {
+        ReflectionTestUtils.setField(service, "holdDays", 5);
+        Campaign offer = campaign();
+        Instant approved = Instant.parse("2026-03-26T23:11:12Z");
+        Application first = application(offer, 900, 200);
+        first.setPublicId("AA01");
+        first.setPlatform(Platform.TIKTOK);
+        first.setModeratedAt(approved);
+        Application second = application(offer, 300, 0);
+        second.setPublicId("AA02");
+        second.setModeratedAt(approved);
+        second.setStatus(ApplicationStatus.COMPLETED);
+        Application undated = application(offer, 210, 10);
+        undated.setModeratedAt(null);
+        undated.setPublicId("AA00");
+        Application foreign = application(offer, 910, 0);
+        foreign.setCreator(User.builder().id(2L).build());
+        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(undated, second, foreign, first,
+                application(offer, 400, 400), application(offer, 40, 80)));
+
+        var dto = service.myWallet();
+        assertThat(dto.pendingKopecks()).isEqualTo(1_200L);
+        assertThat(dto.holds()).extracting(CreatorWalletDTO.Hold::publicId).containsExactly("AA01", "AA02", "AA00");
+        assertThat(dto.holds().getFirst()).isEqualTo(new CreatorWalletDTO.Hold("AA01", "Ролик про кофе",
+                Platform.TIKTOK, 700L, approved, approved.plus(Duration.ofHours(120))));
+        assertThat(dto.holds().getLast().availableFrom()).isNull();
+        assertThat(dto.holds().stream().mapToLong(CreatorWalletDTO.Hold::amountKopecks).sum()).isEqualTo(dto.pendingKopecks());
+        verify(getterApplication).getByCreatorId(1L);
+        verify(getterViewSnapshot, never()).getByApplicationId(any());
+    }
+
+    @Test
+    void walletDoesNotPromiseADateForManualReviewOrConditionalPlacement() {
+        ReflectionTestUtils.setField(service, "holdDays", 5);
+        when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.RESTRICTED);
+        Application review = application(campaign(), 100, 0);
+        review.setPublicId("REVIEW");
+        Application bonus = application(campaign(), 800, 500);
+        bonus.setPublicId("BONUS");
+        bonus.setFraudStatus(FraudStatus.VERIFIED);
+        bonus.setSubmittedAt(bonus.getModeratedAt().minusSeconds(10));
+        bonus.setBillingViews(1_000L);
+        bonus.setBillingSnapshot(snapshot(bonus, bonus.getSubmittedAt(), 1_000L));
+        bonus.setBaseRateKopecks(500L);
+        bonus.setLinkBonusKopecks(300L);
+        bonus.link().setState(PlacementState.VERIFIED);
+        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(review, bonus));
+        var dto = service.myWallet();
+        assertThat(dto.pendingKopecks()).isEqualTo(400L);
+        assertThat(dto.holds()).hasSize(2).allSatisfy(row -> assertThat(row.availableFrom()).isNull());
+        bonus.link().setState(PlacementState.EARNED);
+        assertThat(service.myWallet().holds().getFirst().availableFrom())
+                .isEqualTo(bonus.getModeratedAt().plus(Duration.ofHours(120)));
+        verify(getterViewSnapshot, never()).getByApplicationId(any());
+    }
+
+    @Test
     void myWalletSkipsFrozenAndRejectedApplicationsInPending() {
         Campaign campaign = campaign();
         Application clean = application(campaign, 1_000_00L, 0L);
@@ -339,6 +399,7 @@ class EarningsServiceImplTest {
 
         assertThat(dto.balanceKopecks()).isEqualTo(7_000_00L);
         assertThat(dto.pendingKopecks()).isZero();
+        assertThat(dto.holds()).isEmpty();
         assertThat(dto.payoutAvailable()).isFalse();
     }
 
@@ -354,6 +415,21 @@ class EarningsServiceImplTest {
     }
 
     @Test
+    void manualBlockWhileReadingRateStopsPayoutBeforeReservation() {
+        when(creatorTrustService.levelForUpdate(1L)).thenReturn(TrustLevel.BLOCKED);
+        assertThatThrownBy(() -> service.requestPayout(tronRequest(1_000_00L, TRON)))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("заблокирован");
+        var order = inOrder(creatorTrustService, usdtRateService);
+        order.verify(creatorTrustService).levelOf(1L);
+        order.verify(usdtRateService).current();
+        order.verify(creatorTrustService).levelForUpdate(1L);
+        verify(getterWallet, never()).getByUserIdForUpdate(any());
+        verify(saverWalletTransaction, never()).save(any());
+        verify(saverTransfer, never()).save(any());
+        assertThat(wallet.balance()).isEqualTo(7_000_00L);
+    }
+
+    @Test
     void creditAccruedMovesOnlyUncreditedDeltaIntoWallet() {
         Campaign campaign = campaign();
         Application fresh = application(campaign, 1_200_00L, 0L);
@@ -363,6 +439,11 @@ class EarningsServiceImplTest {
 
         int credited = service.creditAccrued();
 
+        var order = inOrder(getterApplication, creatorTrustService, getterWallet);
+        order.verify(getterApplication).getByIdForUpdate(fresh.getId());
+        order.verify(getterApplication).getByIdForUpdate(partly.getId());
+        order.verify(creatorTrustService).levelForUpdate(1L);
+        order.verify(getterWallet).getByUserIdForUpdate(1L);
         assertThat(credited).isEqualTo(2);
         assertThat(wallet.balance()).isEqualTo(7_000_00L + 1_200_00L + 300_00L);
         assertThat(fresh.getCreditedKopecks()).isEqualTo(1_200_00L);
@@ -457,7 +538,7 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedSkipsBlockedCreatorEntirely() {
-        when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.BLOCKED);
+        when(creatorTrustService.levelForUpdate(1L)).thenReturn(TrustLevel.BLOCKED);
         Campaign campaign = campaign();
         Application clean = application(campaign, 1_000_00L, 0L);
         when(getterApplication.getCreditable()).thenReturn(List.of(clean));
@@ -469,7 +550,7 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedRequiresManualVerificationForRestrictedCreator() {
-        when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.RESTRICTED);
+        when(creatorTrustService.levelForUpdate(1L)).thenReturn(TrustLevel.RESTRICTED);
         Campaign campaign = campaign();
         Application clean = application(campaign, 1_000_00L, 0L);
         Application verified = application(campaign, 300_00L, 0L);
@@ -587,7 +668,7 @@ class EarningsServiceImplTest {
     void creditAccruedPaysAllMaturedViewsForNewCreator() {
         ReflectionTestUtils.setField(service, "holdDays", 7);
         fraudProperties.setNewCreatorMaxPayableViews(5_000L);
-        when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.NEW);
+        when(creatorTrustService.levelForUpdate(1L)).thenReturn(TrustLevel.NEW);
         Campaign campaign = campaign();
         campaign.setRatePerThousandKopecks(100_00L);
         Application application = application(campaign, 2_000_00L, 0L);
@@ -606,7 +687,7 @@ class EarningsServiceImplTest {
     void creditAccruedCapsMaturedViewsForRestrictedCreator() {
         ReflectionTestUtils.setField(service, "holdDays", 7);
         fraudProperties.setNewCreatorMaxPayableViews(5_000L);
-        when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.RESTRICTED);
+        when(creatorTrustService.levelForUpdate(1L)).thenReturn(TrustLevel.RESTRICTED);
         Campaign campaign = campaign();
         campaign.setRatePerThousandKopecks(100_00L);
         Application application = application(campaign, 2_000_00L, 0L);
@@ -728,7 +809,8 @@ class EarningsServiceImplTest {
 
     private Application application(Campaign campaign, long accruedKopecks, long creditedKopecks) {
         Application application = Application.builder().id(UUID.randomUUID()).campaign(campaign).creator(creator)
-                .status(ApplicationStatus.APPROVED).accruedKopecks(accruedKopecks).creditedKopecks(creditedKopecks).build();
+                .status(ApplicationStatus.APPROVED).moderatedAt(Instant.now().minus(Duration.ofDays(7)))
+                .accruedKopecks(accruedKopecks).creditedKopecks(creditedKopecks).build();
         lockable.put(application.getId(), application);
         return application;
     }

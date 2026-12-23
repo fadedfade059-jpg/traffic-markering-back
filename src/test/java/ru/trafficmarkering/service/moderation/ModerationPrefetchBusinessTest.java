@@ -62,8 +62,8 @@ class ModerationPrefetchBusinessTest extends BusinessTest {
         jdbc.update("update application set submitted_at = null where id = ?", next);
         application(6);
 
-        assertThat(queue.nextCandidate(assignment, chat)).contains(candidate(next));
-        assertThat(queue.nextCandidate(assignment, chat)).contains(candidate(next));
+        assertThat(queue.nextCandidates(assignment, chat)).contains(candidate(next));
+        assertThat(queue.nextCandidates(assignment, chat)).contains(candidate(next));
         assertThat(jdbc.queryForObject("""
                 select count(*) from moderation_assignment where status = 'ACTIVE' and moderator_id = ?
                 """, Long.class, manager)).isOne();
@@ -77,17 +77,18 @@ class ModerationPrefetchBusinessTest extends BusinessTest {
     }
 
     @Test
-    void cachedOrNonTikTokHeadDoesNotTriggerDownloadingAnotherVideo() {
+    void cachedAndNonTikTokEntriesCountTowardsWindowButAreNeverFetched() {
         UUID head = application(1);
         UUID second = application(2);
+        application(3);
         jdbc.update("update application set platform = 'INSTAGRAM' where id = ?", head);
-        assertThat(queue.nextCandidate(assignment, chat)).isEmpty();
+        assertThat(queue.nextCandidates(assignment, chat)).containsExactly(candidate(second));
         jdbc.update("update application set platform = 'TIKTOK' where id = ?", head);
-        assertThat(queue.nextCandidate(assignment, chat)).contains(candidate(head));
+        assertThat(queue.nextCandidates(assignment, chat)).containsExactly(candidate(head), candidate(second));
         recordAssignment(head, other, "EXPIRED", "cached-video");
-        assertThat(queue.nextCandidate(assignment, chat)).isEmpty();
+        assertThat(queue.nextCandidates(assignment, chat)).containsExactly(candidate(second));
         jdbc.update("update application set status = 'APPROVED' where id = ?", head);
-        assertThat(queue.nextCandidate(assignment, chat)).contains(candidate(second));
+        assertThat(queue.nextCandidates(assignment, chat)).contains(candidate(second));
     }
 
     @Test
@@ -95,24 +96,35 @@ class ModerationPrefetchBusinessTest extends BusinessTest {
         UUID next = application(1);
         var recipient = moderators.findById(manager).orElseThrow();
         recipient.setPaused(true);
-        assertThat(queue.nextCandidate(assignment, chat)).isEmpty();
+        assertThat(queue.nextCandidates(assignment, chat)).isEmpty();
         recipient.setPaused(false);
         recipient.setWorkFrom(null);
-        assertThat(queue.nextCandidate(assignment, chat)).isEmpty();
+        assertThat(queue.nextCandidates(assignment, chat)).isEmpty();
         recipient.setWorkFrom(0);
         moderators.flush();
-        assertThat(queue.nextCandidate(assignment, chat)).contains(candidate(next));
+        assertThat(queue.nextCandidates(assignment, chat)).contains(candidate(next));
         jdbc.update("update moderation_assignment set message_id = null where id = ?", assignment);
-        assertThat(queue.nextCandidate(assignment, chat)).isEmpty();
+        assertThat(queue.nextCandidates(assignment, chat)).isEmpty();
         jdbc.update("update moderation_assignment set message_id = 42, expires_at = now() - interval '1 minute' where id = ?",
                 assignment);
-        assertThat(queue.nextCandidate(assignment, chat)).isEmpty();
+        assertThat(queue.nextCandidates(assignment, chat)).isEmpty();
         jdbc.update("update moderation_assignment set expires_at = now() + interval '30 minutes' where id = ?", assignment);
         jdbc.update("update application set status = 'APPROVED' where id = ?", current);
-        assertThat(queue.nextCandidate(assignment, chat)).isEmpty();
+        assertThat(queue.nextCandidates(assignment, chat)).isEmpty();
         jdbc.update("update application set status = 'PENDING' where id = ?", current);
         jdbc.update("update moderation_assignment set status = 'DECIDED', closed_at = now() where id = ?", assignment);
-        assertThat(queue.nextCandidate(assignment, chat)).isEmpty();
+        assertThat(queue.nextCandidates(assignment, chat)).isEmpty();
+    }
+
+    @Test
+    void lateVideoRequiresTheOriginalModeratorVersionAndMessage() {
+        assertThat(assignments.canLoadVideo(assignment, chat, 0)).isTrue();
+        assertThat(assignments.canLoadVideo(assignment, chat + 1, 0)).isFalse();
+        jdbc.update("update moderation_assignment set message_id = 55 where id = ?", assignment);
+        assertThat(assignments.canLoadVideo(assignment, chat, 55)).isTrue();
+        assertThat(assignments.canLoadVideo(assignment, chat, 56)).isFalse();
+        jdbc.update("update application set revision_count = 1 where id = ?", current);
+        assertThat(assignments.canLoadVideo(assignment, chat, 55)).isFalse();
     }
 
     private long user(String role) {

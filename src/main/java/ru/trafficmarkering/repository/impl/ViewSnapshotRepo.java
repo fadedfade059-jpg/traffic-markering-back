@@ -10,5 +10,5 @@ import java.util.UUID;
 @Repository
 interface ViewSnapshotRepo extends JpaRepository<ApplicationViewSnapshot, Long> {
 
-    List<ApplicationViewSnapshot> findByApplicationIdOrderByCapturedAtDesc(UUID applicationId);
+    List<ApplicationViewSnapshot> findByApplicationIdOrderByCapturedAtDescIdDesc(UUID applicationId);
 }

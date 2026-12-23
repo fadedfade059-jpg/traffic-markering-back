@@ -1,5 +1,7 @@
 package ru.trafficmarkering.repository.impl;
 
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.AllArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.stereotype.Component;
@@ -17,6 +19,7 @@ import java.util.Optional;
 class CreatorProfileManager implements GetterCreatorProfile, SaverCreatorProfile {
 
     private final CreatorProfileRepo creatorProfileRepo;
+    private final EntityManager entityManager;
 
     @Override
     public Optional<CreatorProfile> getByUserId(Long userId) {
@@ -25,6 +28,20 @@ class CreatorProfileManager implements GetterCreatorProfile, SaverCreatorProfile
         }
         try {
             return creatorProfileRepo.findByUserId(userId);
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
+    public Optional<CreatorProfile> getByUserIdForUpdate(Long userId) {
+        if (userId == null) return Optional.empty();
+        try {
+            var profile = creatorProfileRepo.findByUserId(userId);
+            // Повторный find может вернуть старое состояние из контекста текущей транзакции.
+            profile.ifPresent(found -> entityManager.refresh(found, LockModeType.PESSIMISTIC_WRITE));
+            return profile;
         } catch (Exception e) {
             log.error(e);
             throw new RuntimeException("Database exception", e);

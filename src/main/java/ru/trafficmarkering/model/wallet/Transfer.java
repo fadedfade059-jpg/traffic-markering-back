@@ -14,6 +14,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OneToOne;
 import jakarta.persistence.OrderColumn;
+import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -90,12 +91,21 @@ public class Transfer {
     @Column(name = "payout_approved_at", updatable = false)
     private Instant payoutApprovedAt;
 
+    @Column(name = "payout_window_hours", updatable = false)
+    private Short payoutWindowHours;
+
+    @PrePersist
+    void setInitialPayoutWindow() {
+        if (transaction != null && transaction.getType() == WalletTransactionType.PAYOUT) {
+            payoutWindowHours = PayoutTiming.WINDOW_HOURS;
+        }
+    }
+
     public Instant payoutDueAt() {
         if (transaction == null || transaction.getType() != WalletTransactionType.PAYOUT) {
             return null;
         }
-        Instant start = payoutApprovedAt != null ? payoutApprovedAt : transaction.getCreatedAt();
-        return start == null ? null : start.plusSeconds(7 * 86400L);
+        return PayoutTiming.dueAt(transaction.getStatus(), payoutWindowHours, transaction.getCreatedAt(), payoutApprovedAt);
     }
 
     @Column(name = "finance_comment", columnDefinition = "TEXT")

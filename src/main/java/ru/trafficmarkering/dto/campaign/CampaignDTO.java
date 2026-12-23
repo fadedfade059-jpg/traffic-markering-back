@@ -42,7 +42,7 @@ public record CampaignDTO(
         @Schema(description = "Сколько роликов может подать один креатор; null — без ограничения") Integer maxVideosPerCreator,
         @Schema(description = "С какого момента принимаются отклики, ISO-8601; null — сразу") String startsAt,
         @Schema(description = "До какого момента принимаются отклики, ISO-8601; null — бессрочно") String endsAt,
-        @Schema(description = "Принимает ли объявление отклики прямо сейчас: статус ACTIVE и период действия не истёк") boolean acceptingApplications,
+        @Schema(description = "Принимает ли объявление отклики сейчас с учётом статуса, периода и остатка бюджета") boolean acceptingApplications,
         @Schema(description = "Материалы для креатора в порядке показа") List<CampaignMaterialDTO> materials,
         @Schema(description = "Как платит объявление: CONTINUOUS — за просмотры на момент подачи ролика, SNAPSHOT — «ссылка и промокод»") String paymentModel,
         @Schema(description = "Человекочитаемый способ оплаты") String paymentModelDescription,
@@ -177,13 +177,21 @@ public record CampaignDTO(
     }
 
     /** Пауза без бюджета — не решение заказчика, а ожидание денег: так и пишем, чтобы было понятно, что делать. */
-    private static String statusDescription(Campaign campaign) {
+    public static String statusDescription(Campaign campaign) {
         if (campaign.getStatus() == null) {
             return null;
         }
         boolean noBudget = campaign.getBudgetKopecks() == null || campaign.getBudgetKopecks() == 0;
+        if (campaign.budgetExhausted() && campaign.startedBy(Instant.now()) && !campaign.endedBy(Instant.now())) {
+            return "Бюджет исчерпан";
+        }
         return campaign.getStatus() == CampaignStatus.PAUSED && noBudget
                 ? "На паузе — ждёт бюджета"
                 : campaign.getStatus().getDescription();
+    }
+
+    @com.fasterxml.jackson.annotation.JsonProperty("budgetExhausted")
+    public boolean budgetExhausted() {
+        return CampaignStatus.ACTIVE.name().equals(status) && remainingKopecks != null && remainingKopecks <= 0;
     }
 }

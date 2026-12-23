@@ -10,6 +10,8 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.admin.DashboardOverviewDTO;
 import ru.trafficmarkering.service.admin.DashboardOverviewService;
+import ru.trafficmarkering.service.admin.PayoutDashboardService;
+import ru.trafficmarkering.dto.admin.PayoutDashboardDTO;
 
 import java.util.Map;
 
@@ -19,6 +21,12 @@ import java.util.Map;
 public class DashboardOverviewController {
 
     private final DashboardOverviewService overview;
+    private final PayoutDashboardService payouts;
+
+    @GetMapping("/api/superadmin/dashboard/payouts")
+    public PayoutDashboardDTO payouts(@RequestParam(required = false) Integer days) {
+        return payouts.dashboard(days);
+    }
 
     @GetMapping("/api/superadmin/dashboard/overview")
     public DashboardOverviewDTO overview(@RequestParam(required = false) Integer days) {

@@ -86,7 +86,7 @@ interface ApplicationRepo extends JpaRepository<Application, UUID> {
     List<Application> findForCreditReconciliation();
 
     @Query("select a from Application a join fetch a.campaign join fetch a.creator "
-            + "where a.accruedKopecks > a.creditedKopecks order by a.creator.id asc, a.createdAt asc")
+            + "where a.accruedKopecks > a.creditedKopecks order by a.creator.id asc, a.createdAt asc, a.id asc")
     List<Application> findCreditable();
 
     @Query("select a from Application a join fetch a.campaign join fetch a.creator "

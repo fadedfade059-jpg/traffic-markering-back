@@ -1,6 +1,7 @@
 package ru.trafficmarkering.service.notify;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.PlacementKind;
@@ -12,6 +13,9 @@ import ru.trafficmarkering.model.campaign.Campaign;
 public class ApplicationNotifications {
 
     private final UserNotifier notifier;
+    private final ApplicationEventPublisher events;
+
+    public record WorkSubmitted() {}
 
     /** Причину и доказательства креатор видит только после входа в собственный кабинет. */
     public void revisionRequested(Application application) {
@@ -31,6 +35,7 @@ public class ApplicationNotifications {
                         + "после одобрения начнут учитываться просмотры.";
         notifier.notify(campaign.getCustomer(), "Новый ролик по кампании «" + campaign.getTitle() + "»",
                 body, "Посмотреть отклик", "/app/campaigns/" + campaign.getId());
+        events.publishEvent(new WorkSubmitted());
     }
 
     /** Надбавку не подтвердили: креатор может исправить размещение или продолжить без неё */

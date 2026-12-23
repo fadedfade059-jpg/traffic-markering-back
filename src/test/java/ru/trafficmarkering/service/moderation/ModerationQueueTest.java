@@ -584,7 +584,7 @@ class ModerationQueueTest {
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
         verify(client, timeout(5000)).sendMessage(eq(CHAT), text.capture(), eq(ModerationCard.decisionKeyboard(11L)), isNull());
         assertThat(text.getValue()).contains("A1B2C3D4", "Летняя кампания", "видео не удалось загрузить");
-        verify(fetcher).fetch(Platform.TIKTOK, "https://www.tiktok.com/@anya/video/1");
+        verify(fetcher).fetchCurrentTikTok(eq("https://www.tiktok.com/@anya/video/1"), any());
     }
 
     @Test
@@ -683,7 +683,7 @@ class ModerationQueueTest {
         assertThat(active.getWithVideo()).isTrue();
         assertThat(active.getVideoFileId()).isEqualTo("FILE-1");
         assertThat(active.getExpiresAt()).isCloseTo(Instant.now().plus(Duration.ofMinutes(30)), within(1, java.time.temporal.ChronoUnit.MINUTES));
-        verify(fetcher).prepareNext(any());
+        verify(fetcher).prepareWindow(any());
         verifyNoMoreInteractions(fetcher);
     }
 
@@ -703,27 +703,163 @@ class ModerationQueueTest {
     }
 
     @Test
+    void slowTikTokMakesStatsActionableBeforeTheFileAndEditsOnlyThisCard() throws Exception {
+        var a = waitingForDelivery();
+        var old = claimWithStats("READY");
+        var delayed = new ModerationQueue.Claim(11L, CHAT, old.offset(), old.card(), Platform.TIKTOK,
+                old.videoUrl(), null, old.statsUrl(), "READY");
+        Path clip = Path.of("slow.mp4");
+        var release = new CountDownLatch(1);
+        var started = new CountDownLatch(1);
+        when(fetcher.fetchCurrentTikTok(anyString(), any())).thenAnswer(call -> {
+            started.countDown();
+            if (!release.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("card blocked");
+            return Optional.of(clip);
+        });
+        when(assignments.canLoadVideo(11L, CHAT, 55L)).thenReturn(true);
+        when(client.sendReviewStats(eq(CHAT), eq(new RichVideo("READY", null)), contains("можно смотреть сразу"),
+                eq(ModerationCard.decisionKeyboard(11L)))).thenReturn(new RichDelivery(55L, null, "READY"));
+        var submenu = ModerationCard.revisionKeyboard(11L);
+        when(client.updateReview(eq(CHAT), eq(55L), eq(new RichVideo(null, clip)), eq(new RichVideo("READY", null)),
+                contains("1 — ролик"), eq(submenu))).thenReturn(new RichDelivery(55L, "CLIP", "READY"));
+        Instant deadline;
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            try {
+                var delivered = worker.submit(() -> queue.send(delayed));
+                assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+                delivered.get(4, TimeUnit.SECONDS);
+                assertThat(a.getMessageId()).isEqualTo(55L);
+                assertThat(a.getStatsFileId()).isEqualTo("READY");
+                assertThat(a.getVideoFileId()).isNull();
+                deadline = a.getExpiresAt();
+                queue.noteKeyboard(11L, CHAT, submenu);
+                verify(fetcher).prepareWindow(any());
+            } finally {
+                release.countDown();
+            }
+        }
+        verify(fetcher, timeout(5000)).cleanup(clip);
+        assertThat(a.getMessageId()).isEqualTo(55L);
+        assertThat(a.getVideoFileId()).isEqualTo("CLIP");
+        assertThat(a.getStatsMessageId()).isEqualTo(55L);
+        assertThat(a.getExpiresAt()).isEqualTo(deadline);
+        verify(client).sendReviewStats(eq(CHAT), any(), anyString(), any());
+        verify(client).updateReview(eq(CHAT), eq(55L), any(), any(), anyString(), eq(submenu));
+        verifyNoMoreInteractions(client);
+        verifyNoInteractions(applicationService);
+    }
+
+    @Test
+    void inputDoesNotChangeTheAssignmentWhenTheActionLockIsLost() {
+        var a = assignment(moderator(), UUID.randomUUID());
+        a.setAwaitingRevision(true);
+        a.setInputPromptId(51L);
+        when(assignments.findById(11L)).thenReturn(Optional.of(a));
+        when(sessions.lockForAction(11L, TG)).thenReturn(false);
+        assertThat(queue.openRevision(11L, TG, 42L)).isFalse();
+        assertThat(queue.beginRevision(11L, TG, 42L, 53L, "Страны")).isFalse();
+        assertThat(queue.cancelRevision(11L, TG, 51L)).isFalse();
+        assertThat(queue.beginRejection(11L, TG, 52L)).isFalse();
+        assertThat(queue.beginReduction(11L, TG, 54L)).isFalse();
+        assertThat(queue.cancelReduction(11L, TG, 55L)).isFalse();
+        assertThat(queue.resetInput(11L, TG)).isFalse();
+        assertThat(a.isAwaitingRevision()).isTrue();
+        assertThat(a.getInputPromptId()).isEqualTo(51L);
+        verify(assignments, never()).findById(anyLong());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DECIDED", "REVISION", "SKIPPED"})
+    void completionDuringUploadPreservesTheOutcomeAndOnlyDeletesSkippedCards(String status) throws Exception {
+        var a = waitingForDelivery();
+        var state = Status.valueOf(status);
+        var old = claimWithStats("READY");
+        var claim = new ModerationQueue.Claim(11L, CHAT, old.offset(), old.card(), Platform.TIKTOK,
+                old.videoUrl(), null, old.statsUrl(), "READY");
+        var release = new CountDownLatch(1);
+        Path clip = Path.of("in-flight.mp4");
+        when(fetcher.fetchCurrentTikTok(anyString(), any())).thenAnswer(call -> {
+            if (!release.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("card blocked");
+            return Optional.of(clip);
+        });
+        when(assignments.canLoadVideo(11L, CHAT, 55L)).thenAnswer(call -> a.active());
+        when(applications.getById(a.getApplicationId())).thenReturn(
+                Optional.of(application(a.getApplicationId(), ApplicationStatus.APPROVED)));
+        when(client.sendReviewStats(eq(CHAT), any(), anyString(), any()))
+                .thenReturn(new RichDelivery(55L, null, "READY"));
+        when(client.updateReview(eq(CHAT), eq(55L), any(), any(), anyString(), any())).thenAnswer(call -> {
+            a.close(state, Instant.now());
+            if (state == Status.DECIDED) a.setDecision(ApplicationStatus.APPROVED);
+            if (state == Status.REVISION) a.setReason("Покажите <страны>");
+            return new RichDelivery(55L, "CLIP", "READY");
+        });
+        when(client.editReview(eq(CHAT), eq(55L), eq("CLIP"), eq("READY"), anyString())).thenReturn(true);
+        try {
+            queue.send(claim);
+            assertThat(a.getStatsFileId()).isEqualTo("READY");
+        } finally {
+            release.countDown();
+        }
+        verify(fetcher, timeout(5000)).cleanup(clip);
+        assertThat(a.getStatus()).isEqualTo(state);
+        assertThat(a.getVideoFileId()).isNull();
+        if (state == Status.SKIPPED) {
+            verify(client).deleteMessage(CHAT, 55L);
+        } else {
+            verify(client, never()).deleteMessage(anyLong(), anyLong());
+            verify(client).editReview(eq(CHAT), eq(55L), eq("CLIP"), eq("READY"),
+                    contains(state == Status.REVISION ? "Покажите &lt;страны&gt;" : "Принято"));
+        }
+        verifyNoInteractions(applicationService);
+    }
+
+    @Test
+    void decisionBeforeSlowVideoIsReadyCannotReopenTheCard() throws Exception {
+        var a = waitingForDelivery();
+        Path clip = Path.of("closed.mp4");
+        var release = new CountDownLatch(1);
+        when(fetcher.fetchCurrentTikTok(anyString(), any())).thenAnswer(call -> {
+            if (!release.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("card blocked");
+            return Optional.of(clip);
+        });
+        when(client.sendMessage(eq(CHAT), contains("можно смотреть сразу"), any(), isNull()))
+                .thenReturn(message("{\"message_id\":55}"));
+        when(assignments.canLoadVideo(11L, CHAT, 55L)).thenAnswer(call -> a.active());
+        try {
+            queue.send(claim(null));
+            assertThat(a.getMessageId()).isEqualTo(55L);
+            a.close(Status.SKIPPED, Instant.now());
+        } finally {
+            release.countDown();
+        }
+        verify(fetcher, timeout(5000)).cleanup(clip);
+        verify(client).sendMessage(eq(CHAT), anyString(), any(), isNull());
+        verifyNoMoreInteractions(client);
+        assertThat(a.getStatus()).isEqualTo(Status.SKIPPED);
+    }
+
+    @Test
     @DisplayName("Кандидата выбирает только фоновая задача после сохранения карточки, с повторной проверкой доступности")
     void prefetchChecksAvailabilityWhenWorkerRuns() {
         var active = waitingForDelivery();
-        var job = new AtomicReference<Supplier<Optional<ModerationVideoFetcher.Candidate>>>();
+        var job = new AtomicReference<Supplier<List<ModerationVideoFetcher.Candidate>>>();
         when(client.sendVideoById(eq(CHAT), eq("FILE"), anyString(), any()))
                 .thenReturn(message("{\"message_id\":55}"));
         doAnswer(inv -> {
             assertThat(active.getMessageId()).isEqualTo(55L);
             job.set(inv.getArgument(0));
             return null;
-        }).when(fetcher).prepareNext(any());
+        }).when(fetcher).prepareWindow(any());
 
         queue.send(claim("FILE"));
 
-        verify(fetcher).prepareNext(any());
+        verify(fetcher).prepareWindow(any());
         verifyNoMoreInteractions(fetcher);
         verifyNoInteractions(moderators);
         active.getModerator().setPaused(true);
         when(moderators.findByTelegramId(CHAT)).thenReturn(Optional.of(active.getModerator()));
         assertThat(job.get().get()).isEmpty();
-        verify(assignments, never()).peekNextVideo(anyLong(), anyLong(), anyLong(), any(), any());
+        verify(assignments, never()).peekNextVideos(anyLong(), anyLong(), anyLong(), any(), any());
         verify(assignments, never()).lockNextApplication(anyLong(), any());
         verify(assignments, never()).saveAndFlush(any());
     }
@@ -735,13 +871,13 @@ class ModerationQueueTest {
         when(client.sendVideoById(eq(CHAT), eq("FILE"), anyString(), any()))
                 .thenReturn(message("{\"message_id\":55}"));
         doAnswer(inv -> { throw new IllegalStateException("Нет свободного слота"); })
-                .when(fetcher).prepareNext(any());
+                .when(fetcher).prepareWindow(any());
 
         queue.send(claim("FILE"));
 
         assertThat(active.getMessageId()).isEqualTo(55L);
         assertThat(active.getStatus()).isEqualTo(Status.ACTIVE);
-        verify(fetcher).prepareNext(any());
+        verify(fetcher).prepareWindow(any());
         verifyNoMoreInteractions(fetcher);
         verify(client, never()).deleteMessage(anyLong(), anyLong());
     }
@@ -808,7 +944,7 @@ class ModerationQueueTest {
 
         assertThat(active.getStatus()).isEqualTo(Status.EXPIRED);
         verify(client, timeout(5000)).deleteMessage(CHAT, 55L);
-        verify(fetcher).prepareNext(any());
+        verify(fetcher).prepareWindow(any());
         verifyNoMoreInteractions(fetcher);
     }
 
@@ -871,7 +1007,7 @@ class ModerationQueueTest {
         assertThat(active.getMessageId()).isEqualTo(55L);
         assertThat(active.getStatsMessageId()).isNull();
         assertThat(active.getVideoFileId()).isEqualTo("FILE-1");
-        verify(fetcher).prepareNext(any());
+        verify(fetcher).prepareWindow(any());
         verifyNoMoreInteractions(fetcher);
     }
 
@@ -1010,7 +1146,7 @@ class ModerationQueueTest {
         ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
         when(assignments.findById(11L)).thenReturn(Optional.of(active));
         Path file = Path.of("/tmp/moderation-test/video.mp4");
-        when(fetcher.fetch(any(), anyString())).thenReturn(Optional.of(file));
+        when(fetcher.fetchCurrentTikTok(anyString(), any())).thenReturn(Optional.of(file));
         when(client.sendVideo(anyLong(), any(), anyString(), anyString(), any(), isNull()))
                 .thenReturn(message("{\"message_id\":57,\"document\":{\"file_id\":\"DOC-1\"}}"));
 
@@ -1025,7 +1161,7 @@ class ModerationQueueTest {
         ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
         when(assignments.findById(11L)).thenReturn(Optional.of(active));
         Path file = Path.of("/tmp/moderation-test/video.mp4");
-        when(fetcher.fetch(any(), anyString())).thenReturn(Optional.of(file));
+        when(fetcher.fetchCurrentTikTok(anyString(), any())).thenReturn(Optional.of(file));
         when(client.sendVideo(anyLong(), any(), anyString(), anyString(), any(), isNull()))
                 .thenThrow(new TelegramException(413, "Request Entity Too Large"));
         when(client.sendMessage(eq(CHAT), contains("▶️ Открыть ролик"), any(), isNull()))
@@ -1062,7 +1198,7 @@ class ModerationQueueTest {
         ModerationAssignment active = assignment(moderator, UUID.randomUUID());
         when(assignments.findById(11L)).thenReturn(Optional.of(active));
         Path file = Path.of("/tmp/moderation-test/video.mp4");
-        when(fetcher.fetch(any(), anyString())).thenReturn(Optional.of(file));
+        when(fetcher.fetchCurrentTikTok(anyString(), any())).thenReturn(Optional.of(file));
         when(client.sendVideo(anyLong(), any(), anyString(), anyString(), any(), isNull()))
                 .thenThrow(new TelegramException(403, "Forbidden"));
 
@@ -1108,7 +1244,7 @@ class ModerationQueueTest {
     void unexpectedErrorFailsAssignment() {
         ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
         when(assignments.findById(11L)).thenReturn(Optional.of(active));
-        when(fetcher.fetch(any(), anyString())).thenThrow(new IllegalStateException("диск полон"));
+        when(fetcher.fetchCurrentTikTok(anyString(), any())).thenThrow(new IllegalStateException("диск полон"));
 
         queue.send(claim(null));
 
@@ -1129,7 +1265,7 @@ class ModerationQueueTest {
 
         assertThat(cancelled.getMessageId()).isNull();
         verify(client).deleteMessage(CHAT, 59L);
-        verify(fetcher, never()).prepareNext(any());
+        verify(fetcher, never()).prepareWindow(any());
     }
 
     @Test
@@ -1141,7 +1277,7 @@ class ModerationQueueTest {
         queue.send(claim(null));
 
         verify(client).deleteMessage(CHAT, 60L);
-        verify(fetcher, never()).prepareNext(any());
+        verify(fetcher, never()).prepareWindow(any());
     }
 
     // ───────── решения менеджера ─────────
@@ -1150,7 +1286,7 @@ class ModerationQueueTest {
     void realApplicationWithdrawnDuringDownloadIsNeverSentToTelegram() {
         var file = Path.of("withdrawn.mp4");
         when(assignments.deliveryCancelled(11L, CHAT)).thenReturn(false, true);
-        when(fetcher.fetch(any(), anyString())).thenReturn(Optional.of(file));
+        when(fetcher.fetchCurrentTikTok(anyString(), any())).thenReturn(Optional.of(file));
 
         queue.send(claim(null));
 

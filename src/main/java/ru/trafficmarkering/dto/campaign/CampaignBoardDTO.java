@@ -39,6 +39,11 @@ public record CampaignBoardDTO(
         @Schema(description = "Всего откликов по объявлению") Integer applicationsCount,
         String createdAt
 ) {
+    @com.fasterxml.jackson.annotation.JsonProperty("budgetExhausted")
+    public boolean budgetExhausted() {
+        return remainingKopecks != null && remainingKopecks <= 0;
+    }
+
     /** Карточка доски для гостя: без ФИО заказчика, общего бюджета с потраченным и числа откликов. */
     public CampaignBoardDTO forGuest() {
         return new CampaignBoardDTO(id, publicId, title, organizationName, photoUrl, ratePerThousandKopecks, contentRates,

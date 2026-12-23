@@ -224,31 +224,70 @@ public class TelegramClient {
 
     /** Один message_id для ролика, записи статистики, текста и кнопок. */
     public RichDelivery sendReview(long chatId, RichVideo video, RichVideo stats, String html, Object replyMarkup) {
+        if (video == null || stats == null) {
+            throw new IllegalArgumentException("Expected clip and stats");
+        }
+        return deliverReview(chatId, null, video, stats, html, replyMarkup);
+    }
+
+    /** Первая карточка, пока ролик ещё загружается. */
+    public RichDelivery sendReviewStats(long chatId, RichVideo stats, String html, Object replyMarkup) {
+        return deliverReview(chatId, null, null, stats, html, replyMarkup);
+    }
+
+    /** Дополняем ту же карточку в чате. При неоднозначном ответе не отправляем второе сообщение. */
+    public RichDelivery updateReview(long chatId, long messageId, RichVideo video, RichVideo stats,
+                                     String html, Object replyMarkup) {
+        if (messageId <= 0) {
+            throw new IllegalArgumentException("Expected a positive message id");
+        }
+        return deliverReview(chatId, messageId, video, stats, html, replyMarkup);
+    }
+
+    private RichDelivery deliverReview(long chatId, Long messageId, RichVideo video, RichVideo stats,
+                                       String html, Object replyMarkup) {
+        if (video == null && stats == null) {
+            throw new IllegalArgumentException("Expected at least one video");
+        }
+        boolean edit = messageId != null;
+        String method = edit ? "editMessageText" : "sendRichMessage";
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("chat_id", chatId);
-        params.put("rich_message", reviewContent(video.reference("clip"), stats.reference("stats"), html));
-        if (replyMarkup != null) {
-            params.put("reply_markup", replyMarkup);
+        if (edit) {
+            params.put("message_id", messageId);
         }
-        JsonNode sent;
-        if (video.file() == null && stats.file() == null) {
-            sent = call("sendRichMessage", params);
-        } else {
-            sent = uploadReview(params, video, stats);
+        params.put("rich_message", reviewContent(video == null ? null : video.reference("clip"),
+                stats == null ? null : stats.reference("stats"), html));
+        if (replyMarkup != null || edit) {
+            params.put("reply_markup", replyMarkup != null ? replyMarkup : keyboard(List.of()));
         }
-        long id = sent.path("message_id").asLong();
-        if (id <= 0) {
-            throw new TelegramException(0, "sendRichMessage: no message id");
+        Path clipFile = video == null ? null : video.file();
+        Path statsFile = stats == null ? null : stats.file();
+        boolean upload = clipFile != null || statsFile != null;
+        Duration timeout = edit ? Duration.ofSeconds(30) : upload ? Duration.ofMinutes(8) : Duration.ofSeconds(40);
+        JsonNode sent = upload ? uploadReview(method, params, clipFile, statsFile, timeout)
+                : call(method, params, timeout);
+        JsonNode id = sent.path("message_id");
+        if (!id.isIntegralNumber() || !id.canConvertToLong() || id.longValue() <= 0
+                || (edit && id.longValue() != messageId)) {
+            throw new TelegramException(0, method + ": unconfirmed message id");
         }
-        // Файлы в ответе идут в порядке блоков. Если формат ответа изменится,
-        // не отправляем дубликат уже доставленного сообщения.
-        JsonNode blocks = sent.path("rich_message").path("blocks");
-        List<JsonNode> videos = blocks.findValues("video");
-        return new RichDelivery(id, cachedId(videos, 0, video), cachedId(videos, 1, stats));
+        // Если блоков меньше или больше, назначение файлов неоднозначно.
+        // Сохраняем только уже известные file_id, каждый на своём месте.
+        List<JsonNode> videos = sent.path("rich_message").path("blocks").findValues("video");
+        if (videos.size() != (video != null && stats != null ? 2 : 1)) {
+            videos = List.of();
+        }
+        return new RichDelivery(id.longValue(), cachedId(videos, 0, video),
+                cachedId(videos, video == null ? 0 : 1, stats));
     }
 
     private static String cachedId(List<JsonNode> videos, int i, RichVideo source) {
-        return videos.size() == 2 ? videos.get(i).path("file_id").asText(source.fileId()) : source.fileId();
+        if (source == null) {
+            return null;
+        }
+        String id = videos.isEmpty() ? null : videos.get(i).path("file_id").textValue();
+        return id == null || id.isBlank() ? source.fileId() : id;
     }
 
     public boolean editReview(long chatId, long messageId, String videoFileId, String statsFileId, String html) {
@@ -267,20 +306,29 @@ public class TelegramClient {
     }
 
     private static Map<String, Object> reviewContent(String video, String stats, String html) {
-        String collage = "<tg-collage><video src=\"tg://video?id=clip\"></video>"
-                + "<video src=\"tg://video?id=stats\"></video>"
-                + "</tg-collage>";
+        List<Map<String, Object>> media = new ArrayList<>(2);
+        if (video != null) {
+            media.add(reviewItem("clip", video));
+        }
+        if (stats != null) {
+            media.add(reviewItem("stats", stats));
+        }
+        String tags = (video == null ? "" : "<video src=\"tg://video?id=clip\"></video>")
+                + (stats == null ? "" : "<video src=\"tg://video?id=stats\"></video>");
+        if (media.size() == 2) {
+            tags = "<tg-collage>" + tags + "</tg-collage>";
+        }
         String text = html.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>");
-        return Map.of("html", collage + "<p>" + text + "</p>", "skip_entity_detection", true,
-                "media", List.of(reviewItem("clip", video), reviewItem("stats", stats)));
+        return Map.of("html", tags + "<p>" + text + "</p>", "skip_entity_detection", true, "media", media);
     }
 
     private static Map<String, Object> reviewItem(String id, String reference) {
         return Map.of("id", id, "media", Map.of("type", "video", "media", reference, "supports_streaming", true));
     }
 
-    /** Потоковая загрузка обоих файлов без размещения видео целиком в памяти. */
-    private JsonNode uploadReview(Map<String, Object> params, RichVideo video, RichVideo stats) {
+    /** Потоковая загрузка только новых файлов без размещения видео целиком в памяти. */
+    private JsonNode uploadReview(String method, Map<String, Object> params, Path clipFile, Path statsFile,
+                                  Duration timeout) {
         String boundary = "----offer" + UUID.randomUUID().toString().replace("-", "");
         try {
             ByteArrayOutputStream fields = new ByteArrayOutputStream();
@@ -289,17 +337,17 @@ public class TelegramClient {
             }
             List<HttpRequest.BodyPublisher> parts = new ArrayList<>();
             parts.add(HttpRequest.BodyPublishers.ofByteArray(fields.toByteArray()));
-            appendVideo(parts, boundary, "clip", video.file());
-            appendVideo(parts, boundary, "stats", stats.file());
+            appendVideo(parts, boundary, "clip", clipFile);
+            appendVideo(parts, boundary, "stats", statsFile);
             parts.add(HttpRequest.BodyPublishers.ofString("--" + boundary + "--\r\n"));
-            HttpRequest request = HttpRequest.newBuilder(URI.create(base() + "/sendRichMessage"))
-                    .timeout(Duration.ofMinutes(8))
+            HttpRequest request = HttpRequest.newBuilder(URI.create(base() + "/" + method))
+                    .timeout(timeout)
                     .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                     .POST(HttpRequest.BodyPublishers.concat(parts.toArray(HttpRequest.BodyPublisher[]::new)))
                     .build();
             return unwrap(http.send(request, HttpResponse.BodyHandlers.ofByteArray()).body());
         } catch (IOException e) {
-            throw new TelegramException(0, "sendRichMessage failed: " + e.getMessage());
+            throw new TelegramException(0, method + " failed: " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new TelegramException(0, "interrupted");

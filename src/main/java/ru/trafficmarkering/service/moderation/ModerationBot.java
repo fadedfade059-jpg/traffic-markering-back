@@ -217,7 +217,7 @@ public class ModerationBot {
             case "/stats" -> reply(chatId, statsText(moderator), null);
             case "/session" -> session(chatId, moderator, null, sessions.status(moderator.getId()));
             case "/revision" -> queue.currentRevisionCard(moderator.getId(), chatId).ifPresentOrElse(card -> {
-                client().editMarkup(chatId, card.messageId(), ModerationCard.revisionKeyboard(card.assignmentId()));
+                cardButtons(card.assignmentId(), chatId, card.messageId(), ModerationCard.revisionKeyboard(card.assignmentId()));
                 reply(chatId, "Выберите причину под текущим роликом. «Назад» вернёт обычные кнопки.", null);
             }, () -> reply(chatId, "Нет активной карточки для доработки статистики.", null));
             case "/help" -> reply(chatId, helpText(), null);
@@ -322,7 +322,7 @@ public class ModerationBot {
                         return;
                     }
                     client().answerCallback(callbackId, "Какую часть статистики нужно исправить?");
-                    client().editMarkup(chatId, messageId, ModerationCard.revisionKeyboard(id));
+                    cardButtons(id, chatId, messageId, ModerationCard.revisionKeyboard(id));
                 }
                 case "rvp", "rvt" -> {
                     long id = Long.parseLong(parts[1]);
@@ -407,7 +407,7 @@ public class ModerationBot {
                 case "no" -> {
                     long id = Long.parseLong(parts[1]);
                     if (queue.resetInput(id, telegramId)) {
-                        client().editMarkup(chatId, messageId, ModerationCard.reasonsKeyboard(id));
+                        cardButtons(id, chatId, messageId, ModerationCard.reasonsKeyboard(id));
                         client().answerCallback(callbackId, "Выберите причину — её увидит креатор");
                     } else {
                         client().answerCallback(callbackId, "Заявка уже закрыта");
@@ -440,7 +440,7 @@ public class ModerationBot {
                 case "bk" -> {
                     long id = Long.parseLong(parts[1]);
                     if (queue.resetInput(id, telegramId)) {
-                        client().editMarkup(chatId, messageId, ModerationCard.decisionKeyboard(id, queue.trial(id, telegramId)));
+                        cardButtons(id, chatId, messageId, ModerationCard.decisionKeyboard(id, queue.trial(id, telegramId)));
                     }
                     client().answerCallback(callbackId, null);
                 }
@@ -616,6 +616,11 @@ public class ModerationBot {
 
     private String holdLabel() {
         return minutes(properties.getHoldMinutes());
+    }
+
+    private void cardButtons(long id, long chat, long message, Object buttons) {
+        queue.noteKeyboard(id, chat, buttons);
+        client().editMarkup(chat, message, buttons);
     }
 
     static String minutes(int minutes) {

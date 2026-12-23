@@ -43,8 +43,10 @@ class PayoutClaimBusinessTest extends CustomerMoneySupport {
         JsonNode detail = getAs(boss, "/api/finance/operations/{id}", id).andExpect(status().isOk()).json();
         assertThat(detail.at("/transfer/claimedById").asLong()).isEqualTo(meId(finance));
         assertThat(detail.at("/transfer/claimedAt").asText()).isEqualTo(first);
-        assertThat(Instant.parse(detail.at("/transfer/dueAt").asText()))
-                .isEqualTo(Instant.parse(detail.at("/transaction/createdAt").asText()).plus(Duration.ofDays(7)));
+        String due = detail.at("/transfer/dueAt").asText();
+        assertThat(Instant.parse(due))
+                .isEqualTo(Instant.parse(detail.at("/transaction/createdAt").asText()).plus(Duration.ofHours(72)));
+        assertThat(detail.at("/transaction/status").asText()).isEqualTo("PENDING");
 
         postAs(finance, Map.of("txId", "missing-version", "proofKeys", List.of(PROOF_KEY)), SENT, id)
                 .andExpect(status().isConflict());
@@ -61,11 +63,13 @@ class PayoutClaimBusinessTest extends CustomerMoneySupport {
         postAs(finance, Map.of("claimedAt", first), RELEASE, id).andExpect(status().isConflict());
         send(finance, id, first, "stale").andExpect(status().isConflict());
         send(finance, id, current, "current-claim").andExpect(status().isOk())
+                .andExpect(jsonPath("$.transfer.dueAt").value(due))
                 .andExpect(jsonPath("$.transaction.status").value("SENT"));
         postAs(finance, Map.of("claimedAt", current), RELEASE, id).andExpect(status().isConflict());
         postAs(boss, Map.of("reason", "Уже отправлено"), REJECT, id).andExpect(status().isConflict());
         getAs(creator, "/api/earnings/operations/{id}", id).andExpect(status().isOk())
                 .andExpect(jsonPath("$.transaction.status").value("SENT"))
+                .andExpect(jsonPath("$.transfer.dueAt").value(due))
                 .andExpect(jsonPath("$.transfer.txId").value("current-claim"));
         getAs(creator, "/api/earnings").andExpect(status().isOk())
                 .andExpect(jsonPath("$.balanceKopecks").value(0));
