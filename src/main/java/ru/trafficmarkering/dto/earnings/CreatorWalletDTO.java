@@ -29,6 +29,16 @@ public record CreatorWalletDTO(
     public record Hold(String publicId, String campaignTitle, Platform platform, long amountKopecks,
                        Instant approvedAt,
                        @Schema(description = "Конец ожидания после одобрения. Не гарантирует зачисление. "
-                               + "Без даты одобрения или при дополнительных условиях — null") Instant availableFrom) {
+                               + "Без даты одобрения или при дополнительных условиях — null") Instant availableFrom,
+                       @Schema(description = "Всего начислено за работу с учётом снижения, в центах") long accruedKopecks,
+                       @Schema(description = "Из начисленного уже зачислено в кошелёк, в центах") long creditedKopecks,
+                       @Schema(description = "Процент снижения от 1 до 99, иначе null") Integer payoutReductionPercent,
+                       @Schema(description = "Причина снижения для креатора") String payoutReductionReason) {
+        public Hold {
+            if (payoutReductionPercent == null || payoutReductionPercent < 1 || payoutReductionPercent > 99) {
+                payoutReductionPercent = null;
+                payoutReductionReason = null;
+            }
+        }
     }
 }

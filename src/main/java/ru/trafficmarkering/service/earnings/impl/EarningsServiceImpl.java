@@ -124,7 +124,9 @@ class EarningsServiceImpl implements EarningsService {
                             || work.reservedRate() > work.creditableRate()));
                     return new CreatorWalletDTO.Hold(work.getPublicId(), work.getCampaign().getTitle(),
                             work.getPlatform(), work.uncreditedKopecks(), approved,
-                            approved == null || conditional ? null : approved.plus(hold));
+                            approved == null || conditional ? null : approved.plus(hold),
+                            work.accrued(), work.getCreditedKopecks() == null ? 0L : work.getCreditedKopecks(),
+                            work.getPayoutReductionPercent(), work.getPayoutReductionReason());
                 })
                 .sorted(Comparator.comparing(CreatorWalletDTO.Hold::availableFrom, Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(CreatorWalletDTO.Hold::publicId, Comparator.nullsLast(Comparator.naturalOrder())))

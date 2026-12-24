@@ -342,11 +342,44 @@ class EarningsServiceImplTest {
         assertThat(dto.pendingKopecks()).isEqualTo(1_200L);
         assertThat(dto.holds()).extracting(CreatorWalletDTO.Hold::publicId).containsExactly("AA01", "AA02", "AA00");
         assertThat(dto.holds().getFirst()).isEqualTo(new CreatorWalletDTO.Hold("AA01", "Ролик про кофе",
-                Platform.TIKTOK, 700L, approved, approved.plus(Duration.ofHours(120))));
+                Platform.TIKTOK, 700L, approved, approved.plus(Duration.ofHours(120)), 900L, 200L, null, null));
+        var normal = dto.holds().get(1);
+        assertThat(normal.accruedKopecks()).isEqualTo(300L);
+        assertThat(normal.creditedKopecks()).isZero();
+        assertThat(normal.amountKopecks()).isEqualTo(300L);
+        assertThat(normal.payoutReductionPercent()).isNull();
+        assertThat(normal.payoutReductionReason()).isNull();
         assertThat(dto.holds().getLast().availableFrom()).isNull();
         assertThat(dto.holds().stream().mapToLong(CreatorWalletDTO.Hold::amountKopecks).sum()).isEqualTo(dto.pendingKopecks());
         verify(getterApplication).getByCreatorId(1L);
         verify(getterViewSnapshot, never()).getByApplicationId(any());
+    }
+
+    @Test
+    void holdShowsRecordedReductionWithoutApplyingItAgainAndHidesOrphanReasons() {
+        Application reduced = application(campaign(), 753, 203);
+        reduced.setPublicId("REDUCED");
+        reduced.setPayoutReductionPercent(25);
+        reduced.setPayoutReductionReason("Нет звука");
+        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(reduced));
+        var dto = service.myWallet();
+        var row = dto.holds().getFirst();
+        assertThat(row.payoutReductionPercent()).isEqualTo(25);
+        assertThat(row.payoutReductionReason()).isEqualTo("Нет звука");
+        assertThat(row.accruedKopecks()).isEqualTo(753L);
+        assertThat(row.creditedKopecks()).isEqualTo(203L);
+        assertThat(row.amountKopecks()).isEqualTo(550L);
+        assertThat(dto.pendingKopecks()).isEqualTo(550L);
+        for (Integer invalid : new Integer[]{null, -1, 0, 100}) {
+            reduced.setPayoutReductionPercent(invalid);
+            var original = service.myWallet().holds().getFirst();
+            assertThat(original.payoutReductionPercent()).isNull();
+            assertThat(original.payoutReductionReason()).isNull();
+            assertThat(original.amountKopecks()).isEqualTo(550L);
+        }
+        verify(getterViewSnapshot, never()).getByApplicationId(any());
+        verify(saverApplication, never()).save(any());
+        verify(saverWalletTransaction, never()).save(any());
     }
 
     @Test
