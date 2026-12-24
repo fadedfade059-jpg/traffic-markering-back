@@ -3,17 +3,39 @@ package ru.trafficmarkering.service.earnings.impl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import ru.trafficmarkering.dto.earnings.CreatorWalletDTO;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 
 /** Состав выплат креаторам и выводов заказчиков. Сам баланс остаётся единым. */
 @Component
 @RequiredArgsConstructor
 public class PayoutFunding {
     private final JdbcTemplate db;
+
+    /** Ноль означает проверенный состав без партнёрских денег. Неполные разбивки исключаем целиком. */
+    List<CreatorWalletDTO.ReferralPart> referralParts(long walletId) {
+        return db.query("""
+                SELECT p.public_id, -p.amount_kopecks AS gross,
+                       coalesce(sum(f.amount_kopecks) FILTER (WHERE c.type = 'REFERRAL_REWARD'), 0) AS referral
+                FROM wallet_transaction p
+                JOIN payout_funding f ON f.payout_id = p.id
+                JOIN wallet_transaction c ON c.id = f.credit_id
+                WHERE p.wallet_id = ? AND p.type = 'PAYOUT' AND p.amount_kopecks < 0
+                  AND p.status IN ('PENDING','SENT','CONFIRMED')
+                GROUP BY p.id
+                HAVING sum(f.amount_kopecks) = -p.amount_kopecks
+                   AND bool_and(c.wallet_id = p.wallet_id AND c.amount_kopecks >= f.amount_kopecks
+                       AND ((c.type IN ('REFERRAL_REWARD','EARNING','ADMIN_CREDIT') AND c.status = 'DONE')
+                            OR (c.type = 'TOP_UP' AND c.status = 'CONFIRMED')))
+                ORDER BY p.created_at DESC, p.id DESC
+                """, (rs, row) -> new CreatorWalletDTO.ReferralPart(rs.getString("public_id"),
+                rs.getLong("gross"), rs.getLong("referral")), walletId);
+    }
 
     void recordCredit(WalletTransaction credit, Application application) {
         Instant approval = application.getModeratedAt();

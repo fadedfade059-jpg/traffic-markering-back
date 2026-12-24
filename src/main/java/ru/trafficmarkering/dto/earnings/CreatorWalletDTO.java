@@ -21,9 +21,18 @@ public record CreatorWalletDTO(
         @Schema(description = "Комиссия платформы с вывода, %: удерживается из суммы заявки", example = "10") BigDecimal commissionPercent,
         @Schema(description = "Сети вывода и дополнительный фиксированный сбор в центах") List<NetworkFee> payoutNetworks,
         String updatedAt,
-        @Schema(description = "Остатки начислений по работам, входящие в pendingKopecks") List<Hold> holds
+        @Schema(description = "Остатки начислений по работам, входящие в pendingKopecks") List<Hold> holds,
+        @Schema(description = "Партнёрские вознаграждения, зачисленные за всё время, в центах") Long referralEarnedKopecks,
+        @Schema(description = "Состав открытых и подтверждённых выплат. При неизвестном составе строка отсутствует")
+        List<ReferralPart> payoutReferrals
 ) {
     public record NetworkFee(PayoutNetwork network, long networkFeeKopecks) {
+    }
+
+    public record ReferralPart(@Schema(description = "Публичный код операции выплаты") String publicId,
+                               @Schema(description = "Сумма заявки до комиссий, в центах") long grossKopecks,
+                               @Schema(description = "Из неё партнёрские вознаграждения до комиссий, в центах")
+                               long referralKopecks) {
     }
 
     public record Hold(String publicId, String campaignTitle, Platform platform, long amountKopecks,
