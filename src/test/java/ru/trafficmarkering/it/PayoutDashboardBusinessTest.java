@@ -116,6 +116,7 @@ class PayoutDashboardBusinessTest extends CreatorFlowSupport {
             totals(before, day, "submittedCancelled", 1, 10_000, 9_000);
             totals(before, day, "submittedRejected", 1, 9_000, 8_100);
             totals(before, day, "submittedOther", 1, 11_000, 9_900);
+            assertThat(day.required("submittedConfirmed").required("referralKopecks").isNull()).isTrue();
             JsonNode all = readDashboard(boss, API);
             totals(beforeAll, all, "submitted", 11, 85_500, 76_700);
             for (String group : List.of("pending", "overdue", "dueWithinDay", "sent", "urgent", "deadlines")) {
@@ -145,6 +146,81 @@ class PayoutDashboardBusinessTest extends CreatorFlowSupport {
             assertThat(earliest.at("/pending/netKopecks").asLong()).isEqualTo(9_000);
             assertThat(day.toString()).doesNotContain("userId", "walletId", "claimedBy", "telegramId",
                     "tronAddress", "walletAddress", "txId", "test-receipt-", "test-address", "test-comment");
+        });
+    }
+
+    @Test
+    void rewardsUseCreditTimeWhileFundingUsesGrossAmountsAndSubmissionTime() {
+        String boss = superAdmin();
+        withFixtures(() -> {
+            long wallet = wallet(Role.CREATOR, 0, "NEW");
+            Instant old = Instant.parse("2003-01-01T10:00:00Z");
+            Instant recent = Instant.now().minus(Duration.ofHours(3));
+            JsonNode before = readDashboard(boss, DAY);
+            JsonNode beforeAll = readDashboard(boss, API);
+            long previous = source(wallet, "REFERRAL_REWARD", "DONE", old, 4_077);
+            long current = source(wallet, "REFERRAL_REWARD", "DONE", recent, 3_900);
+            source(wallet, "REFERRAL_REWARD", "PENDING", recent, 5_000);
+            source(wallet, "REFERRAL_REWARD", "DONE", recent.plus(Duration.ofDays(1)), 6_000);
+            source(wallet(Role.CUSTOMER, 0, null), "REFERRAL_REWARD", "DONE", recent, 7_000);
+
+            // Два источника не удваивают заявку. Из каждого вознаграждения списана только его часть.
+            String pending = payout(wallet, "PENDING", old.plusSeconds(60), null, 4_000, 400, 300);
+            fund(pending, previous, 1_077);
+            fund(pending, source(wallet, "EARNING", "DONE", old, 2_923), 2_923);
+            String sent = payout(wallet, "SENT", recent.plusSeconds(60), null, 4_000, 400, 300);
+            fund(sent, current, 900);
+            fund(sent, source(wallet, "ADMIN_CREDIT", "DONE", recent, 3_100), 3_100);
+            fund(payout(wallet, "CONFIRMED", old.plusSeconds(120), null, 3_000, 300, 300), previous, 3_000);
+            fund(payout(wallet, "CONFIRMED", recent.plusSeconds(120), null, 3_000, 300, 300), current, 3_000);
+
+            JsonNode day = readDashboard(boss, DAY);
+            JsonNode all = readDashboard(boss, API);
+            assertThat(delta(before, day, "referralEarnedKopecks")).isEqualTo(3_900);
+            assertThat(delta(beforeAll, all, "referralEarnedKopecks")).isEqualTo(7_977);
+            totals(before, day, "pending", 1, 4_000, 3_300);
+            totals(before, day, "sent", 1, 4_000, 3_300);
+            totals(before, day, "submittedConfirmed", 1, 3_000, 2_400);
+            referralDelta(before, day, "pending", 1_077);
+            referralDelta(before, day, "sent", 900);
+            referralDelta(before, day, "submittedPending", 0);
+            referralDelta(before, day, "submittedConfirmed", 3_000);
+            referralDelta(beforeAll, all, "submittedConfirmed", 6_000);
+            assertThat(day.required("pending")).isEqualTo(all.required("pending"));
+            assertThat(day.required("sent")).isEqualTo(all.required("sent"));
+        });
+    }
+
+    @Test
+    void incompleteOrForeignFundingMakesOnlyAffectedTotalsUnknown() {
+        String boss = superAdmin();
+        withFixtures(() -> {
+            long wallet = wallet(Role.CREATOR, 0, "NEW");
+            long other = wallet(Role.CREATOR, 0, "NEW");
+            Instant creditAt = Instant.now().minus(Duration.ofHours(2));
+            Instant created = creditAt.plusSeconds(60);
+            JsonNode before = readDashboard(boss, DAY);
+            fund(payout(wallet, "PENDING", created, null, 2_000, 200, 300),
+                    source(wallet, "REFERRAL_REWARD", "DONE", creditAt, 2_000), 2_000);
+            // Не хватает одного цента. Нельзя показывать ни неполный итог, ни ноль.
+            fund(payout(wallet, "PENDING", created, null, 2_000, 200, 300),
+                    source(wallet, "EARNING", "DONE", creditAt, 2_000), 1_999);
+            fund(payout(wallet, "SENT", created, null, 2_000, 200, 300),
+                    source(other, "REFERRAL_REWARD", "DONE", creditAt, 2_000), 2_000);
+            fund(payout(wallet, "CONFIRMED", created, null, 2_000, 200, 300),
+                    source(wallet, "EARNING", "DONE", creditAt, 2_000), 2_000);
+            JsonNode day = readDashboard(boss, DAY);
+            totals(before, day, "pending", 2, 4_000, 3_000);
+            totals(before, day, "sent", 1, 2_000, 1_500);
+            for (String bucket : List.of("pending", "sent", "submitted", "submittedPending", "submittedSent")) {
+                assertThat(day.required(bucket).required("referralKopecks").isNull()).as(bucket).isTrue();
+            }
+            referralDelta(before, day, "submittedConfirmed", 0);
+
+            fund(payout(wallet, "CONFIRMED", created, null, 2_000, 200, 300),
+                    source(wallet, "REFERRAL_REWARD", "DONE", creditAt, 1_999), 2_000);
+            JsonNode invalid = readDashboard(boss, DAY);
+            assertThat(invalid.required("submittedConfirmed").required("referralKopecks").isNull()).isTrue();
         });
     }
 
@@ -240,6 +316,20 @@ class PayoutDashboardBusinessTest extends CreatorFlowSupport {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
 
+    private long source(long wallet, String type, String state, Instant at, long amount) {
+        return jdbc.queryForObject("""
+                insert into wallet_transaction(public_id, wallet_id, type, status, amount_kopecks,
+                    balance_after_kopecks, created_at) values (?, ?, ?, ?, ?, ?, ?) returning id
+                """, Long.class, publicId(), wallet, type, state, amount, amount, Timestamp.from(at));
+    }
+
+    private void fund(String payout, long credit, long amount) {
+        jdbc.update("""
+                insert into payout_funding(payout_id, credit_id, amount_kopecks)
+                select id, ?, ? from wallet_transaction where public_id=?
+                """, credit, amount, payout);
+    }
+
     private JsonNode readDashboard(String token, String url) {
         return getAs(token, url).andExpect(status().isOk()).json();
     }
@@ -250,6 +340,13 @@ class PayoutDashboardBusinessTest extends CreatorFlowSupport {
 
     private static long delta(JsonNode before, JsonNode after, String field) {
         return after.required(field).longValue() - before.required(field).longValue();
+    }
+
+    private static void referralDelta(JsonNode before, JsonNode after, String bucket, long expected) {
+        JsonNode start = before.required(bucket).required("referralKopecks");
+        JsonNode end = after.required(bucket).required("referralKopecks");
+        assertThat(start.isIntegralNumber() && end.isIntegralNumber()).as(bucket).isTrue();
+        assertThat(end.longValue() - start.longValue()).as(bucket).isEqualTo(expected);
     }
 
     private static void totals(JsonNode before, JsonNode after, String field, long count, long gross, long net) {

@@ -98,9 +98,13 @@ class EarningsServiceImpl implements EarningsService {
         long reserved = 0L;
         long paidOut = 0L;
         long earned = 0L;
+        long referralEarned = 0L;
         for (WalletTransaction transaction : getterWalletTransaction.getByWalletId(wallet.getId())) {
             if (transaction.getType() == WalletTransactionType.EARNING) {
                 earned += transaction.amount();
+            } else if (transaction.getType() == WalletTransactionType.REFERRAL_REWARD
+                    && transaction.getStatus() == WalletTransactionStatus.DONE) {
+                referralEarned += transaction.amount();
             } else if (transaction.getType() == WalletTransactionType.PAYOUT) {
                 if (transaction.getStatus().isOpen()) {
                     reserved += -transaction.amount();
@@ -124,7 +128,9 @@ class EarningsServiceImpl implements EarningsService {
                             || work.reservedRate() > work.creditableRate()));
                     return new CreatorWalletDTO.Hold(work.getPublicId(), work.getCampaign().getTitle(),
                             work.getPlatform(), work.uncreditedKopecks(), approved,
-                            approved == null || conditional ? null : approved.plus(hold));
+                            approved == null || conditional ? null : approved.plus(hold),
+                            work.accrued(), work.getCreditedKopecks() == null ? 0L : work.getCreditedKopecks(),
+                            work.getPayoutReductionPercent(), work.getPayoutReductionReason());
                 })
                 .sorted(Comparator.comparing(CreatorWalletDTO.Hold::availableFrom, Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(CreatorWalletDTO.Hold::publicId, Comparator.nullsLast(Comparator.naturalOrder())))
@@ -138,7 +144,8 @@ class EarningsServiceImpl implements EarningsService {
                         Transfer.payoutNetKopecks(wallet.balance(), commission, network.networkFeeKopecks()) > 0);
         return new CreatorWalletDTO(creator.getId(), wallet.balance(), reserved, paidOut, earned, pending,
                 payoutAvailable, minPayoutKopecks(), commissionProperties.getPercent(), networks,
-                wallet.getUpdatedAt() != null ? wallet.getUpdatedAt().toString() : null, holds);
+                wallet.getUpdatedAt() != null ? wallet.getUpdatedAt().toString() : null, holds, referralEarned,
+                reserved > 0 || paidOut > 0 ? funding.referralParts(wallet.getId()) : List.of());
     }
 
     @Override

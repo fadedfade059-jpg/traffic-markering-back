@@ -85,13 +85,14 @@ class EarningsServiceImplTest {
     private final FraudProperties fraudProperties = new FraudProperties();
     private final UsdtRateService usdtRateService = mock(UsdtRateService.class);
     private final ReferralRewardService referrals = mock(ReferralRewardService.class);
+    private final PayoutFunding funding = mock(PayoutFunding.class);
 
     private final WalletLedger ledger = WalletLedgerTestSupport.ledger(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction);
     private final EarningsServiceImpl service = new EarningsServiceImpl(ledger,
             WalletLedgerTestSupport.reader(getterTransfer, fileStorage), getterWalletTransaction,
             getterTransfer, saverTransfer, getterApplication, saverApplication, currentUserService,
             getterViewSnapshot, creatorTrustService, fraudProperties, usdtRateService, new CommissionProperties(),
-            mock(CampaignAccrualService.class), mock(PayoutFunding.class),
+            mock(CampaignAccrualService.class), funding,
             mock(ru.trafficmarkering.repository.GetterCampaign.class), referrals);
 
     private final User creator = User.builder().id(1L).username("anna@traffic.ru").name("Аня").role(Role.CREATOR).build();
@@ -298,6 +299,35 @@ class EarningsServiceImplTest {
     }
 
     @Test
+    void myWalletCountsOnlyPostedReferralRewardsAndReadsAllPayoutPartsOnce() {
+        when(getterWalletTransaction.getByWalletId(10L)).thenReturn(List.of(
+                WalletTransaction.builder().type(WalletTransactionType.REFERRAL_REWARD)
+                        .status(WalletTransactionStatus.DONE).amountKopecks(800L).build(),
+                WalletTransaction.builder().type(WalletTransactionType.REFERRAL_REWARD)
+                        .status(WalletTransactionStatus.DONE).amountKopecks(700L).build(),
+                WalletTransaction.builder().type(WalletTransactionType.REFERRAL_REWARD)
+                        .status(WalletTransactionStatus.PENDING).amountKopecks(500L).build(),
+                WalletTransaction.builder().type(WalletTransactionType.REFERRAL_REWARD)
+                        .status(WalletTransactionStatus.REJECTED).amountKopecks(300L).build(),
+                payout(1_000L, WalletTransactionStatus.PENDING),
+                payout(2_000L, WalletTransactionStatus.CONFIRMED)));
+        var known = new CreatorWalletDTO.ReferralPart("PO000100", 1_000L, 400L);
+        when(funding.referralParts(10L)).thenReturn(List.of(known));
+
+        var dto = service.myWallet();
+        assertThat(dto.referralEarnedKopecks()).isEqualTo(1_500L);
+        assertThat(dto.payoutReferrals()).containsExactly(known);
+        assertThat(dto.earnedKopecks()).isZero();
+        assertThat(dto.balanceKopecks()).isEqualTo(7_000_00L);
+        assertThat(dto.reservedKopecks()).isEqualTo(1_000L);
+        assertThat(dto.paidOutKopecks()).isEqualTo(2_000L);
+        verify(getterWalletTransaction).getByWalletId(10L);
+        verify(funding).referralParts(10L);
+        verify(funding, never()).reserve(any());
+        verify(saverWalletTransaction, never()).save(any());
+    }
+
+    @Test
     void myWalletOffersPayoutOnlyFromMinimum() {
         wallet.setBalanceKopecks(9_99L);
         assertThat(service.myWallet().payoutAvailable()).isFalse();
@@ -342,11 +372,44 @@ class EarningsServiceImplTest {
         assertThat(dto.pendingKopecks()).isEqualTo(1_200L);
         assertThat(dto.holds()).extracting(CreatorWalletDTO.Hold::publicId).containsExactly("AA01", "AA02", "AA00");
         assertThat(dto.holds().getFirst()).isEqualTo(new CreatorWalletDTO.Hold("AA01", "Ролик про кофе",
-                Platform.TIKTOK, 700L, approved, approved.plus(Duration.ofHours(120))));
+                Platform.TIKTOK, 700L, approved, approved.plus(Duration.ofHours(120)), 900L, 200L, null, null));
+        var normal = dto.holds().get(1);
+        assertThat(normal.accruedKopecks()).isEqualTo(300L);
+        assertThat(normal.creditedKopecks()).isZero();
+        assertThat(normal.amountKopecks()).isEqualTo(300L);
+        assertThat(normal.payoutReductionPercent()).isNull();
+        assertThat(normal.payoutReductionReason()).isNull();
         assertThat(dto.holds().getLast().availableFrom()).isNull();
         assertThat(dto.holds().stream().mapToLong(CreatorWalletDTO.Hold::amountKopecks).sum()).isEqualTo(dto.pendingKopecks());
         verify(getterApplication).getByCreatorId(1L);
         verify(getterViewSnapshot, never()).getByApplicationId(any());
+    }
+
+    @Test
+    void holdShowsRecordedReductionWithoutApplyingItAgainAndHidesOrphanReasons() {
+        Application reduced = application(campaign(), 753, 203);
+        reduced.setPublicId("REDUCED");
+        reduced.setPayoutReductionPercent(25);
+        reduced.setPayoutReductionReason("Нет звука");
+        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(reduced));
+        var dto = service.myWallet();
+        var row = dto.holds().getFirst();
+        assertThat(row.payoutReductionPercent()).isEqualTo(25);
+        assertThat(row.payoutReductionReason()).isEqualTo("Нет звука");
+        assertThat(row.accruedKopecks()).isEqualTo(753L);
+        assertThat(row.creditedKopecks()).isEqualTo(203L);
+        assertThat(row.amountKopecks()).isEqualTo(550L);
+        assertThat(dto.pendingKopecks()).isEqualTo(550L);
+        for (Integer invalid : new Integer[]{null, -1, 0, 100}) {
+            reduced.setPayoutReductionPercent(invalid);
+            var original = service.myWallet().holds().getFirst();
+            assertThat(original.payoutReductionPercent()).isNull();
+            assertThat(original.payoutReductionReason()).isNull();
+            assertThat(original.amountKopecks()).isEqualTo(550L);
+        }
+        verify(getterViewSnapshot, never()).getByApplicationId(any());
+        verify(saverApplication, never()).save(any());
+        verify(saverWalletTransaction, never()).save(any());
     }
 
     @Test

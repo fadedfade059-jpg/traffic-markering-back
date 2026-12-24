@@ -8,6 +8,7 @@ public record PayoutDashboardDTO(
         int linkedChats, boolean chatLinked,
         long walletKopecks, long eligibleWallets, long eligibleKopecks, long blockedWalletKopecks,
         long uncreditedKopecks, long frozenKopecks, long unscheduledKopecks,
+        Long referralEarnedKopecks,
         List<Forecast> forecast,
         Totals pending, Totals overdue, Totals dueWithinDay, Totals sent,
         Totals submitted, Totals submittedPending, Totals submittedSent, Totals submittedConfirmed,
@@ -15,7 +16,8 @@ public record PayoutDashboardDTO(
         List<Day> deadlines, List<Request> urgent) {
 
     public record Forecast(String creditAt, long creditKopecks, long newlyEligible, long newBalanceKopecks) {}
-    public record Totals(long count, long grossKopecks, long netKopecks) {}
+    /** Часть суммы заявок до комиссий из вознаграждений по приглашениям. При неполной разбивке — null. */
+    public record Totals(long count, long grossKopecks, long netKopecks, Long referralKopecks) {}
     public record Day(String date, Totals pending) {}
     public record Request(String publicId, String createdAt, String approvedAt, String dueAt,
                           long grossKopecks, long netKopecks, boolean overdue, boolean claimed) {}

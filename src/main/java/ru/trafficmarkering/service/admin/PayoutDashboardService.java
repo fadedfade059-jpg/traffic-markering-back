@@ -37,7 +37,15 @@ public class PayoutDashboardService {
         long user = currentUser.require(Role.SUPER_ADMIN).getId();
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         Instant from = AnalyticsPeriod.start(days, now);
+        Timestamp since = Timestamp.from(from == null ? Instant.EPOCH : from);
         var balances = forecast.at(now);
+        // Дата зачисления на кошелёк креатора не зависит от того, когда он подал заявку на вывод.
+        Long referralEarned = db.queryForObject("""
+                select coalesce(sum(c.amount_kopecks), 0)
+                from wallet_transaction c join wallet w on w.id = c.wallet_id join users u on u.id = w.user_id
+                where u.role = 'CREATOR' and c.type = 'REFERRAL_REWARD' and c.status = 'DONE'
+                  and c.amount_kopecks > 0 and c.created_at between ? and ?
+                """, Long.class, since, Timestamp.from(now));
         var chats = db.queryForObject("""
                 select count(*) as total, coalesce(bool_or(pc.user_id = ?), false) as mine
                 from payout_chat pc join users u on u.id = pc.user_id
@@ -48,45 +56,61 @@ public class PayoutDashboardService {
         Map<LocalDate, Bucket> due = new TreeMap<>();
         List<Request> urgent = new ArrayList<>();
         Bucket all = new Bucket(), pending = new Bucket(), overdue = new Bucket(), withinDay = new Bucket(), sent = new Bucket();
-        // Журнал с одним переводом на операцию. Не соединяем с источниками, чеками или уведомлениями.
+        // Сначала сводим источники до одной строки на выплату. Пропуски не меняют число и суммы заявок.
         db.query("""
-                select w.public_id, w.status, w.created_at, abs(w.amount_kopecks) as gross,
-                       t.commission_kopecks, t.network_fee_kopecks, t.payout_approved_at, t.claimed_by is not null as claimed
-                from wallet_transaction w join transfer t on t.transaction_id = w.id
-                where w.type = 'PAYOUT' and w.created_at <= ?
-                  and (w.status in ('PENDING','SENT') or w.created_at >= ?)
-                order by %s, w.id
+                with payouts as (
+                    select w.id, w.wallet_id, w.amount_kopecks, w.public_id, w.status, w.created_at,
+                           abs(w.amount_kopecks) as gross, t.commission_kopecks, t.network_fee_kopecks,
+                           t.payout_approved_at, t.claimed_by is not null as claimed, %s as deadline
+                    from wallet_transaction w join transfer t on t.transaction_id = w.id
+                    where w.type = 'PAYOUT' and w.created_at <= ?
+                      and (w.status in ('PENDING','SENT') or w.created_at >= ?)
+                ), funding as (
+                    select p.id,
+                           case when sum(f.amount_kopecks) = -p.amount_kopecks
+                                 and bool_and(c.wallet_id = p.wallet_id and f.amount_kopecks <= c.amount_kopecks
+                                     and ((c.type in ('EARNING','ADMIN_CREDIT','REFERRAL_REWARD') and c.status = 'DONE')
+                                       or (c.type = 'TOP_UP' and c.status = 'CONFIRMED')))
+                                then coalesce(sum(f.amount_kopecks) filter (where c.type = 'REFERRAL_REWARD'), 0)::bigint
+                           end as referral
+                    from payouts p join payout_funding f on f.payout_id = p.id
+                    join wallet_transaction c on c.id = f.credit_id
+                    group by p.id, p.amount_kopecks
+                )
+                select p.*, f.referral from payouts p left join funding f on f.id = p.id
+                order by p.deadline, p.id
                 """.formatted(PayoutTiming.DUE_SQL), rs -> {
             String state = rs.getString("status");
             long gross = rs.getLong("gross");
+            Long referral = rs.getObject("referral", Long.class);
             long net = Transfer.payoutNetKopecks(gross, rs.getLong("commission_kopecks"), rs.getLong("network_fee_kopecks"));
             Instant created = rs.getTimestamp("created_at").toInstant();
             if (from == null || !created.isBefore(from)) {
-                all.add(gross, net);
+                all.add(gross, net, referral);
                 String group = switch (state) {
                     case "PENDING", "SENT", "CONFIRMED", "REJECTED", "CANCELLED" -> state;
                     default -> "OTHER";
                 };
-                cohort.computeIfAbsent(group, k -> new Bucket()).add(gross, net);
+                cohort.computeIfAbsent(group, k -> new Bucket()).add(gross, net, referral);
             }
-            if ("SENT".equals(state)) sent.add(gross, net);
+            if ("SENT".equals(state)) sent.add(gross, net, referral);
             if (!"PENDING".equals(state)) return;
-            pending.add(gross, net);
+            pending.add(gross, net, referral);
             Timestamp origin = rs.getTimestamp("payout_approved_at");
             Instant approved = origin == null ? null : origin.toInstant();
             Instant deadline = PayoutTiming.dueFromSubmission(created);
             boolean late = !deadline.isAfter(now);
-            if (late) overdue.add(gross, net);
-            else if (!deadline.isAfter(now.plus(Duration.ofDays(1)))) withinDay.add(gross, net);
-            due.computeIfAbsent(deadline.atZone(MOSCOW).toLocalDate(), k -> new Bucket()).add(gross, net);
+            if (late) overdue.add(gross, net, referral);
+            else if (!deadline.isAfter(now.plus(Duration.ofDays(1)))) withinDay.add(gross, net, referral);
+            due.computeIfAbsent(deadline.atZone(MOSCOW).toLocalDate(), k -> new Bucket()).add(gross, net, referral);
             if (urgent.size() < 15) {
                 urgent.add(new Request(rs.getString("public_id"), created.toString(), iso(approved), deadline.toString(),
                         gross, net, late, rs.getBoolean("claimed")));
             }
-        }, Timestamp.from(now), Timestamp.from(from == null ? Instant.EPOCH : from));
+        }, Timestamp.from(now), since);
         return new PayoutDashboardDTO(iso(from), iso(now), balances.holdDays(), balances.minimum(), iso(balances.next()),
                 chats.total, chats.mine, balances.wallet(), balances.eligible(), balances.available(), balances.blocked(),
-                balances.accrued(), balances.frozen(), balances.unscheduled(), balances.forecast(),
+                balances.accrued(), balances.frozen(), balances.unscheduled(), referralEarned, balances.forecast(),
                 pending.totals(), overdue.totals(), withinDay.totals(), sent.totals(), all.totals(),
                 totals(cohort, "PENDING"), totals(cohort, "SENT"), totals(cohort, "CONFIRMED"), totals(cohort, "CANCELLED"),
                 totals(cohort, "REJECTED"), totals(cohort, "OTHER"),
@@ -100,11 +124,13 @@ public class PayoutDashboardService {
     }
     private static final class Bucket {
         long count, gross, net;
-        void add(long amount, long transfer) {
+        Long referral = 0L;
+        void add(long amount, long transfer, Long fromInvitations) {
             count++;
             gross = Math.addExact(gross, amount);
             net = Math.addExact(net, transfer);
+            referral = referral == null || fromInvitations == null ? null : Math.addExact(referral, fromInvitations);
         }
-        Totals totals() { return new Totals(count, gross, net); }
+        Totals totals() { return new Totals(count, gross, net, referral); }
     }
 }
