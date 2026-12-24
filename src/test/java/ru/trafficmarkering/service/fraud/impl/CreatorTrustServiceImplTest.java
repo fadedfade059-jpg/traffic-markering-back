@@ -35,7 +35,8 @@ class CreatorTrustServiceImplTest {
     private final FraudProperties properties = new FraudProperties();
 
     private final CreatorTrustService service =
-            new CreatorTrustServiceImpl(getterCreatorProfile, saverCreatorProfile, getterApplication, properties);
+            new CreatorTrustServiceImpl(getterCreatorProfile, saverCreatorProfile, getterApplication, properties,
+                    org.mockito.Mockito.mock(ru.trafficmarkering.service.promo.PromoClock.class));
 
     private final User creator = User.builder().id(1L).name("Аня").role(Role.CREATOR).build();
     private final User admin = User.builder().id(9L).name("Админ").role(Role.ADMIN).build();

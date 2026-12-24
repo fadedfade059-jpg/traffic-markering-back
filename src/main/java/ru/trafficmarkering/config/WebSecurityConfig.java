@@ -54,6 +54,8 @@ public class WebSecurityConfig {
                     .requestMatchers(HttpMethod.POST, ModerationTrialAccess.PATH).hasRole(trialRole)
                     .requestMatchers(HttpMethod.DELETE, ModerationTrialAccess.PATH + "/{id}").hasRole(trialRole)
                     .requestMatchers("/api/superadmin/**").hasRole("SUPER_ADMIN")
+                    .requestMatchers("/api/admin/promos", "/api/admin/promos/**").hasRole("SUPER_ADMIN")
+                    .requestMatchers("/api/promos/**").hasAnyRole("CREATOR", "CUSTOMER")
                     .requestMatchers("/api/admin/**").hasRole("ADMIN")
                     // ADMIN управляет только выплатами креаторов. Остальные операции доступны финансистам.
                     .requestMatchers(HttpMethod.GET, "/api/finance/payouts", "/api/finance/payouts/{publicId}",

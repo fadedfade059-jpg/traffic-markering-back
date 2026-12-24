@@ -27,6 +27,7 @@ import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.earnings.impl.PayoutFunding;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
+import ru.trafficmarkering.service.promo.PromoService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.transfer.TransferService;
 import ru.trafficmarkering.service.wallet.OperationReader;
@@ -68,25 +69,45 @@ class TransferServiceImpl implements TransferService {
     private final CommissionProperties commissionProperties;
     private final ReferralRewardService referralRewardService;
     private final PayoutFunding funding;
+    private final PromoService promos;
 
     @Override
     @Transactional
     public OperationDetailDTO requestTopUp(TopUpCreateRequestDTO request) {
         User customer = currentUserService.require(Role.CUSTOMER);
+        BigDecimal usdtRate = usdtRateService.current().askPrice();
         String address = walletService.topUpTronAddress();
         if (address == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "Адрес для пополнения ещё не настроен — напишите менеджеру финансов @getoffermanager");
         }
-        BigDecimal usdtRate = usdtRateService.current().askPrice();
-        Wallet wallet = ledger.walletOf(customer);
+        if (request.getExpectedTronAddress() != null && !address.equals(request.getExpectedTronAddress())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Адрес пополнения изменился. Обновите страницу и проверьте реквизиты перед переводом");
+        }
+        // Активация, создание и подтверждение первого пополнения сериализованы на кошельке.
+        Wallet wallet = ledger.lockWallet(customer);
         WalletTransaction transaction = ledger.defer(wallet, WalletTransactionType.TOP_UP, request.getAmountKopecks(),
                 WalletTransactionStatus.PENDING, customer);
+        long standard = commissionProperties.commissionOf(transaction.amount());
+        long discount = customer.getRole() == Role.CUSTOMER
+                ? promos.reserveTopUp(customer.getId(), transaction.getId(), standard) : 0L;
+        if (discount < 0 || discount > standard) {
+            throw new IllegalStateException("Скидка не соответствует комиссии пополнения");
+        }
+        long commission = standard - discount;
+        if (request.getExpectedCommissionKopecks() != null && request.getExpectedCommissionKopecks() != commission) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Комиссия изменилась. Обновите страницу и проверьте сумму пополнения");
+        }
+        if (transaction.amount() > Long.MAX_VALUE - commission) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Слишком большая сумма пополнения");
+        }
         Transfer transfer = saverTransfer.save(Transfer.builder()
                 .transaction(transaction)
                 .tronAddress(address)
                 .usdtRate(usdtRate)
-                .commissionKopecks(commissionProperties.commissionOf(request.getAmountKopecks()))
+                .commissionKopecks(commission)
                 .expiresAt(Instant.now().plus(TOP_UP_TTL))
                 .build());
         return detail(transaction, transfer);
@@ -192,6 +213,9 @@ class TransferServiceImpl implements TransferService {
         }
         Transfer transfer = requireTransfer(transaction);
         requireNotCredited(transfer);
+        User customer = transaction.getWallet().getUser();
+        ledger.lockWallet(customer);
+        promos.confirmTopUp(customer.getId(), transaction.getId());
         ledger.settle(transaction, WalletTransactionStatus.CONFIRMED);
         transfer.confirm(actor);
         saverTransfer.save(transfer);

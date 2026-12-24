@@ -26,10 +26,20 @@ public class BusinessTestConfig {
         private static final Pattern CODE = Pattern.compile("(\\d{6})");
 
         private final Map<String, String> lastSubject = new ConcurrentHashMap<>();
+        private final Map<String, String> lastSecurityEmail = new ConcurrentHashMap<>();
 
         @Override
         public void sendEmail(String to, String subject, String htmlBody) {
             lastSubject.put(to, subject);
+        }
+
+        @Override
+        public void sendSecurityEmail(String to, String subject, String htmlBody) {
+            lastSecurityEmail.put(to, htmlBody);
+        }
+
+        public String securityEmail(String address) {
+            return lastSecurityEmail.get(address);
         }
 
         public String lastCode(String email) {

@@ -15,6 +15,7 @@ import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.SaverCreatorProfile;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
+import ru.trafficmarkering.service.promo.PromoClock;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -32,6 +33,7 @@ class CreatorTrustServiceImpl implements CreatorTrustService {
     private final SaverCreatorProfile saverCreatorProfile;
     private final GetterApplication getterApplication;
     private final FraudProperties properties;
+    private final PromoClock promoClock;
 
     @Override
     @Transactional(readOnly = true)
@@ -91,6 +93,7 @@ class CreatorTrustServiceImpl implements CreatorTrustService {
         TrustStats stats = stats(getterApplication.getByCreatorId(creatorId));
         TrustLevel computed = levelFor(stats);
         if (computed != profile.trustLevel()) {
+            if (profile.trustLevel().blocksCredit() && !computed.blocksCredit()) promoClock.onUnblock(creatorId);
             log.info("Репутация креатора {}: {} → {} (накруток {}, чистых оплаченных {})",
                     creatorId, profile.trustLevel(), computed, stats.strikes(), stats.cleanPaid());
             profile.setTrustLevel(computed);
@@ -117,6 +120,7 @@ class CreatorTrustServiceImpl implements CreatorTrustService {
             return refresh(creatorId);
         }
         profile.setTrustManual(Boolean.TRUE);
+        if (profile.trustLevel().blocksCredit() && !level.blocksCredit()) promoClock.onUnblock(creatorId);
         profile.setTrustLevel(level);
         saverCreatorProfile.save(profile);
         return level;

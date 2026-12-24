@@ -51,6 +51,15 @@ class AnyformsEmailService implements EmailService {
 
     @Override
     public void sendEmail(String to, String subject, String htmlBody) {
+        send(to, subject, htmlBody, false);
+    }
+
+    @Override
+    public void sendSecurityEmail(String to, String subject, String htmlBody) {
+        send(to, subject, htmlBody, true);
+    }
+
+    private void send(String to, String subject, String htmlBody, boolean sensitive) {
         // Один ключ на все повторы: сервис не создаст дубль, если первый запрос дошёл, а ответ потерялся
         String idempotencyKey = UUID.randomUUID().toString();
         SendRequest request = new SendRequest("SYSTEM", to, subject, htmlBody);
@@ -64,9 +73,9 @@ class AnyformsEmailService implements EmailService {
                         .body(request)
                         .exchange((req, resp) -> new SendResult(
                                 resp.getStatusCode().value(),
-                                new String(resp.getBody().readAllBytes(), StandardCharsets.UTF_8)));
+                                sensitive ? "" : new String(resp.getBody().readAllBytes(), StandardCharsets.UTF_8)));
                 if (result.status() >= 200 && result.status() < 300) {
-                    log.info("Email-сервис принял письмо на {}: {}", to, result.body());
+                    if (!sensitive) log.info("Email-сервис принял письмо на {}: {}", to, result.body());
                     return;
                 }
                 last = new RuntimeException("Email-сервис вернул HTTP " + result.status() + ": " + result.body());
@@ -76,8 +85,9 @@ class AnyformsEmailService implements EmailService {
             } catch (ResourceAccessException e) {
                 last = e;
             }
-            log.warn("Email-сервис: попытка {} отправки на {} не удалась: {}", attempt, to, last.getMessage());
+            if (!sensitive) log.warn("Email-сервис: попытка {} отправки на {} не удалась: {}", attempt, to, last.getMessage());
         }
+        if (sensitive) throw new IllegalStateException("Сервис не принял письмо с кодом подтверждения");
         throw last;
     }
 

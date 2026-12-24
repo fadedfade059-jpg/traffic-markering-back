@@ -31,6 +31,7 @@ import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.transfer.TransferService;
 import ru.trafficmarkering.service.earnings.impl.PayoutFunding;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
+import ru.trafficmarkering.service.promo.PromoService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.storage.FileStorage;
 import ru.trafficmarkering.service.wallet.WalletService;
@@ -45,6 +46,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -68,12 +71,13 @@ class TransferServiceImplTest {
     private final UsdtRateService usdtRateService = mock(UsdtRateService.class);
     private final ReferralRewardService referralRewardService = mock(ReferralRewardService.class);
     private final PayoutFunding funding = mock(PayoutFunding.class);
+    private final PromoService promos = mock(PromoService.class);
 
     private final TransferServiceImpl service = new TransferServiceImpl(
             WalletLedgerTestSupport.ledger(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction),
             WalletLedgerTestSupport.reader(getterTransfer, fileStorage),
             getterWalletTransaction, getterTransfer, saverTransfer, walletService, currentUserService, usdtRateService,
-            new CommissionProperties(), referralRewardService, funding);
+            new CommissionProperties(), referralRewardService, funding, promos);
 
     private final User creator = User.builder().id(1L).username("anna@traffic.ru").name("Аня").role(Role.CREATOR).build();
     private final User customer = User.builder().id(3L).username("customer@traffic.ru").name("Заказчик").role(Role.CUSTOMER).build();
@@ -152,6 +156,58 @@ class TransferServiceImplTest {
         assertThat(Instant.parse(detail.transfer().expiresAt()))
                 .isBetween(Instant.now().plus(TransferServiceImpl.TOP_UP_TTL).minusSeconds(5),
                         Instant.now().plus(TransferServiceImpl.TOP_UP_TTL));
+    }
+
+    @Test
+    void discountIsReservedAfterLockAndBeforeQuotingTheActualTransfer() {
+        when(promos.reserveTopUp(3L, 200L, 101L)).thenReturn(100L);
+        var result = service.requestTopUp(TopUpCreateRequestDTO.builder()
+                .amountKopecks(1_005L).expectedCommissionKopecks(1L).build());
+
+        assertThat(result.transfer().commissionKopecks()).isEqualTo(1L);
+        assertThat(result.transfer().transferKopecks()).isEqualTo(1_006L);
+        assertThat(customerWallet.balance()).isEqualTo(1_000_00L);
+        var order = inOrder(getterWallet, saverWalletTransaction, promos, saverTransfer);
+        order.verify(getterWallet).getByUserIdForUpdate(3L);
+        order.verify(saverWalletTransaction).save(any(WalletTransaction.class));
+        order.verify(promos).reserveTopUp(3L, 200L, 101L);
+        order.verify(saverTransfer).save(any(Transfer.class));
+    }
+
+    @Test
+    void adminUsingCustomerInterfacePaysTheStandardFee() {
+        customer.setRole(Role.ADMIN);
+        var result = service.requestTopUp(TopUpCreateRequestDTO.builder()
+                .amountKopecks(1_000L).expectedCommissionKopecks(100L).build());
+        assertThat(result.transfer().commissionKopecks()).isEqualTo(100L);
+        verify(promos, never()).reserveTopUp(3L, 200L, 100L);
+    }
+
+    @Test
+    void noTransferIsQuotedForUnrepresentableTotal() {
+        assertThatThrownBy(() -> service.requestTopUp(TopUpCreateRequestDTO.builder()
+                .amountKopecks(Long.MAX_VALUE).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        verify(saverTransfer, never()).save(any());
+    }
+
+    @Test
+    void latePromoConflictPreventsSettlementAndReferralReward() {
+        WalletTransaction expired = topUp(WalletTransactionStatus.EXPIRED);
+        Transfer transfer = topUpTransfer(expired);
+        doThrow(new ResponseStatusException(HttpStatus.CONFLICT)).when(promos).confirmTopUp(3L, 300L);
+        assertThatThrownBy(() -> service.confirmTopUp("TU000300"))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        var order = inOrder(getterWallet, promos);
+        order.verify(getterWallet).getByUserIdForUpdate(3L);
+        order.verify(promos).confirmTopUp(3L, 300L);
+        assertThat(expired.getStatus()).isEqualTo(WalletTransactionStatus.EXPIRED);
+        assertThat(transfer.getConfirmedAt()).isNull();
+        assertThat(customerWallet.balance()).isEqualTo(1_000_00L);
+        verify(saverWallet, never()).save(any());
+        verify(referralRewardService, never()).reward(any(), any());
     }
 
     @Test

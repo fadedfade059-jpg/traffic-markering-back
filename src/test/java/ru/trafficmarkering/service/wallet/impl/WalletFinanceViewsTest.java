@@ -3,6 +3,8 @@ package ru.trafficmarkering.service.wallet.impl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import ru.trafficmarkering.service.wallet.TopUpAddresses;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.CommissionProperties;
@@ -59,12 +61,12 @@ class WalletFinanceViewsTest {
     private final CurrentUserService currentUserService = mock(CurrentUserService.class);
 
     private final WalletLedgerImpl ledger = new WalletLedgerImpl(getterWallet, saverWallet, getterWalletTransaction,
-            saverWalletTransaction);
+            saverWalletTransaction, org.mockito.Mockito.mock(ru.trafficmarkering.service.promo.PromoClock.class));
     private final WalletServiceImpl service = new WalletServiceImpl(ledger,
             new OperationReaderImpl(getterTransfer, mock(FileStorage.class)),
             getterWallet, getterWalletTransaction, getterTransfer, mock(SaverTransfer.class), getterCampaign,
             getterCustomerProfile, userRepository, currentUserService, new CommissionProperties(),
-            mock(ReferralRewardService.class), TRON);
+            mock(ReferralRewardService.class), new TopUpAddresses(mock(JdbcTemplate.class), TRON));
 
     private final User customer = User.builder().id(1L).username("customer@traffic.ru").name("Заказчик").role(Role.CUSTOMER).build();
     private final User other = User.builder().id(3L).username("other@traffic.ru").name("Другой").role(Role.CUSTOMER).build();
