@@ -40,6 +40,7 @@ import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.earnings.EarningsService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
+import ru.trafficmarkering.service.promo.PromoService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.wallet.OperationReader;
 import ru.trafficmarkering.service.wallet.WalletLedger;
@@ -81,6 +82,7 @@ class EarningsServiceImpl implements EarningsService {
     private final PayoutFunding funding;
     private final GetterCampaign getterCampaign;
     private final ReferralRewardService referralRewardService;
+    private final PromoService promos;
 
     /** Удержание от одобрения, исходный замер сохраняется */
     @Value("${earnings.approval-hold-days:5}")
@@ -174,7 +176,7 @@ class EarningsServiceImpl implements EarningsService {
     }
 
     @Override
-    @Transactional
+    @Transactional(noRollbackFor = PromoService.ReviewRequired.class)
     public OperationDetailDTO requestPayout(PayoutCreateRequestDTO request) {
         User creator = currentUserService.require(Role.CREATOR);
         requirePayoutAllowed(creatorTrustService.levelOf(creator.getId()));
@@ -189,7 +191,19 @@ class EarningsServiceImpl implements EarningsService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Проверьте адрес кошелька USDT в сети " + network.label());
         }
-        long commission = commissionProperties.commissionOf(amount);
+        long standard = commissionProperties.commissionOf(amount);
+        BigDecimal usdtRate = usdtRateService.current().askPrice();
+        // Пока получали курс, администратор мог заблокировать вывод.
+        requirePayoutAllowed(creatorTrustService.levelForUpdate(creator.getId()));
+        Wallet wallet = ledger.lockWallet(creator);
+        if (wallet.balance() < amount) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Свободных средств не хватает: доступно " + MoneyUtil.formatRubles(wallet.balance())
+                            + ", нужно ещё " + MoneyUtil.formatRubles(amount - wallet.balance()));
+        }
+        long discount = creator.getRole() == Role.CREATOR
+                ? promos.payoutDiscount(creator.getId(), standard, network, address) : 0L;
+        long commission = standard - discount;
         long net = Transfer.payoutNetKopecks(amount, commission, network.networkFeeKopecks());
         if (net <= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -199,12 +213,9 @@ class EarningsServiceImpl implements EarningsService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Сумма к получению изменилась. Обновите страницу и проверьте комиссии");
         }
-        BigDecimal usdtRate = usdtRateService.current().askPrice();
-        // Пока получали курс, администратор мог заблокировать вывод.
-        requirePayoutAllowed(creatorTrustService.levelForUpdate(creator.getId()));
-        Wallet wallet = ledger.lockWallet(creator);
         WalletTransaction transaction = ledger.post(wallet, WalletTransactionType.PAYOUT, -amount,
                 WalletTransactionStatus.PENDING, null, creator, "USDT " + network.label() + " → " + address);
+        promos.recordPayout(creator.getId(), transaction.getId(), standard, discount, network, address);
         Transfer transfer = saverTransfer.save(Transfer.builder()
                 .transaction(transaction)
                 .payoutApprovedAt(funding.reserve(transaction))

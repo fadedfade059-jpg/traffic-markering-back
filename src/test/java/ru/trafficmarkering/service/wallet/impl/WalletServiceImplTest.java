@@ -2,6 +2,8 @@ package ru.trafficmarkering.service.wallet.impl;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import ru.trafficmarkering.service.wallet.TopUpAddresses;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -80,11 +82,11 @@ class WalletServiceImplTest {
 
     private WalletServiceImpl serviceWith(String topUpTronAddress) {
         return new WalletServiceImpl(
-                new WalletLedgerImpl(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction),
+                WalletLedgerTestSupport.ledger(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction),
                 new OperationReaderImpl(getterTransfer, fileStorage),
                 getterWallet, getterWalletTransaction, getterTransfer, saverTransfer, getterCampaign,
                 getterCustomerProfile, userRepository, currentUserService, new CommissionProperties(),
-                referralRewardService, topUpTronAddress);
+                referralRewardService, new TopUpAddresses(mock(JdbcTemplate.class), topUpTronAddress));
     }
 
     @Test

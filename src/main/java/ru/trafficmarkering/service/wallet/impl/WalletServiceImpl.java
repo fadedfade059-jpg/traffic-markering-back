@@ -1,6 +1,5 @@
 package ru.trafficmarkering.service.wallet.impl;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,6 +28,7 @@ import ru.trafficmarkering.repository.UserRepository;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.wallet.OperationReader;
+import ru.trafficmarkering.service.wallet.TopUpAddresses;
 import ru.trafficmarkering.service.wallet.WalletLedger;
 import ru.trafficmarkering.service.wallet.WalletService;
 
@@ -58,7 +58,7 @@ class WalletServiceImpl implements WalletService {
     private final CurrentUserService currentUserService;
     private final CommissionProperties commissionProperties;
     private final ReferralRewardService referralRewardService;
-    private final String topUpTronAddress;
+    private final TopUpAddresses topUpAddresses;
 
     WalletServiceImpl(WalletLedger ledger,
                       OperationReader operationReader,
@@ -72,7 +72,7 @@ class WalletServiceImpl implements WalletService {
                       CurrentUserService currentUserService,
                       CommissionProperties commissionProperties,
                       ReferralRewardService referralRewardService,
-                      @Value("${wallet.top-up-tron-address}") String topUpTronAddress) {
+                      TopUpAddresses topUpAddresses) {
         this.ledger = ledger;
         this.operationReader = operationReader;
         this.getterWallet = getterWallet;
@@ -85,7 +85,7 @@ class WalletServiceImpl implements WalletService {
         this.currentUserService = currentUserService;
         this.commissionProperties = commissionProperties;
         this.referralRewardService = referralRewardService;
-        this.topUpTronAddress = requireTronOrNull(trimToNull(topUpTronAddress));
+        this.topUpAddresses = topUpAddresses;
     }
 
     @Override
@@ -146,7 +146,7 @@ class WalletServiceImpl implements WalletService {
 
     @Override
     public String topUpTronAddress() {
-        return topUpTronAddress;
+        return topUpAddresses.forNewRequest();
     }
 
     @Override
@@ -159,6 +159,7 @@ class WalletServiceImpl implements WalletService {
         Set<Long> userIds = wallets.stream().map(wallet -> wallet.getUser().getId()).collect(Collectors.toSet());
         Map<Long, CustomerProfile> profiles = getterCustomerProfile.getAllByUserIds(userIds).stream()
                 .collect(Collectors.toMap(profile -> profile.getUser().getId(), Function.identity()));
+        String topUpTronAddress = topUpAddresses.current();
         return wallets.stream()
                 .map(wallet -> {
                     Long userId = wallet.getUser().getId();
@@ -262,22 +263,7 @@ class WalletServiceImpl implements WalletService {
                 .mapToLong(campaign -> campaign.getSpentKopecks() != null ? campaign.getSpentKopecks() : 0L)
                 .sum();
         CustomerProfile profile = getterCustomerProfile.getByUserId(customer.getId()).orElse(null);
-        return WalletDTO.from(wallet, customer, profile, allocated, spent, topUpTronAddress,
+        return WalletDTO.from(wallet, customer, profile, allocated, spent, topUpAddresses.current(),
                 commissionProperties.getPercent());
-    }
-
-    private String trimToNull(String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        return value.trim();
-    }
-
-    private String requireTronOrNull(String address) {
-        if (address != null && !Transfer.isTronAddress(address)) {
-            throw new IllegalStateException("wallet.top-up-tron-address (TOP_UP_TRON_ADDRESS) должен быть адресом TRON: "
-                    + "T и ещё 33 символа base58, сейчас «" + address + "»");
-        }
-        return address;
     }
 }

@@ -50,10 +50,18 @@ class NotiSendEmailService implements EmailService {
                     to, subject, htmlBody);
             return;
         }
-        send(new NotisendEmailRequest(emailAddress, fromName, to, subject, htmlBody));
+        send(new NotisendEmailRequest(emailAddress, fromName, to, subject, htmlBody), false);
     }
 
-    private void send(NotisendEmailRequest request) {
+    @Override
+    public void sendSecurityEmail(String to, String subject, String htmlBody) {
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new IllegalStateException("Отправка кодов подтверждения не настроена");
+        }
+        send(new NotisendEmailRequest(emailAddress, fromName, to, subject, htmlBody), true);
+    }
+
+    private void send(NotisendEmailRequest request, boolean sensitive) {
         SendResult result = restClient.post()
                 .uri("/email/messages")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
@@ -61,8 +69,14 @@ class NotiSendEmailService implements EmailService {
                 .body(request)
                 .exchange((req, resp) -> new SendResult(
                         resp.getStatusCode().value(),
-                        new String(resp.getBody().readAllBytes(), StandardCharsets.UTF_8)));
+                        sensitive ? "" : new String(resp.getBody().readAllBytes(), StandardCharsets.UTF_8)));
 
+        if (sensitive) {
+            if (result == null || result.status() < 200 || result.status() >= 300) {
+                throw new IllegalStateException("Сервис не принял письмо с кодом подтверждения");
+            }
+            return;
+        }
         if (result == null) {
             throw new RuntimeException("NotiSend: пустой ответ при отправке письма на " + request.to());
         }

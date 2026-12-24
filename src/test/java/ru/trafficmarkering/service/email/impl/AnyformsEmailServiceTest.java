@@ -57,6 +57,15 @@ class AnyformsEmailServiceTest {
     }
 
     @Test
+    void sensitiveEmailDoesNotReturnTheProviderBody() {
+        server.reply(400, "secret-body");
+        var service = new AnyformsEmailService(server.url(), "test-only");
+        assertThatThrownBy(() -> service.sendSecurityEmail("ops@example.test", "Code", "secret-body"))
+                .isInstanceOf(IllegalStateException.class).hasMessageNotContaining("secret-body");
+        assertThat(server.requests()).hasSize(1);
+    }
+
+    @Test
     @DisplayName("5xx и 429 повторяются с тем же ключом идемпотентности, успех на третьей попытке")
     void retriesServerErrorsWithSameKey() {
         server.reply(503, "busy").reply(429, "slow").reply(200, "ok");

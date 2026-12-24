@@ -18,7 +18,8 @@ public final class WalletLedgerTestSupport {
                                       SaverWallet saverWallet,
                                       GetterWalletTransaction getterWalletTransaction,
                                       SaverWalletTransaction saverWalletTransaction) {
-        return new WalletLedgerImpl(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction);
+        return new WalletLedgerImpl(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction,
+                org.mockito.Mockito.mock(ru.trafficmarkering.service.promo.PromoClock.class));
     }
 
     public static OperationReader reader(GetterTransfer getterTransfer, FileStorage fileStorage) {

@@ -54,7 +54,7 @@ class AdminCreditServiceImplTest {
     private final Wallet wallet = Wallet.builder().id(20L).user(creator).balanceKopecks(100_00L).build();
 
     private final AdminCreditServiceImpl service = new AdminCreditServiceImpl(
-            new WalletLedgerImpl(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction),
+            WalletLedgerTestSupport.ledger(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction),
             new OperationReaderImpl(getterTransfer, mock(FileStorage.class)),
             userRepository, currentUserService, getterTransfer, saverTransfer);
 

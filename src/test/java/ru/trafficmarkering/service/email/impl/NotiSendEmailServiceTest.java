@@ -44,6 +44,19 @@ class NotiSendEmailServiceTest {
     }
 
     @Test
+    void sensitiveEmailRequiresDeliveryAndNeverReturnsTheProviderBody() throws Exception {
+        NotiSendEmailService disabled = service("");
+        assertThatThrownBy(() -> disabled.sendSecurityEmail("ops@example.test", "Code", "secret-body"))
+                .isInstanceOf(IllegalStateException.class).hasMessageNotContaining("secret-body");
+        assertThat(server.requests()).isEmpty();
+        server.reply(422, "secret-body");
+        NotiSendEmailService enabled = service("test-only");
+        assertThatThrownBy(() -> enabled.sendSecurityEmail("ops@example.test", "Code", "secret-body"))
+                .isInstanceOf(IllegalStateException.class).hasMessageNotContaining("secret-body");
+        assertThat(server.requests()).hasSize(1);
+    }
+
+    @Test
     @DisplayName("Письмо уходит с ключом и полями from_email/from_name")
     void sendsEmail() throws Exception {
         server.reply(201, "{\"id\":1}");

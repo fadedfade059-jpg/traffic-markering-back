@@ -15,6 +15,7 @@ import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverWallet;
 import ru.trafficmarkering.repository.SaverWalletTransaction;
 import ru.trafficmarkering.service.wallet.WalletLedger;
+import ru.trafficmarkering.service.promo.PromoClock;
 import ru.trafficmarkering.util.MoneyUtil;
 import ru.trafficmarkering.util.PublicIdGenerator;
 
@@ -26,6 +27,7 @@ class WalletLedgerImpl implements WalletLedger {
     private final SaverWallet saverWallet;
     private final GetterWalletTransaction getterWalletTransaction;
     private final SaverWalletTransaction saverWalletTransaction;
+    private final PromoClock promoClock;
 
     @Override
     public Wallet walletOf(User owner) {
@@ -111,6 +113,7 @@ class WalletLedgerImpl implements WalletLedger {
         }
         wallet.setBalanceKopecks(next);
         saverWallet.save(wallet);
+        if (transaction.amount() < 0) promoClock.onCredit(wallet);
         transaction.setStatus(finalStatus);
         saverWalletTransaction.save(transaction);
     }
@@ -130,6 +133,7 @@ class WalletLedgerImpl implements WalletLedger {
         }
         wallet.setBalanceKopecks(next);
         saverWallet.save(wallet);
+        if (signedAmountKopecks > 0) promoClock.onCredit(wallet);
         return next;
     }
 }
