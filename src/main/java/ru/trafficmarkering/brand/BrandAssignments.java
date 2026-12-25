@@ -64,7 +64,7 @@ public class BrandAssignments {
         }
         List<Object> params=new ArrayList<>(List.of(ch,uid));
         String sql="""
-                select v.id,v.title,v.file_key from brand_video v where v.character_id=? and v.enabled
+                select v.id,v.title,v.preview_key as file_key from brand_video v where v.character_id=? and v.enabled
                 and not exists (select from brand_task t where t.video_id=v.id and t.creator_id=? and t.status<>'EXPIRED')
                 """;
         for (String p:platforms) {

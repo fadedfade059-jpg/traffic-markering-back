@@ -218,6 +218,8 @@ final class BrandCreator {
             c.url("Превью " + (++n) + " · " + shortText(str(video,"title"),40),str(video,"previewUrl"));
             c.add("Взять ролик " + n + " · " + str(video,"title"),"book",id(v),id(video),a.number(2));
         }
+        if (videos.stream().anyMatch(video->str(video,"previewUrl").isBlank()))
+            c.add("Обновить превью","more",id(v),a.arg(1),a.number(2),offset);
         if (choices.path("hasMore").asBoolean()) c.add("Ещё варианты","more",id(v),a.arg(1),a.number(2),offset+3);
         if (offset>0) c.add("В начало списка","options",id(v),a.arg(1),a.number(2));
         c.add("‹ Площадки","plan",id(v),a.arg(1),a.number(2));

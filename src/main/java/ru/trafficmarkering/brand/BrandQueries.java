@@ -146,7 +146,8 @@ class BrandQueries {
             String file=(String)job.remove("file_key");
             boolean available=Set.of("RESERVED","PUBLISHED").contains(job.get("status"))
                     && Instant.parse((String)job.get("expiresAt")).isAfter(Instant.now());
-            job.put("downloadUrl",available?storage.presignedUrl(file):null);
+            job.put("downloadUrl",available?storage.presignedUrl(file,"offer-"+job.get("videoId")
+                    +file.substring(Math.max(0,file.lastIndexOf('.'))),false):null);
             String platforms=(String)job.get("platforms");
             job.put("platforms",platforms==null?List.of():List.of(platforms.split(",")));
             job.put("links",byTask.getOrDefault(job.get("id"),List.of()));

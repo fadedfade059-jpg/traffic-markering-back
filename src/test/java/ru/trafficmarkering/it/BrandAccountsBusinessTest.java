@@ -84,7 +84,11 @@ class BrandAccountsBusinessTest extends CreatorFlowSupport {
         String first=add(),second=add(),third=add(),fourth=add();
         assertThat(act(owner,"library",Map.of("characterId",ch,"offset",1)).path("videos").size()).isEqualTo(3);
         assertThat(act(creator,"options",choice(first,ALL)).path("options").size()).isEqualTo(3);
+        assertThat(act(creator,"options",choice(first,ALL)).at("/options/0/previewUrl").isNull()).isTrue();
+        jdbc.update("update brand_video set preview_key='brand-previews/'||id||'.mp4' where campaign_id=?",campaign);
+        assertThat(act(creator,"options",choice(first,ALL)).at("/options/0/previewUrl").asText()).contains("brand-previews/");
         String job=reserve(first,ALL);
+        assertThat(view(creator).at("/jobs/0/downloadUrl").asText()).contains("brand/").doesNotContain("brand-previews/");
         reserve(second,ALL);
         reserve(third,ALL);
         post(creator,"reserve",choice(fourth,ALL)).andExpect(status().isBadRequest());
