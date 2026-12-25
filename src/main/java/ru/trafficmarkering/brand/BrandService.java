@@ -112,10 +112,10 @@ public class BrandService {
         boolean create=a.data().get("id")==null;
         UUID id=create?UUID.randomUUID():a.id("id");
         var old=db.queryForList("select * from brand_character where campaign_id=? and id=?",campaign,id);
-        check(create || !old.isEmpty(),"Персонаж не найден");
+        check(create || !old.isEmpty(),"Профиль бренда не найден");
         Map<String,Object> row=create?Map.of():old.get(0);
         String name=a.field("name",(String)row.getOrDefault("name",""),100);
-        check(!name.isBlank(),"Укажите имя персонажа");
+        check(!name.isBlank(),"Укажите название профиля бренда");
         String keys=(String)row.getOrDefault("avatars","");
         if (a.data().containsKey("avatarKeys")) {
             var files=a.list("avatarKeys",12);
@@ -139,7 +139,7 @@ public class BrandService {
         UUID ch=a.id("characterId"), id=UUID.randomUUID();
         String key=a.required("key",512), title=a.required("title",255);
         check(Boolean.TRUE.equals(db.queryForObject("select exists(select from brand_character where campaign_id=? and id=?)",
-                Boolean.class,campaign,ch)),"Проверьте персонажа");
+                Boolean.class,campaign,ch)),"Проверьте профиль бренда");
         String fingerprint=media.verify(campaign,key,true);
         check(db.update("""
                 insert into brand_video(id,campaign_id,character_id,title,file_key,fingerprint)

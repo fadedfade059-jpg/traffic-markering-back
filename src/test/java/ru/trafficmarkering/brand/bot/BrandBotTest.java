@@ -141,9 +141,9 @@ class BrandBotTest {
     @Test void creatorChoosesAllPlatformsThenConfirmsOnlyOneLink() {
         start();
         select("Мой оффер");
-        assertThat(html).contains("1 из 3","Кира &lt;3","активны за 7 дней 3").doesNotContain("среднее");
+        assertThat(html).contains("Профили и контент","1 из 3","Кира &lt;3","активны за 7 дней 3").doesNotContain("среднее");
         select("Кира");
-        assertThat(html).contains("Правила &amp; условия");
+        assertThat(html).contains("Профиль бренда","Правила &amp; условия","Если контент создан с помощью ИИ");
         assertThat(markup.toString()).contains("Скачать аватар");
         select("Выбрать ролик");
         for (String p : PLATFORMS) select(label(p));
@@ -183,10 +183,11 @@ class BrandBotTest {
         start();
         select("Мой оффер");
         select("Кира");
-        select("Привязать профиль");
+        select("Привязать аккаунт в соцсети");
+        assertThat(html).contains("Для каждого профиля бренда нужен отдельный аккаунт");
         select("kira");
         verify(service).action(UID,campaign(),"bind",Map.of("characterId",CH,"accountId",ACC));
-        select("Привязать профиль");
+        select("Привязать аккаунт в соцсети");
         when(integration.scrape()).thenReturn(true);
         var account = mock(SocialAccountDTO.class);
         when(account.id()).thenReturn(UUID.fromString(ACC));
@@ -206,7 +207,7 @@ class BrandBotTest {
         select("Архивировать");
         verify(service).action(UID,campaign(),"archive",Map.of("profileId",P));
         select("Кира");
-        select("Привязать профиль");
+        select("Привязать аккаунт в соцсети");
         when(integration.scrape()).thenReturn(false);
         when(socialAccounts.authorize("instagram")).thenReturn(new SocialAuthorizeResponseDTO("INSTAGRAM",URL));
         select("Подключить Reels");
@@ -251,6 +252,7 @@ class BrandBotTest {
         customer();
         when(campaigns.create(any())).thenReturn(dto);
         select("Создать оффер");
+        assertThat(html).contains("контент можно добавить позже");
         text("Тест\nОписание");
         verify(campaigns).create(argThat(req -> req.getBrandAccounts() && req.getBudgetKopecks()==null && req.getPlatforms().size()==3));
         select("Ставка");
@@ -280,19 +282,27 @@ class BrandBotTest {
     @Test void advertiserCharacterManagementAndStatistics() {
         customer();
         select("Мой оффер");
-        select("Добавить персонажа");
-        text("Кира <3");
-        verify(service).action(UID,campaign(),"character",Map.of("name","Кира <3"));
+        assertThat(html).contains("Профили и контент");
+        select("Добавить профиль");
+        assertThat(html).contains("название бренда, продукта, игры");
+        character.put("name","Обзоры игр");
+        text("Обзоры игр");
+        verify(service).action(UID,campaign(),"character",Map.of("name","Обзоры игр"));
+        assertThat(html).contains("Профиль бренда","Обзоры игр");
+        select("Загрузить позже");
+        assertThat(html).contains("Профили и контент");
+        verify(service,never()).action(any(),any(),eq("upload"),anyMap());
+        select("Обзоры игр");
         select("Ставка");
         text("4.25");
         verify(service).action(UID,campaign(),"character",Map.of("id",CH,"rate",425L));
-        select("Био");
+        select("Описание");
         text("Привет");
         select("Условия");
         text("Условия размещения");
         select("Примеры");
         text("Пример");
-        select("Скрыть персонажа");
+        select("Скрыть профиль");
         verify(service).action(UID,campaign(),"character",Map.of("id",CH,"enabled",false));
         select("Снять с выдачи");
         verify(service).action(UID,campaign(),"toggle",Map.of("videoId",V,"enabled",false));
@@ -303,6 +313,31 @@ class BrandBotTest {
         assertThat(html).contains("Анна","Среднее 10");
         select("30 дней");
         verify(service).action(UID,campaign(),"stats",Map.of("days",30));
+    }
+
+    @Test void uploadDestinationStaysLockedWhenAnEarlierReportIsOpened() {
+        customer();
+        String second = uuid();
+        view.put("characters",List.of(character,Map.of("id",second,"name","Новости игр","enabled",true)));
+        select("Мой оффер");
+        select("Загрузить контент");
+        JsonNode chooser = markup;
+        select("Новости игр");
+        assertThat(html).contains("Новости игр");
+        input(Map.of("video",Map.of("file_id","new"),"caption","Трейлер"));
+        JsonNode current = markup;
+        markup = chooser;
+        select("Кира");
+        assertThat(html).contains("отмените текущую партию");
+        markup = current;
+        select("Проверить список");
+        assertThat(html).contains("Новости игр","Трейлер").doesNotContain("Кира");
+        var target = Action.parse(markup.path("inline_keyboard").get(0).get(0).path("callback_data").asText());
+        assertThat(target.op()).isEqualTo("asend");
+        assertThat(target.arg(1)).isEqualTo(second);
+        assertThat(data("asend",C,second,50,999999)).hasSize(64);
+        select("Отменить партию");
+        verify(service,never()).action(any(),any(),eq("upload"),anyMap());
     }
 
     @Test void confirmedAlbumHasOneSummaryAndPreservesIndividualFailures() throws Exception {
@@ -333,15 +368,18 @@ class BrandBotTest {
             select("Аватар");
             input(Map.of("photo",List.of(Map.of("file_id","avatar"))));
             verify(service).action(UID,campaign(),"character",Map.of("id",CH,"avatarKeys",List.of("video-key")));
-            select("Загрузить партию");
+            select("Загрузить контент");
             input(Map.of("video",Map.of("file_id","v1"),"caption","Первый","media_group_id",1));
             input(Map.of("document",Map.of("file_id","v2","file_name","Повтор","mime_type","video/mp4"),"media_group_id",1));
             input(Map.of("video",Map.of("file_id","v3","file_size",999999999),"caption","Большой"));
             verify(client,never()).download(eq("v1"),any(),anyLong());
             select("Проверить список");
-            assertThat(html).contains("Первый","Повтор","Большой");
+            assertThat(html).contains("Кира &lt;3","Первый","Повтор","Большой");
             select("Подтверждаю права");
             verify(client,timeout(5000)).sendMessage(eq(CHAT),contains("Загружено: 1 · дубли: 1 · ошибки: 1"),any(),isNull());
+            verify(service).action(UID,campaign(),"video",Map.of("key","video-key","characterId",CH,"title","Первый"));
+            select("Загрузить для другого профиля");
+            assertThat(html).contains("Для какого профиля загрузить ролики");
             verify(client,never()).download(eq("v3"),any(),anyLong());
         } finally {
             server.stop(0);

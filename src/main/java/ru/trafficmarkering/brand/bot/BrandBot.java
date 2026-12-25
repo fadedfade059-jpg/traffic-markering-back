@@ -82,6 +82,13 @@ public class BrandBot {
         try {
             Prompt previous = prompts.getIfPresent(key);
             if (input != null && previous == null) return false;
+            // Отчёт о предыдущей партии может прийти во время набора следующей.
+            if (messageId != null && previous != null && !previous.files.isEmpty()
+                    && (!messageId.equals(previous.messageId)
+                        || !List.of("areview","asend","achar").contains(action.op())
+                        || !action.args().subList(0,2).equals(previous.action.args()))) {
+                throw new IllegalArgumentException("Сначала проверьте список или отмените текущую партию в её карточке.");
+            }
             if (input != null && previous.messageId != null && input.path("message_id").asLong() <= previous.messageId)
                 return false;
             // Те же сервисы проверки владения профилем и управления бюджетом, что у сайта.
@@ -123,9 +130,9 @@ public class BrandBot {
             c.add(str(offer,"title"), offer.path("owner").asBoolean() ? "aoffer" : "offer", id(offer));
         if (c.owner.getRole().implies(Role.CUSTOMER)) {
             c.add("＋ Создать оффер","anew");
-            text += "Откройте оффер, чтобы добавить персонажей, загрузить партию видео или проверить статистику.";
+            text += "Откройте оффер, чтобы добавить профили бренда, загрузить контент или посмотреть статистику.";
         } else {
-            text += "Выберите оффер и персонажа. Оформите отдельный профиль и получите готовые ролики для публикации.";
+            text += "Выберите оффер и профиль бренда. Привяжите отдельный аккаунт в соцсети и получите готовые ролики для публикации.";
         }
         if (offers.isEmpty()) text += "\n\nСейчас список офферов пуст.";
         c.show(text);

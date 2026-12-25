@@ -97,6 +97,19 @@ final class BrandFiles {
         }
     }
 
+    void pickProfile(BrandChat c, Action a) {
+        var offer = c.view(a);
+        String cid = id(offer);
+        for (var profile : c.page(list(offer,"characters"),a.number(1),
+                n -> btn("Страница " + (n+1),"apick",cid,n))) {
+            c.add(str(profile,"name") + (profile.path("enabled").asBoolean() ? "" : " · скрыт"),
+                    "abatch",cid,id(profile));
+        }
+        c.add("＋ Добавить профиль","afield",cid);
+        c.add("‹ Оффер","aoffer",cid);
+        c.show("<b>" + e(offer,"title") + "</b>\n\nДля какого профиля загрузить ролики? Каждая партия попадёт только в выбранный профиль.");
+    }
+
     void batch(BrandChat c, Action a, JsonNode input) {
         String op = a.op();
         if (input != null) {
@@ -108,12 +121,14 @@ final class BrandFiles {
             return;
         }
         if (op.equals("abatch")) {
-            var it = item(c.view(a),"characters",a.arg(1));
-            c.ask(a);
+            var offer = c.view(a);
+            var it = item(offer,"characters",a.arg(1));
+            var prompt = c.ask(a);
+            prompt.value = "Оффер «" + e(offer,"title") + "»\nПрофиль <b>«" + e(it,"name") + "»</b>";
             c.add("Проверить список","areview",a.campaign(),a.arg(1));
-            c.add("Отмена","achar",a.campaign(),a.arg(1));
+            c.add("Отменить партию","achar",a.campaign(),a.arg(1));
             c.url("Большие файлы на сайте",siteUrl + "/app");
-            c.show("<b>" + e(it,"name") + "</b> · загрузка\n\nПрисылайте до 50 видео по одному, документами или альбомом. Подпись станет названием. "
+            c.show(prompt.value + "\n\nПрисылайте до 50 видео для этого профиля по одному, документами или альбомом. Подпись станет названием. "
                     + "Лимит файла — " + limit(false)/1024/1024 + " МБ. После отправки нажмите «Проверить список».");
             return;
         }
@@ -121,28 +136,33 @@ final class BrandFiles {
         if (!state.action.args().equals(a.args().subList(0,2))) throw new IllegalArgumentException(INVALID);
         if (state.files.isEmpty()) throw new IllegalArgumentException("Сначала пришлите видео в этот чат.");
         state.files.sort(Comparator.comparingLong(Media::messageId));
-        if (op.equals("areview") || state.files.size()!=a.number(2)) {
+        if (op.equals("areview") || state.files.size()!=a.number(2) || state.batchId!=a.number(3)) {
             c.next = state;
-            c.add("Подтверждаю права · загрузить " + state.files.size(),"asend",a.campaign(),a.arg(1),state.files.size());
+            c.add("Подтверждаю права · загрузить " + state.files.size(),"asend",a.campaign(),a.arg(1),state.files.size(),state.batchId);
             c.add("Обновить список","areview",a.campaign(),a.arg(1));
-            c.add("Отмена","achar",a.campaign(),a.arg(1));
-            StringBuilder text = new StringBuilder("<b>Проверьте партию</b>\n");
+            c.add("Отменить партию","achar",a.campaign(),a.arg(1));
+            StringBuilder text = new StringBuilder(state.value).append("\n\n<b>Проверьте партию</b>\n");
             for (Media m : state.files) text.append("\n").append(escape(shortText(m.title,48)))
                     .append(m.size > limit(false) ? " · через сайт" : "");
             c.show(text + "\n\nМожно прислать ещё файлы. Подтвердите право на размещение материалов на площадках оффера.");
             return;
         }
         var batch = List.copyOf(state.files);
-        c.add("‹ Персонаж","achar",a.campaign(),a.arg(1));
-        c.show("Получено видео: " + batch.size() + ". Загружаем файлы, пришлём один общий отчёт.");
+        String destination = state.value;
+        c.add("Загрузить для другого профиля","apick",a.campaign());
+        c.add("Добавить ещё в этот профиль","abatch",a.campaign(),a.arg(1));
+        c.add("‹ Профиль бренда","achar",a.campaign(),a.arg(1));
+        c.show(destination + "\n\nВидео в очереди: " + batch.size() + ". Пришлём один отчёт по всей партии. Уже можно выбрать другой профиль и прислать следующую партию.");
         try {
-            uploads.execute(() -> process(c,a,batch));
+            uploads.execute(() -> process(c,a,batch,destination));
         } catch (RejectedExecutionException e) {
-            throw new IllegalArgumentException("Очередь загрузки заполнена. Повторите загрузку позже.");
+            c.rows.clear();
+            batch(c,new Action("areview",state.action.args()),null);
+            throw new IllegalArgumentException("Очередь загрузки заполнена. Повторите подтверждение позже.");
         }
     }
 
-    private void process(BrandChat c, Action a, List<Media> batch) {
+    private void process(BrandChat c, Action a, List<Media> batch, String destination) {
         int ok = 0, duplicates = 0;
         List<String> failed = new ArrayList<>();
         for (Media media : batch) {
@@ -158,10 +178,11 @@ final class BrandFiles {
         }
         if (!linked(c)) return;
         var rows = new ArrayList<List<Map<String,Object>>>();
-        rows.add(List.of(btn("Добавить ещё","abatch",a.campaign(),a.arg(1))));
-        rows.add(List.of(btn("К персонажу","achar",a.campaign(),a.arg(1))));
+        rows.add(List.of(btn("Загрузить для другого профиля","apick",a.campaign())));
+        rows.add(List.of(btn("Добавить ещё в этот профиль","abatch",a.campaign(),a.arg(1))));
+        rows.add(List.of(btn("К профилю бренда","achar",a.campaign(),a.arg(1))));
         if (!failed.isEmpty() && siteUrl.startsWith("https://")) rows.add(List.of(urlButton("Загрузить на сайте",siteUrl+"/app")));
-        client.sendMessage(c.chat,"Загружено: " + ok + " · дубли: " + duplicates + " · ошибки: " + failed.size()
+        client.sendMessage(c.chat,destination + "\n\nЗагружено: " + ok + " · дубли: " + duplicates + " · ошибки: " + failed.size()
                 + (failed.isEmpty() ? "" : "\n\nОтправьте повторно или через сайт:\n" + String.join("\n",failed)), keyboard(rows),null);
     }
 

@@ -31,7 +31,7 @@ final class BrandAdvertiser {
                 if (input == null) {
                     c.ask(a);
                     c.menu();
-                    c.show("<b>Новый оффер · Бренд-аккаунты</b>\n\nПришлите название первой строкой, ниже — описание оффера. Создадим черновик без списаний.");
+                    c.show("<b>Новый оффер · Бренд-аккаунты</b>\n\nПришлите название первой строкой, ниже — описание оффера. Создадим черновик без списаний. Профили и контент можно добавить позже.");
                 } else {
                     String[] fields = text.split("\\R",2);
                     if (fields.length!=2 || fields[0].isBlank() || fields[0].length()>255 || fields[1].isBlank())
@@ -77,6 +77,7 @@ final class BrandAdvertiser {
             }
             case "ahide" -> character(c,c.act(a,"character",Map.of("id",a.arg(1),"enabled",a.number(2)==1)),a.arg(1),0);
             case "abatch","areview","asend" -> files.batch(c,a,input);
+            case "apick" -> files.pickProfile(c,a);
             case "astats" -> stats(c,a);
             default -> throw new IllegalArgumentException(INVALID);
         }
@@ -92,7 +93,8 @@ final class BrandAdvertiser {
         var dto = campaigns.getById(UUID.fromString(id));
         for (var it : c.page(list(v,"characters"),page,n -> btn("Страница " + (n+1),"aoffer",id,n)))
             c.add(str(it,"name") + (it.path("enabled").asBoolean() ? "" : " · скрыт") + " · " + money(it,"rate"),"achar",id,id(it));
-        c.add("＋ Добавить персонажа","afield",id);
+        c.add("＋ Добавить профиль","afield",id);
+        if (!v.path("characters").isEmpty()) c.add("Загрузить контент","apick",id);
         c.rows.add(List.of(btn("Ставка","aedit",id,1),btn("Бюджет","aedit",id,2)));
         c.rows.add(List.of(btn("Обложка","aedit",id,3),btn("Тематика","aedit",id,4)));
         c.rows.add(List.of(btn("Площадки","aedit",id,5),btn("Описание","aedit",id,6)));
@@ -108,7 +110,7 @@ final class BrandAdvertiser {
                 + "\nВ резерве " + money(cfg,"reserved") + " · начислено " + money(cfg,"spent")
                 + "\n\nСтавка " + money(cfg,"rate") + " за 1 000 · максимум " + money(cfg,"cap")
                 + "\nПодача через " + e(cfg,"delay") + " ч." + (cfg.path("bonus").asLong()>0 ? " Бонус " + money(cfg,"bonus") + " за " + e(cfg,"goal") + " работ." : "")
-                + "\n\nДля загрузки роликов откройте нужного персонажа.");
+                + "\n\n<b>Профили и контент</b>\nСоздайте профили сейчас или вернитесь к ним позже. Чтобы добавить ролики, нажмите «Загрузить контент» и выберите профиль для каждой партии.");
     }
 
     private CampaignDTO owned(BrandChat c, Action a) {
@@ -184,21 +186,27 @@ final class BrandAdvertiser {
     }
 
     private void character(BrandChat c,JsonNode v,String ch,int page) {
+        character(c,v,ch,page,false);
+    }
+
+    private void character(BrandChat c,JsonNode v,String ch,int page,boolean created) {
         String cid = id(v);
         var it = item(v,"characters",ch);
-        c.add("＋ Загрузить партию видео","abatch",cid,ch);
-        c.rows.add(List.of(btn("Имя","afield",cid,ch,0),btn("Аватар","afield",cid,ch,1),btn("Ставка","afield",cid,ch,2)));
-        c.rows.add(List.of(btn("Био","afield",cid,ch,3),btn("Условия","afield",cid,ch,4),btn("Примеры","afield",cid,ch,5)));
+        c.add("＋ Загрузить контент","abatch",cid,ch);
+        if (created) c.add("Загрузить позже","aoffer",cid);
+        c.rows.add(List.of(btn("Название","afield",cid,ch,0),btn("Аватар","afield",cid,ch,1),btn("Ставка","afield",cid,ch,2)));
+        c.rows.add(List.of(btn("Описание","afield",cid,ch,3),btn("Условия","afield",cid,ch,4),btn("Примеры","afield",cid,ch,5)));
         boolean enabled = it.path("enabled").asBoolean();
-        c.add(enabled ? "Скрыть персонажа" : "Показать персонажа","ahide",cid,ch,enabled ? 0 : 1);
+        c.add(enabled ? "Скрыть профиль" : "Показать профиль","ahide",cid,ch,enabled ? 0 : 1);
         var videos = list(v,"videos").stream().filter(m -> ch.equals(str(m,"characterId"))).toList();
         for (var m : c.page(videos,page,n -> btn("Страница " + (n+1),"achar",cid,ch,n))) {
             boolean on = m.path("enabled").asBoolean();
             c.url(shortText(str(m,"title"),45) + " · мест занято " + str(m,"uses"),str(m,"previewUrl"));
             c.add(on ? "Снять с выдачи" : "Вернуть в выдачу","atoggle",cid,id(m),on ? 0 : 1);
         }
-        c.add("‹ Оффер","aoffer",cid);
-        c.show("<b>" + e(it,"name") + "</b> · " + money(it,"rate") + " за 1 000"
+        if (!created) c.add("‹ Оффер","aoffer",cid);
+        c.show((created ? "Профиль сохранён. Контент можно загрузить позже из оффера.\n\n" : "")
+                + "Профиль бренда · <b>" + e(it,"name") + "</b> · " + money(it,"rate") + " за 1 000"
                 + "\nВыбрали " + e(it,"chosen") + " · активны за 7 дней " + e(it,"active")
                 + "\nАватаров: " + it.path("avatars").size() + "\n\n"
                 + escape(shortText(str(it,"bio"),600)) + "\n" + escape(shortText(str(it,"instructions"),1000))
@@ -212,17 +220,18 @@ final class BrandAdvertiser {
             c.ask(a);
             if (create) c.add("Отмена","aoffer",a.campaign());
             else c.add("Отмена","achar",a.campaign(),a.arg(1));
-            c.show(List.of("Пришлите имя персонажа.","Пришлите фото в JPG, PNG или WebP. До 12 аватаров.",
-                    "Ставка за 1 000 в долларах. Отправьте 0 для общей ставки.","Опишите персонажа и оформление профиля.",
+            c.show(List.of("Как назвать профиль? Подойдёт название бренда, продукта, игры или имя персонажа.",
+                    "Пришлите аватар в JPG, PNG или WebP. Для одного профиля можно добавить до 12 вариантов.",
+                    "Ставка за 1 000 в долларах. Отправьте 0 для общей ставки.","Расскажите, чему посвящён профиль и как креатору оформить аккаунт в соцсети.",
                     "Пришлите условия, рекламную ссылку, подпись, требования к маркировке и правкам.",
-                    "Пришлите примеры имени, описания и ссылки на образцы.").get(n));
+                    "Пришлите варианты названия и описания аккаунта, а также ссылки на примеры публикаций.").get(n));
             return;
         }
         Map<String,Object> fields = new HashMap<>();
         if (!create) fields.put("id",a.arg(1));
         if (n==1) {
             var keys = new ArrayList<>(strings(item(c.view(a),"characters",a.arg(1)),"avatarKeys"));
-            if (keys.size()>=12) throw new IllegalArgumentException("У персонажа уже 12 аватаров.");
+            if (keys.size()>=12) throw new IllegalArgumentException("У этого профиля уже 12 аватаров.");
             keys.add(files.upload(c,a,BrandFiles.media(input,true),false));
             fields.put("avatarKeys",keys);
         } else if (n==2) fields.put("rate",text.equals("0") ? null : cents(text));
@@ -232,7 +241,7 @@ final class BrandAdvertiser {
         }
         var v = c.act(a,"character",fields);
         String id = create ? id(list(v,"characters").stream().filter(m -> text.equals(str(m,"name"))).findFirst().orElseThrow()) : a.arg(1);
-        character(c,v,id,0);
+        character(c,v,id,0,create);
     }
 
     private void stats(BrandChat c,Action a) {

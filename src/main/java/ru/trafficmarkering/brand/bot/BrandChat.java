@@ -62,6 +62,8 @@ final class BrandChat {
         final Action action;
         final Long messageId;
         final List<BrandFiles.Media> files = new ArrayList<>();
+        // Отличаем старое подтверждение от новой партии для того же профиля и с тем же числом файлов.
+        final int batchId = java.util.concurrent.ThreadLocalRandom.current().nextInt(100000,1000000);
         String value;
         Prompt(Action action, Long messageId) {
             this.action = action;

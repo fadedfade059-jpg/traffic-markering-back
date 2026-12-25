@@ -44,7 +44,7 @@ final class BrandCreator {
                 var p = item(v,"profiles",a.arg(1));
                 c.add("Архивировать","remove",id(v),id(p));
                 c.add("Отмена","char",id(v),str(p,"characterId"));
-                c.show("Архивировать профиль " + e(p,"username") + "? История и сроки выданных работ сохранятся. Для другого персонажа нужен отдельный профиль.");
+                c.show("Перенести аккаунт " + e(p,"username") + " в архив этого оффера? История и сроки выданных работ сохранятся. Для другого профиля бренда понадобится отдельный аккаунт в соцсети.");
             }
             case "remove" -> catalog(c,c.act(a,"archive",Map.of("profileId",a.arg(1))),0);
             case "plan" -> plan(c,c.view(a),a);
@@ -68,7 +68,7 @@ final class BrandCreator {
                     c.ask(a);
                     c.add("‹ Задание","job",a.campaign(),a.arg(1));
                     c.show("Пришлите ссылку на вашу публикацию в " + label(p)
-                            + ". Проверим профиль и время выхода. После подтверждения можно будет выбрать одну ссылку для оплаты.");
+                            + ". Проверим аккаунт и время выхода. После подтверждения можно будет выбрать одну ссылку для оплаты.");
                 } else {
                     if (!text.startsWith("https://")) throw new IllegalArgumentException("Отправьте одну ссылку на опубликованное видео.");
                     var v = c.act(a,"publish",Map.of("jobId",a.arg(1),"platform",p,"url",text));
@@ -111,25 +111,25 @@ final class BrandCreator {
         characters.removeIf(it -> !it.path("enabled").asBoolean(true));
         characters.sort(Comparator.comparingInt((JsonNode it) -> it.path("available").asInt()).reversed());
         c.add("Мои задания · " + v.path("jobs").size(),"jobs",id(v));
-        String text = "<b>" + e(v,"title") + "</b>\n" + limits(v) + "\n\n";
+        String text = "<b>" + e(v,"title") + "</b>\n" + limits(v) + "\n\n<b>Профили и контент</b>\n";
         for (var it : c.page(characters,page,n -> btn("Страница " + (n+1),"offer",id(v),n))) {
-            c.add(str(it,"name") + " · видео " + str(it,"available") + " · " + money(it,"rate") + " за 1 000","char",id(v),id(it));
+            c.add(str(it,"name") + " · доступно " + str(it,"available") + " · " + money(it,"rate") + " за 1 000","char",id(v),id(it));
             text += "<b>" + escape(shortText(str(it,"name"),55)) + "</b> · выбрали " + e(it,"chosen")
                     + " · активны за 7 дней " + e(it,"active") + "\n";
         }
         c.menu();
-        c.show(text + (characters.isEmpty() ? "Пока нет доступных персонажей." : ""));
+        c.show(text + (characters.isEmpty() ? "Пока нет доступных профилей бренда." : ""));
     }
 
     private void character(BrandChat c, JsonNode v, String charId) {
         var it = item(v,"characters",charId);
-        String text = "<b>" + e(it,"name") + "</b> · " + money(it,"rate") + " за 1 000\n"
+        String text = "Профиль бренда · <b>" + e(it,"name") + "</b> · " + money(it,"rate") + " за 1 000\n"
                 + "Выбрали " + e(it,"chosen") + " · активны за 7 дней " + e(it,"active")
-                + "\nВидео: " + e(it,"available") + " · пополнение " + date(it,"lastUpload") + " МСК\n\n"
+                + "\nДоступно роликов: " + e(it,"available") + " · пополнение " + date(it,"lastUpload") + " МСК\n\n"
                 + "<b>Описание</b>\n" + escape(shortText(str(it,"bio"),600)) + "\n"
                 + escape(shortText(str(it,"examples"),600)) + "\n\n<b>Условия</b>\n"
                 + escape(shortText(str(it,"instructions"),1400))
-                + "\n\nУкажите, что это ИИ-персонаж, и добавьте рекламную маркировку. Можно оформить профиль по-своему в рамках правил.";
+                + "\n\nОформите аккаунт в соцсети по правилам бренда. Добавьте рекламную маркировку. Если контент создан с помощью ИИ, укажите это.";
         int n = 0;
         for (String avatar : strings(it,"avatars")) c.url("Скачать аватар " + (++n),avatar);
         boolean bound = false;
@@ -137,9 +137,9 @@ final class BrandCreator {
             bound = true;
             c.add(label(str(profile,"platform")) + " · " + str(profile,"username") + " — в архив","unhook",id(v),id(profile));
         }
-        c.add("＋ Привязать профиль","profiles",id(v),charId);
+        c.add("＋ Привязать аккаунт в соцсети","profiles",id(v),charId);
         if (bound) c.add("Выбрать ролик","plan",id(v),charId,0);
-        c.add("‹ Персонажи","offer",id(v));
+        c.add("‹ Профили и контент","offer",id(v));
         c.show(text);
     }
 
@@ -152,9 +152,9 @@ final class BrandCreator {
         }
         for (String p : strings(v,"platforms")) if (PLATFORMS.contains(p))
             c.add("＋ Подключить " + label(p),"connect",cid,a.arg(1),PLATFORMS.indexOf(p));
-        c.add("‹ Персонаж","char",cid,a.arg(1));
-        c.show("Выберите подтверждённый профиль для " + e(item(v,"characters",a.arg(1)),"name")
-                + " или подключите новый. Для каждого персонажа нужен отдельный аккаунт. Не отправляйте пароли или коды входа.");
+        c.add("‹ Профиль бренда","char",cid,a.arg(1));
+        c.show("Профиль бренда · <b>" + e(item(v,"characters",a.arg(1)),"name")
+                + "</b>\nВыберите подтверждённый аккаунт в соцсети или подключите новый. Для каждого профиля бренда нужен отдельный аккаунт. Не отправляйте пароли или коды входа.");
     }
 
     private static String slug(int platform) { return List.of("tiktok","instagram","youtube").get(platform); }
@@ -162,13 +162,13 @@ final class BrandCreator {
     private void connect(BrandChat c, Action a, String text) {
         String platform = slug(a.number(2));
         if (!social.scrape()) {
-            c.url("Подключить профиль",accounts.authorize(platform).authorizationUrl());
+            c.url("Подключить аккаунт",accounts.authorize(platform).authorizationUrl());
             c.add("Обновить список","profiles",a.campaign(),a.arg(1));
-            c.show("После входа на площадке обновите список и выберите профиль.");
+            c.show("После входа на площадке обновите список и выберите аккаунт.");
         } else if (text.isEmpty()) {
             c.ask(a);
             c.add("Отмена","profiles",a.campaign(),a.arg(1));
-            c.show("Отправьте ссылку на профиль или @ник в " + label(PLATFORMS.get(a.number(2))) + ".");
+            c.show("Отправьте ссылку на аккаунт или @ник в " + label(PLATFORMS.get(a.number(2))) + ".");
         } else {
             var code = verification.start(platform,text);
             c.ask(new Action("verify",a.args())).value = text;
@@ -192,7 +192,7 @@ final class BrandCreator {
                     "plan",id(v),a.arg(1),mask ^ bit(p));
         }
         if (mask != 0) c.add("Показать варианты","options",id(v),a.arg(1),mask);
-        c.add("‹ Персонаж","char",id(v),a.arg(1));
+        c.add("‹ Профиль бренда","char",id(v),a.arg(1));
         c.show("<b>Где планируете публикацию?</b>\nОтметьте одну или несколько площадок. Для оплаты выберете одну ссылку позже.\n\n" + limits(v));
     }
 
@@ -250,7 +250,7 @@ final class BrandCreator {
         }));
         for (var job : c.page(jobs,page,n -> btn("Страница " + (n+1),"jobs",id(v),n)))
             c.add(status(job) + " · " + str(job,"title"),"job",id(v),id(job));
-        c.add("‹ Персонажи","offer",id(v));
+        c.add("‹ Профили и контент","offer",id(v));
         c.show("<b>Мои задания · " + e(v,"title") + "</b>\n\n" + limits(v)
                 + (jobs.isEmpty() ? "\n\nЗаданий пока нет." : ""));
     }

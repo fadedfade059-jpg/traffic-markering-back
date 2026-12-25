@@ -22,7 +22,7 @@ public class BrandAssignments {
         check(db.update("""
                 update brand_profile p set archived=true from brand_character ch where ch.id=p.character_id
                  and ch.campaign_id=? and p.creator_id=? and p.id=? and not p.archived
-                """,campaign,uid,profile)==1,"Профиль недоступен");
+                """,campaign,uid,profile)==1,"Привязка аккаунта недоступна");
     }
 
     void bind(Campaign c,Long uid,BrandInput a) {
@@ -37,7 +37,7 @@ public class BrandAssignments {
                 where brand_profile.archived and brand_profile.creator_id=excluded.creator_id
                     and brand_profile.character_id=excluded.character_id
                 """,UUID.randomUUID(),c.getId(),ch,account,uid);
-        check(count==1,"Нужен отдельный подтверждённый профиль на выбранной площадке. Проверьте привязки.");
+        check(count==1,"Нужен отдельный подтверждённый аккаунт на выбранной площадке. Проверьте привязки.");
     }
 
     Map<String,Object> choose(Campaign c,Long uid,BrandInput a,boolean reserve) {
@@ -59,7 +59,7 @@ public class BrandAssignments {
                     and bp.creator_id=? and not bp.archived and bp.platform=? and s.status='ACTIVE'
                     and s.user_id=bp.creator_id and s.external_id=bp.external_id and s.platform=bp.platform
                     """,UUID.class,c.getId(),ch,uid,p);
-            check(!ids.isEmpty(),"Привяжите подтверждённый профиль персонажа на каждой выбранной площадке");
+            check(!ids.isEmpty(),"Привяжите к профилю бренда подтверждённый аккаунт на каждой выбранной площадке");
             profiles.put(p,ids.getFirst());
         }
         List<Object> params=new ArrayList<>(List.of(ch,uid));
