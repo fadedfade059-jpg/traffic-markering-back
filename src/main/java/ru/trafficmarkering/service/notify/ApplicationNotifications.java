@@ -16,7 +16,9 @@ public class ApplicationNotifications {
     /** Креатор приложил ролик — рекламодателю пора его посмотреть */
     public void submitted(Application application) {
         Campaign campaign = application.getCampaign();
-        String body = campaign.paysBySnapshot()
+        String body = application.isBrandSubmission()
+                ? application.getCreator().getName() + " подал ролик бренд-аккаунта. Проверьте публикацию и замер просмотров."
+                : campaign.paysBySnapshot()
                 ? application.getCreator().getName() + " подал работу. Просмотры уже зафиксированы на момент подачи — "
                         + "проверьте ролик и выбранные надбавки за ссылку и промокод."
                 : application.getCreator().getName() + " прислал ролик. Посмотрите и одобрите — "
@@ -50,9 +52,14 @@ public class ApplicationNotifications {
         switch (application.getStatus()) {
             case APPROVED -> {
                 String details = application.getPayoutReductionPercent() == null
-                        ? "Просмотры теперь учитываются и начисляются в заработок."
+                        ? (application.isBrandSubmission() ? "Выплата за зафиксированные просмотры поступила в холд."
+                        : "Просмотры теперь учитываются и начисляются в заработок.")
                         : "Выплату снизили на " + application.getPayoutReductionPercent()
                                 + "%.\nПричина: " + application.getPayoutReductionReason();
+                if (application.getBrandBonusKopecks() != null) {
+                    details += "\nБонус за серию — "
+                            + ru.trafficmarkering.util.MoneyUtil.formatRubles(application.getBrandBonusKopecks()) + ".";
+                }
                 notifier.notify(application.getCreator(), "✅ Ролик одобрен",
                         "Ваш ролик по кампании " + campaign + " одобрили. " + details, "Мои работы", "/app/applications");
             }

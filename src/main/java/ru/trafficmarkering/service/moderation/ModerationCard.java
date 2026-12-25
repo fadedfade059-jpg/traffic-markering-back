@@ -44,17 +44,21 @@ final class ModerationCard {
     record Data(String publicId, String campaignTitle, String memo, String creatorName, String platform,
                 String videoUrl, String contentTopic, Long rateKopecks, FraudStatus fraudStatus, int fraudScore,
                 String statsRecordingKey, Long views, long payout, boolean conditionalBonuses, History history,
-                boolean trial) {
+                boolean trial, String originalUrl) {
 
         static Data trial(ModerationAssignment assignment, History history) {
             var sample = assignment.getTrial();
             return new Data(assignment.getApplicationPublicId(), sample.campaignTitle(), sample.memo(),
                     "Тестовый креатор", sample.platform().getDescription(), sample.videoUrl(), sample.contentTopic(),
                     sample.rateKopecks(), null, 0, sample.statsRecordingKey(), sample.views(), assignment.trialPayout(),
-                    false, history, true);
+                    false, history, true, null);
         }
 
         static Data of(Application application, long payout, History history) {
+            return of(application, payout, history, null);
+        }
+
+        static Data of(Application application, long payout, History history, String originalUrl) {
             Campaign campaign = application.getCampaign();
             boolean snapshot = application.submittedBySnapshot();
             Long views = application.getViews();
@@ -63,13 +67,18 @@ final class ModerationCard {
             } else if (!snapshot && application.getViewsSyncedAt() == null && application.totalViews() == 0) {
                 views = null;
             }
-            return new Data(application.getPublicId(), campaign.getTitle(), campaign.getModerationMemo(),
+            String memo = campaign.getModerationMemo();
+            if (application.isBrandSubmission()) {
+                memo = application.getComment() + (memo == null || memo.isBlank() ? "" : "\n" + memo);
+            }
+            return new Data(application.getPublicId(), campaign.getTitle(), memo,
                     application.getCreator().getName(),
                     application.getPlatform() != null ? application.getPlatform().getDescription() : null,
                     application.getVideoUrl(), application.getContentTopic(),
                     snapshot ? application.reservedRate() : application.rateFor(campaign),
                     application.fraudStatus(), application.fraudScoreValue(), application.getStatsRecordingKey(),
-                    views, payout, snapshot && application.reservedRate() > application.creditableRate(), history, false);
+                    views, payout, snapshot && application.reservedRate() > application.creditableRate(), history, false,
+                    originalUrl);
         }
     }
 
@@ -153,6 +162,9 @@ final class ModerationCard {
                 head.append(" — видео не удалось загрузить в Telegram");
             }
             head.append('\n');
+        }
+        if (pending && data.originalUrl() != null) {
+            head.append(link(data.originalUrl(), "Сверить с оригиналом")).append('\n');
         }
         if (media == Media.BOTH) {
             head.append("🎬 1 — ролик · 2 — запись экрана\n");

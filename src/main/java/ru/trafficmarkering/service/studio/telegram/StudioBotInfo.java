@@ -113,6 +113,7 @@ public class StudioBotInfo {
             client.call("setMyCommands", Map.of("commands", List.of(
                     Map.of("command", "start", "description", "Начать"),
                     Map.of("command", "login", "description", "Войти на сайт или создать аккаунт"),
+                    Map.of("command", "brands", "description", "Бренд-аккаунты · готовый контент"),
                     Map.of("command", "jobs", "description", "Очередь и прогресс"),
                     Map.of("command", "latest", "description", "Последний готовый ролик"),
                     Map.of("command", "history", "description", "История роликов"),

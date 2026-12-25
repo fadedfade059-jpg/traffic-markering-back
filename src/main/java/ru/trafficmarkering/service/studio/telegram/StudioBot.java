@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
+import ru.trafficmarkering.brand.bot.BrandBot;
 import ru.trafficmarkering.service.auth.telegram.TelegramIdentity;
 import ru.trafficmarkering.config.StudioProperties;
 import ru.trafficmarkering.dto.studio.StudioJobDTO;
@@ -109,6 +110,7 @@ public class StudioBot {
     private final String appUrl;
     private final TelegramAuthBot authBot;
     private final TrafficLinkService traffic;
+    private final BrandBot brands;
     private final Map<Long, Boolean> seenUpdates = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, false) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Long, Boolean> eldest) {
@@ -125,7 +127,8 @@ public class StudioBot {
     public StudioBot(TelegramClient client, StudioService studio, StudioNotifier notifier, StudioStorage storage,
                      StudioProfileRepository profiles, StudioChatDraftRepository drafts, StudioJobRepository jobs,
                      UserRepository users, StudioProperties properties, @Value("${studio.site-url}") String frontUrl,
-                     TelegramAuthBot authBot, TrafficLinkService traffic) {
+                     TelegramAuthBot authBot, TrafficLinkService traffic, BrandBot brands) {
+        this.brands = brands;
         this.authBot = authBot;
         this.traffic = traffic;
         this.client = client;
@@ -225,8 +228,11 @@ public class StudioBot {
             return;
         }
         User owner = user.get();
+        if (telegramId == chatId && chatId > 0 && brands.message(owner, chatId, command, argument, message)) {
+            return;
+        }
         if (!StudioService.allowed(owner)) {
-            // Рекламодателю бот — только уведомления и вход; монтаж видео — у креаторов
+            // Монтаж видео — у креаторов
             if ("/account".equals(command)) {
                 reply(chatId, accountText(owner), null);
             } else {
@@ -306,6 +312,7 @@ public class StudioBot {
                 + "Кабинет открывается кнопкой ниже — вход уже выполнен.",
                 keyboard(List.of(
                         List.of(appButton("📱 Открыть Offer", appUrl)),
+                        List.of(BrandBot.menuButton()),
                         List.of(button("🔐 Войти в браузере", TelegramAuthBot.LOGIN_CALLBACK)))));
     }
 
@@ -325,6 +332,7 @@ public class StudioBot {
                 + "Сегодня осталось задач: " + remainingText(owner) + ". Большие исходники, баннеры и фоны — на сайте.",
                 keyboard(List.of(
                         List.of(appButton("📱 Открыть Offer", appUrl)),
+                        List.of(BrandBot.menuButton()),
                         List.of(button("🔐 Войти в браузере", TelegramAuthBot.LOGIN_CALLBACK),
                                 appButton("🎬 Видео-студия", studioUrl)))));
     }
@@ -654,6 +662,10 @@ public class StudioBot {
             return;
         }
         User owner = user.get();
+        if (data.startsWith(BrandBot.PREFIX)) {
+            brands.callback(owner, callback);
+            return;
+        }
         if (!StudioService.allowed(owner)) {
             client.answerCallback(callbackId, "Монтаж видео доступен креаторам");
             return;

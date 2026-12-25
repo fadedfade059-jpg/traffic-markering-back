@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.campaign.impl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import ru.trafficmarkering.brand.BrandBilling;
 import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
@@ -40,6 +41,7 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     private final CreatorTrustService creatorTrustService;
     private final FraudProperties fraudProperties;
     private final GetterCampaign getterCampaign;
+    private final BrandBilling brandBilling;
 
     @Override
     @Transactional(readOnly = true)
@@ -100,6 +102,15 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     private List<Allocation> allocate(Campaign campaign, List<Application> applications,
                                       Map<Long, TrustLevel> trust, Application candidate) {
         long remaining = campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
+        if (campaign.isBrandAccounts()) {
+            long reserved = brandBilling.reserved(campaign.getId());
+            // При реальном одобрении выдача уже вышла из резерва. Предпросмотр
+            // меняет только расчёт, не затрагивая саму бронь и серию.
+            if (candidate != null && candidate.isBrandSubmission() && candidate.getStatus() == ApplicationStatus.PENDING) {
+                reserved = Math.max(0L, reserved - candidate.maximumReward(campaign));
+            }
+            remaining = Math.max(0L, remaining - reserved);
+        }
         long paidLater = applications.stream().mapToLong(CampaignAccrualServiceImpl::credited).reduce(0L, Math::addExact);
         // В старых данных необратимые зачисления могут пересекаться с резервами.
         long room = Math.max(0L, remaining - paidLater);
@@ -189,6 +200,13 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
         }
         // Для снимка надбавки без отказа занимают бюджет до проверки размещения.
         long paid = application.cappedViews(campaign, views);
+        if (application.isBrandSubmission()) {
+            // Бонус за серию не зависит от ставки, потолка и снижения за конкретный ролик.
+            long base = PayoutCalculator.accrual(paid, application.reservedRate(), application.maximumReward(campaign));
+            long bonus = application.getBrandBonusKopecks() == null ? 0L : application.getBrandBonusKopecks();
+            return Math.min(remaining, Math.addExact(
+                    PayoutCalculator.afterReduction(base, application.getPayoutReductionPercent()), bonus));
+        }
         long amount = snapshot
                 ? Math.min(remaining, SnapshotPayout.reward(paid, application.reservedRate(),
                         application.maximumReward(campaign)))

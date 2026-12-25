@@ -83,6 +83,7 @@ public class WebSecurityConfig {
                     .requestMatchers("/api/social/**").hasAnyRole("CREATOR", "ADMIN")
                     .requestMatchers("/api/auth/me", "/api/auth/telegram/attach", "/api/auth/email").authenticated()
                     // ── Видео-студия: любой вошедший пользователь; вебхук Telegram проверяет свой секрет сам ──
+                    .requestMatchers("/api/brand", "/api/brand/**").authenticated()
                     .requestMatchers("/api/studio/**").authenticated()
                     .requestMatchers(HttpMethod.POST, "/api/telegram/webhook", "/api/telegram/moderation/webhook").permitAll()
                     .anyRequest().permitAll()

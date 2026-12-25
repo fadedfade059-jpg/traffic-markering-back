@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.brand.BrandBilling;
 import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.dto.application.ApplicationCreateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
@@ -90,6 +91,7 @@ class ApplicationServiceImpl implements ApplicationService {
     private final ViewsSyncService viewsSyncService;
     private final TopgiftRegistry topgiftRegistry;
     private final FraudProperties fraudProperties;
+    private final BrandBilling brandBilling;
 
     @Override
     @Transactional
@@ -211,7 +213,7 @@ class ApplicationServiceImpl implements ApplicationService {
     @Transactional
     public ApplicationDTO updateStatus(UUID id, ApplicationStatusUpdateRequestDTO request) {
         User customer = currentUserService.require(Role.CUSTOMER);
-        Application application = requireApplication(id);
+        Application application = forDecision(id);
         Campaign campaign = application.getCampaign();
         if (isForeign(campaign.getCustomer().getId(), customer)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Отклик оставлен на чужое объявление");
@@ -269,7 +271,7 @@ class ApplicationServiceImpl implements ApplicationService {
     }
 
     private Application requirePending(UUID id, ApplicationStatus status) {
-        Application application = requireApplication(id);
+        Application application = forDecision(id);
         if (!MODERATION_DECISIONS.contains(status)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "На модерации отклик можно только одобрить или отклонить");
@@ -281,11 +283,25 @@ class ApplicationServiceImpl implements ApplicationService {
         return application;
     }
 
+    private Application forDecision(UUID id) {
+        Application work = requireApplication(id);
+        if (!work.isBrandSubmission()) return work;
+        // Тот же порядок блокировок, что при выдаче. После ожидания перечитываем
+        // решение до записи причины, имени модератора и возможного снижения.
+        getterCampaign.getByIdForUpdate(work.getCampaign().getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Оффер не найден"));
+        return getterApplication.getByIdForUpdate(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Отклик не найден"));
+    }
+
     private void decide(Application application, ApplicationStatusUpdateRequestDTO request, User moderator) {
         ApplicationStatus status = request.getStatus();
         String reason = trimToNull(request.getReason());
         if (status == ApplicationStatus.REJECTED && reason == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите причину отказа: её увидит креатор");
+        }
+        if (application.isBrandSubmission()) {
+            brandBilling.decide(application, status);
         }
         if (application.getStatus() == ApplicationStatus.PENDING || status == ApplicationStatus.REJECTED) {
             application.setModeratedAt(Instant.now());
@@ -314,6 +330,9 @@ class ApplicationServiceImpl implements ApplicationService {
         if (isForeign(application.getCreator().getId(), creator)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Это чужой отклик");
         }
+        if (application.isBrandSubmission()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "После выбора площадки отозвать расчёт нельзя");
+        }
         if (application.getStatus() != ApplicationStatus.PENDING
                 && application.getStatus() != ApplicationStatus.IN_PROGRESS) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -327,6 +346,9 @@ class ApplicationServiceImpl implements ApplicationService {
     @Transactional
     public ApplicationDTO updateViews(UUID id, ViewsUpdateRequestDTO request) {
         Application application = requireApplication(id);
+        if (application.isBrandSubmission()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Просмотры этой выдачи уже зафиксированы");
+        }
         Map<String, Long> countryViews = requireValidCountryViews(request);
         Instant capturedAt = Instant.now();
         application.setViews(request.getViews());
@@ -423,6 +445,10 @@ class ApplicationServiceImpl implements ApplicationService {
     }
 
     private void requireAcceptingApplications(Campaign campaign) {
+        if (campaign.isBrandAccounts()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Откройте «Бренд-аккаунты», выберите персонажа и возьмите готовый ролик");
+        }
         if (campaign.getStatus() != CampaignStatus.ACTIVE) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Объявление не принимает отклики: " + campaign.getStatus().getDescription().toLowerCase());

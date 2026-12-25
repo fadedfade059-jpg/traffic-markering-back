@@ -62,7 +62,8 @@ class StudioBotTest {
     @BeforeEach
     void setUp() {
         bot = new StudioBot(client, studio, notifier, storage, profiles, drafts, jobs, users, new StudioProperties(),
-                "https://dev.getoffer.now", new TelegramAuthBot(client, authService), traffic);
+                "https://dev.getoffer.now", new TelegramAuthBot(client, authService), traffic,
+                org.mockito.Mockito.mock(ru.trafficmarkering.brand.bot.BrandBot.class));
         when(users.findById(7L)).thenReturn(Optional.of(user));
         when(drafts.save(any())).thenAnswer(inv -> inv.getArgument(0));
     }

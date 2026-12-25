@@ -60,7 +60,8 @@ public record CampaignDTO(
         @Schema(description = "Всего откликов по объявлению") Integer applicationsCount,
         @Schema(description = "Сумма просмотров по одобренным откликам") Long totalViews,
         String createdAt,
-        String updatedAt
+        String updatedAt,
+        boolean brandAccounts
 ) {
     /**
      * Агрегаты (счётчик откликов и сумма просмотров) считает сервис запросом к БД —
@@ -125,7 +126,7 @@ public record CampaignDTO(
                 applicationsCount,
                 totalViews,
                 campaign.getCreatedAt() != null ? campaign.getCreatedAt().toString() : null,
-                campaign.getUpdatedAt() != null ? campaign.getUpdatedAt().toString() : null);
+                campaign.getUpdatedAt() != null ? campaign.getUpdatedAt().toString() : null, campaign.isBrandAccounts());
     }
 
     /** Для публичной страницы: ссылку и промокод креатор получает, когда берёт оффер в работу. */
@@ -137,7 +138,7 @@ public record CampaignDTO(
                 acceptingApplications, materials, paymentModel, paymentModelDescription, null, null, promoBenefit,
                 linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, offersLink, offersPromo,
                 placementRetentionDays, maxRewardPerVideoKopecks, customerId, customerName, customerCompany,
-                applicationsCount, totalViews, createdAt, updatedAt);
+                applicationsCount, totalViews, createdAt, updatedAt, brandAccounts);
     }
 
     /**
@@ -155,7 +156,7 @@ public record CampaignDTO(
                 acceptingApplications, guestMaterials, paymentModel, paymentModelDescription, null, null, promoBenefit,
                 linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, offersLink, offersPromo,
                 placementRetentionDays, maxRewardPerVideoKopecks, null, null, customerCompany,
-                null, null, createdAt, updatedAt);
+                null, null, createdAt, updatedAt, brandAccounts);
     }
 
     /** Короткая форма: заказчик берётся из самого объявления (нужна открытая транзакция). */

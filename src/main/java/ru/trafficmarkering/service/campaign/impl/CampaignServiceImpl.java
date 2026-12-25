@@ -75,6 +75,7 @@ class CampaignServiceImpl implements CampaignService {
     private final CampaignProperties campaignProperties;
     private final UserRepository userRepository;
     private final UserNotifier userNotifier;
+    private final ru.trafficmarkering.brand.BrandBudget brandBudget;
 
     @Override
     @Transactional(readOnly = true)
@@ -141,6 +142,7 @@ class CampaignServiceImpl implements CampaignService {
     @Transactional
     public CampaignDTO update(UUID id, CampaignCreateUpdateRequestDTO request) {
         Campaign campaign = requireAccessible(id);
+        brandBudget.lock(campaign);
         long previousBudget = budgetOf(campaign);
         requireBudgetCoversSpent(campaign, request.getBudgetKopecks());
         requirePromoTermsKept(campaign, request);
@@ -184,7 +186,8 @@ class CampaignServiceImpl implements CampaignService {
     @Transactional
     public void delete(UUID id) {
         Campaign campaign = requireAccessible(id);
-        if (getterApplication.countByCampaignId(campaign.getId()) > 0) {
+        brandBudget.lock(campaign);
+        if (brandBudget.hasTasks(campaign) || getterApplication.countByCampaignId(campaign.getId()) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "По объявлению уже есть отклики — его нельзя удалить. Переведите его в статус «завершено».");
         }
@@ -212,7 +215,7 @@ class CampaignServiceImpl implements CampaignService {
         if (owner != null && owner.getId().equals(recipient.getId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Объявление уже принадлежит этому заказчику");
         }
-        if (getterApplication.countByCampaignId(campaign.getId()) > 0) {
+        if (brandBudget.hasTasks(campaign) || getterApplication.countByCampaignId(campaign.getId()) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "По объявлению уже есть отклики — начисления креаторам идут из кошелька нынешнего владельца, "
                             + "поэтому передать его нельзя");
@@ -342,6 +345,18 @@ class CampaignServiceImpl implements CampaignService {
         campaign.getMaterials().clear();
         campaign.getMaterials().addAll(toMaterials(request.getMaterials()));
         applyPromoTerms(campaign, request);
+        if (request.getBrandAccounts() != null && request.getBrandAccounts() != campaign.isBrandAccounts()) {
+            if (campaign.getId() != null && campaign.getStatus() != CampaignStatus.DRAFT) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Формат можно менять только в черновике");
+            }
+            campaign.setBrandAccounts(request.getBrandAccounts());
+        }
+        if (campaign.isBrandAccounts()) {
+            if (campaign.paysBySnapshot() || campaign.hasContentRates()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Для бренд-аккаунтов укажите одну базовую ставку");
+            }
+            campaign.setMaxVideosPerCreator(null);
+        }
     }
 
     /**
@@ -448,7 +463,7 @@ class CampaignServiceImpl implements CampaignService {
         if (current != null && requested >= current) {
             return;
         }
-        if (getterApplication.countByCampaignId(campaign.getId()) > 0) {
+        if (brandBudget.hasTasks(campaign) || getterApplication.countByCampaignId(campaign.getId()) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "По объявлению уже есть отклики — потолок оплачиваемых просмотров можно только поднять или снять");
         }
@@ -603,6 +618,9 @@ class CampaignServiceImpl implements CampaignService {
     private void requireBudgetCoversSpent(Campaign campaign, Long budgetKopecks) {
         long spent = campaign.getSpentKopecks() != null ? campaign.getSpentKopecks() : 0L;
         long budget = budgetKopecks != null ? budgetKopecks : 0L;
+        if (campaign.isBrandAccounts() && budget < spent + brandBudget.reserved(campaign.getId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Бюджет должен покрывать начисления и действующие брони");
+        }
         if (budget < spent) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Бюджет нельзя опустить ниже уже начисленного креаторам: " + MoneyUtil.formatRubles(spent));

@@ -505,6 +505,24 @@ class EarningsServiceImplTest {
     }
 
     @Test
+    void brandHoldStartsAtModerationAndCreditsTheSeriesExactlyOnce() {
+        ReflectionTestUtils.setField(service, "holdDays", 7);
+        Application work = application(campaign(), 950L, 0L);
+        work.setBrandTaskId(UUID.randomUUID());
+        work.setBrandBonusKopecks(500L);
+        Instant now = Instant.now();
+        submitted(work, snapshot(work, now.minus(Duration.ofDays(10)), 1_249L), 1_249L);
+        work.setModeratedAt(now.minus(Duration.ofDays(5)));
+        when(getterApplication.getCreditable()).thenReturn(List.of(work));
+        assertThat(service.creditAccrued()).isZero();
+        work.setModeratedAt(now.minus(Duration.ofDays(8)));
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(service.creditAccrued()).isZero();
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 950L);
+        verify(getterViewSnapshot, never()).getByApplicationId(work.getId());
+    }
+
+    @Test
     void creditAccrued_reducesSnapshotBaseAndOnlyEarnedBonuses() {
         ReflectionTestUtils.setField(service, "holdDays", 7);
         Campaign campaign = campaign();

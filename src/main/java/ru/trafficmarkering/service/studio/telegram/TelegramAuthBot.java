@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.brand.bot.BrandBot;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.repository.TrafficRegistrationStore;
@@ -163,6 +164,7 @@ public class TelegramAuthBot {
                 + (event.creator() ? "• пришлите сюда ролик — смонтирую видео."
                 : "• сюда будут приходить уведомления о новых роликах по вашим кампаниям."),
                 keyboard(List.of(List.of(appButton("📱 Открыть Offer", appUrl())),
+                        List.of(BrandBot.menuButton()),
                         List.of(button("🔐 Войти в браузере", LOGIN_CALLBACK)))));
     }
 
@@ -195,6 +197,7 @@ public class TelegramAuthBot {
                     + "«Открыть Offer» — кабинет прямо в Telegram, входить не нужно.\n"
                     + "«Войти в браузере» — одноразовая ссылка на 10 минут, никому её не пересылайте. Новая — по /login.",
                     keyboard(List.of(List.of(appButton("📱 Открыть Offer", appUrl())),
+                            List.of(BrandBot.menuButton()),
                             List.of(urlButton("🔐 Войти в браузере", step.url())))));
             case EMAIL_LINK -> send(chatId, messageId, "Откройте сайт и войдите по почте — Telegram привяжется "
                     + "к вашему аккаунту. Ссылка действует 30 минут.",

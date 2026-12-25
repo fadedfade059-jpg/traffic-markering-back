@@ -285,8 +285,12 @@ public class ModerationQueue {
         long payout = application.getStatus() == ApplicationStatus.PENDING
                 ? accrual.previewApproval(application) : application.accrued();
         var history = assignments.creatorHistory(application.getCreator().getId(), application.getId());
+        String original = application.isBrandSubmission() && application.getStatus() == ApplicationStatus.PENDING
+                ? applications.brandOriginalKey(application.getBrandTaskId(), application.getId())
+                        .map(fileStorage::presignedUrl).orElse(null)
+                : null;
         return ModerationCard.Data.of(application, payout, history == null ? null : new ModerationCard.History(
-                history.getApproved(), history.getRejected(), history.getReduced()));
+                history.getApproved(), history.getRejected(), history.getReduced()), original);
     }
 
     void sendAsync(Claim claim) {

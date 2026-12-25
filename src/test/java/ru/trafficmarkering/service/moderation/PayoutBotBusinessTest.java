@@ -58,8 +58,6 @@ class PayoutBotBusinessTest extends BusinessTest {
         id = postAs(creator, Map.of("network", "TRC20", "walletAddress", "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
                         "amountKopecks", 10_000L, "expectedTransferKopecks", 8_450L), "/api/earnings/payouts")
                 .andExpect(status().isCreated()).json().at("/transaction/publicId").asText();
-        // Первая страница очереди в общей тестовой базе независимо от порядка запуска классов.
-        jdbc.update("update wallet_transaction set created_at = now() - interval '6 days' where public_id = ?", id);
     }
 
     private static final String LINK = "/api/finance/payout-bot/link";
@@ -252,6 +250,18 @@ class PayoutBotBusinessTest extends BusinessTest {
                 "chat", privateChat(), "from", Map.of("id", chat)))));
         var queue = ArgumentCaptor.forClass(Object.class);
         verify(client).sendMessage(eq(chat), anyString(), queue.capture(), any());
+        // В общей тестовой базе перед нами могут быть выплаты других тестов.
+        int next = 1;
+        var buttons = json.valueToTree(queue.getValue()).findValuesAsText("callback_data");
+        while (!buttons.contains("pay:view:" + id)) {
+            String page = "pay:list:" + next++;
+            assertThat(buttons).as("В очереди нет заявки %s", id).contains(page);
+            clearInvocations(client);
+            callback(chat, page);
+            verify(client).editMessage(eq(chat), eq(4L), anyString(), queue.capture());
+            buttons = json.valueToTree(queue.getValue()).findValuesAsText("callback_data");
+        }
+        clearInvocations(client);
         callback(chat, button(queue, "pay:view:" + id));
         var card = ArgumentCaptor.forClass(Object.class);
         verify(client).editMessage(eq(chat), eq(4L), anyString(), card.capture());

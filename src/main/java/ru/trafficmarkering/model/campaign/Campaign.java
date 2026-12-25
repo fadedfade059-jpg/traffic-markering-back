@@ -64,6 +64,9 @@ public class Campaign {
     @Column
     private String title;
 
+    @Column(name = "brand_accounts", nullable = false)
+    private boolean brandAccounts;
+
     @Column(name = "organization_name", length = 100)
     private String organizationName;
 

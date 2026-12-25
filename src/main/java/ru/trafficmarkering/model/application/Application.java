@@ -70,6 +70,17 @@ public class Application {
     @Column(name = "video_key", length = 512)
     private String videoKey;
 
+    @Column(name = "brand_task_id", updatable = false)
+    private UUID brandTaskId;
+
+    /** Разовый бонус за серию. Только на той работе, которой креатор завершил серию. */
+    @Column(name = "brand_bonus_kopecks")
+    private Long brandBonusKopecks;
+
+    public boolean isBrandSubmission() {
+        return brandTaskId != null;
+    }
+
     /** Запись экрана со статистикой ролика из /api/files/stats-recording/presign: менеджер сверяет просмотры и гео */
     @Column(name = "stats_recording_key", length = 512)
     private String statsRecordingKey;

@@ -49,6 +49,11 @@ public interface GetterApplication {
      */
     Optional<Application> getActiveByVideoKey(String videoKey);
 
+    /** В том числе ссылки, зарегистрированные на других площадках этой же выдачи. */
+    boolean isBrandPost(String videoKey);
+
+    Optional<String> brandOriginalKey(UUID taskId, UUID applicationId);
+
     /** Взятый в работу оффер без ролика: повторное «взять в работу» возвращает его, а не плодит новые. */
     Optional<Application> getInProgress(UUID campaignId, Long creatorId);
 

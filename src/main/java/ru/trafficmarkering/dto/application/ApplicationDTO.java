@@ -1,5 +1,6 @@
 package ru.trafficmarkering.dto.application;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import ru.trafficmarkering.dto.fraud.FraudFlagDTO;
 import ru.trafficmarkering.dto.placement.ApplicationPlacementDTO;
@@ -54,7 +55,11 @@ public record ApplicationDTO(
         @Schema(description = "Работа «ссылка и промокод»: ставки, снимок, материалы и надбавки; null у обычных откликов")
         ApplicationPlacementDTO placement,
         String createdAt,
-        String updatedAt
+        String updatedAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(description = "Номер выдачи готового ролика бренд-аккаунта") UUID brandTaskId,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(description = "Разовый бонус за серию, включённый в начисление, в центах") Long brandBonusKopecks
 ) {
     /**
      * Объявление и креатора передаём готовыми: обе связи в сущности ленивые, а имя
@@ -107,7 +112,8 @@ public record ApplicationDTO(
                 campaign != null ? campaign.paymentModel().name() : null,
                 null,
                 application.getCreatedAt() != null ? application.getCreatedAt().toString() : null,
-                application.getUpdatedAt() != null ? application.getUpdatedAt().toString() : null);
+                application.getUpdatedAt() != null ? application.getUpdatedAt().toString() : null,
+                application.getBrandTaskId(), application.getBrandBonusKopecks());
     }
 
     /** Копия для кабинета креатора: вердикт остаётся, баллы и правила скрываются. */
@@ -119,7 +125,7 @@ public record ApplicationDTO(
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, null, List.of(), creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, null, rejectionReason, payoutReductionPercent, payoutReductionReason,
-                paymentModel, placement, createdAt, updatedAt);
+                paymentModel, placement, createdAt, updatedAt, brandTaskId, brandBonusKopecks);
     }
 
     /** Копия для заказчика: внутренняя кухня модерации (кто из менеджеров решил) ему не нужна */
@@ -131,7 +137,7 @@ public record ApplicationDTO(
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, null, rejectionReason, payoutReductionPercent, payoutReductionReason,
-                paymentModel, placement, createdAt, updatedAt);
+                paymentModel, placement, createdAt, updatedAt, brandTaskId, brandBonusKopecks);
     }
 
     private static String moderatorName(Application application) {
@@ -150,7 +156,7 @@ public record ApplicationDTO(
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, moderatedByName, rejectionReason, payoutReductionPercent, payoutReductionReason,
-                paymentModel, value, createdAt, updatedAt);
+                paymentModel, value, createdAt, updatedAt, brandTaskId, brandBonusKopecks);
     }
 
     /** Копия со ссылкой на запись статистики: ссылку подписывает хранилище, его знает сервис. */
@@ -162,7 +168,7 @@ public record ApplicationDTO(
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, moderatedByName, rejectionReason, payoutReductionPercent, payoutReductionReason,
-                paymentModel, placement, createdAt, updatedAt);
+                paymentModel, placement, createdAt, updatedAt, brandTaskId, brandBonusKopecks);
     }
 
     /** Короткая форма: объявление и креатор берутся из отклика (нужна открытая транзакция). */
