@@ -51,6 +51,10 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
                 WHERE ma.id = :id AND ma.status = 'ACTIVE' AND ma.message_id IS NULL
                   AND ma.chat_id = :chat AND m.enabled AND m.telegram_id = :chat AND m.chat_id = :chat
                   AND (ma.trial IS NOT NULL OR a.status = 'PENDING')
+                  AND (a.brand_task_id IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM studio_profile sp JOIN campaign c ON c.id=a.campaign_id
+                      WHERE sp.user_id IN (a.creator_id,c.customer_id) AND sp.telegram_id=:chat
+                  ))
             )
             """, nativeQuery = true)
     boolean deliveryCancelled(@Param("id") long assignmentId, @Param("chat") long chat);
@@ -74,6 +78,11 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
             ) seen
             WHERE a.status = 'PENDING'
               AND (seen.last_skip IS NULL OR seen.last_skip <= :skipBefore)
+              AND (a.brand_task_id IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM moderator reviewer JOIN studio_profile sp ON sp.telegram_id=reviewer.telegram_id
+                  JOIN campaign c ON c.id=a.campaign_id
+                  WHERE reviewer.id=:moderatorId AND sp.user_id IN (a.creator_id,c.customer_id)
+              ))
               AND NOT EXISTS (SELECT 1 FROM moderation_assignment m
                               WHERE m.application_id = a.id AND m.status = 'ACTIVE')
             ORDER BY (seen.last_skip IS NOT NULL), seen.attempts, COALESCE(a.submitted_at, a.created_at), a.id

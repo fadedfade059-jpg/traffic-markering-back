@@ -2,6 +2,7 @@ package ru.trafficmarkering.service.notify;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import ru.trafficmarkering.dto.notify.NotificationPayload;
 import ru.trafficmarkering.service.email.EmailService;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
@@ -18,6 +19,9 @@ import static ru.trafficmarkering.service.studio.telegram.TelegramClient.urlButt
 @Component
 public class NotificationSender {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeliveryGuard guard = DeliveryGuard.standard();
+
     private final TelegramClient telegram;
     private final EmailService email;
     private final String siteUrl;
@@ -28,10 +32,19 @@ public class NotificationSender {
         this.siteUrl = siteUrl == null ? "" : siteUrl.replaceAll("/+$", "");
     }
 
+    static boolean allowed(DeliveryGuard guard, NotificationPayload message) {
+        if (!guard.restricted()) return true;
+        // The channel is selected before filtering. Never reroute a prohibited chat to email.
+        return message.getChatId() != null ? guard.allowsChat(message.getChatId())
+                : message.getEmail() != null && guard.allowsEmail(message.getEmail());
+    }
+
     public void send(NotificationPayload message) {
         if (message.getChatId() != null) {
+            guard.requireChat(message.getChatId());
             telegram.sendMessage(message.getChatId(), telegramHtml(message), telegramMarkup(message), null);
         } else if (message.getEmail() != null) {
+            guard.requireEmail(message.getEmail());
             email.sendEmail(message.getEmail(), message.getTitle(), emailHtml(message));
         } else {
             throw new IllegalArgumentException("У сообщения нет ни чата Telegram, ни почты");

@@ -1,6 +1,7 @@
 package ru.trafficmarkering.service.auth.telegram;
 
 import org.junit.jupiter.api.BeforeEach;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -109,6 +110,28 @@ class TelegramAuthServiceTest {
         service = new TelegramAuthService(auths, users, identity, jwt, provisioning, partners, creatorProfiles,
                 creatorProfileSaver, customerProfiles, customerProfileSaver, botInfo, events, registrations);
         ReflectionTestUtils.setField(service, "siteUrl", "https://site.example/");
+    }
+
+    @Test
+    void privateChatDoesNotAcceptAnonymousStartsOtherMiniAppsOrAnOldSiteConfirmation() {
+        emailUser();
+        var start=service.start(null,null,"qa",null);
+        var opened=service.openFromSite(idOf(start.url()),tg);
+        service.decide(opened.authId(),"ok",tg);
+        DeliveryGuard privateGuard=org.mockito.Mockito.mock(DeliveryGuard.class);
+        when(privateGuard.studioOnly()).thenReturn(true);
+        when(botInfo.enabled()).thenReturn(true);
+        ReflectionTestUtils.setField(service,"guard",privateGuard);
+        assertThatThrownBy(()->service.start(null,null,"qa",null)).isInstanceOf(ResponseStatusException.class);
+        assertThat(service.poll(start.secret()).status()).isEqualTo("EXPIRED");
+        assertThat(service.openFromBot(tg,null).step()).isEqualTo(Step.EXPIRED);
+        var launch=new TelegramInitData.Launch(tg,null);
+        assertThatThrownBy(()->service.webApp(launch,"cu",null,null)).isInstanceOf(ResponseStatusException.class);
+        when(privateGuard.allowsStudioChat(tg.id())).thenReturn(true);
+        assertThat(service.webApp(launch,null,null,null).status()).isEqualTo("DONE");
+        var other=new TelegramInitData.Launch(new TgUser(994L,"guest","Guest",null),null);
+        assertThatThrownBy(()->service.webApp(other,"cu",null,null)).isInstanceOf(ResponseStatusException.class);
+        assertThat(userStore).hasSize(1);
     }
 
     private User emailUser() {

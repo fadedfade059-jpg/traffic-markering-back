@@ -37,14 +37,15 @@ public record CampaignBoardDTO(
         String customerName,
         @Schema(description = "Компания заказчика; null — профиль не заполнен") String customerCompany,
         @Schema(description = "Всего откликов по объявлению") Integer applicationsCount,
-        String createdAt
+        String createdAt,
+        boolean brandAccounts
 ) {
     /** Карточка доски для гостя: без ФИО заказчика, общего бюджета с потраченным и числа откликов. */
     public CampaignBoardDTO forGuest() {
         return new CampaignBoardDTO(id, publicId, title, organizationName, photoUrl, ratePerThousandKopecks, contentRates,
                 null, null, remainingKopecks, platforms, viewRegion, viewRegionDescription,
                 minVideoSeconds, minPaidViews, maxPaidViews, maxVideosPerCreator, startsAt, endsAt, materialsCount, paymentModel,
-                linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, null, customerCompany, null, createdAt);
+                linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, null, customerCompany, null, createdAt, brandAccounts);
     }
 
     /**
@@ -85,6 +86,6 @@ public record CampaignBoardDTO(
                 customer != null ? customer.getName() : null,
                 customerProfile != null ? customerProfile.getCompany() : null,
                 applicationsCount,
-                campaign.getCreatedAt() != null ? campaign.getCreatedAt().toString() : null);
+                campaign.getCreatedAt() != null ? campaign.getCreatedAt().toString() : null, campaign.isBrandAccounts());
     }
 }

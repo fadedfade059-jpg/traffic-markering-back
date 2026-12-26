@@ -146,6 +146,7 @@ class TelegramAuthBotTest {
 
         assertThat(sentText()).contains("Вы вошли как <b>Аня &lt;3</b>", "одноразовая ссылка");
         assertThat(sentButtons()).containsExactly("📱 Открыть Offer|https://getoffer.now/app",
+                "Бренд-аккаунты|ba:menu",
                 "🔐 Войти в браузере|https://getoffer.now/login?t=1");
     }
 
@@ -238,7 +239,7 @@ class TelegramAuthBotTest {
         bot.onLinked(new TelegramLinkedEvent(555L, "Аня", "anya@example.com", true));
 
         assertThat(sentText()).contains("вы вошли на сайт", "Аня", "(anya@example.com)", "смонтирую видео");
-        assertThat(sentButtons()).containsExactly("📱 Открыть Offer|https://getoffer.now/app", "🔐 Войти в браузере|al");
+        assertThat(sentButtons()).containsExactly("📱 Открыть Offer|https://getoffer.now/app", "Бренд-аккаунты|ba:menu", "🔐 Войти в браузере|al");
     }
 
     @Test

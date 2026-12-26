@@ -10,6 +10,13 @@ public interface CampaignAccrualService {
     /** Сколько начислили бы при одобрении сейчас, в центах. Не резервирует бюджет. */
     long previewApproval(Application application);
 
+    record Approval(long video, long seriesBonus) {
+        public long total() { return Math.addExact(video, seriesBonus); }
+    }
+
+    /** Снижение модератором относится только к ролику, разовый бонус серии не меняется. */
+    Approval previewBreakdown(Application application);
+
     /**
      * Пересчитывает начисления по всему объявлению целиком и записывает spentKopecks.
      * Считаем не «дельту», а всё заново и в фиксированном порядке (created_at, id).

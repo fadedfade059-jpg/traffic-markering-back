@@ -151,6 +151,84 @@ class TelegramClientTest {
     }
 
     @Test
+    void explicitRateLimitKeepsRetryAfterWithoutResendingMessage() {
+        String body = """
+                {"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1200",
+                 "parameters":{"retry_after":1200}}
+                """;
+        answer("sendMessage", new Answer(429, body.getBytes(StandardCharsets.UTF_8)));
+
+        assertThatThrownBy(() -> client.sendMessage(555L, "reminder", null, null))
+                .isInstanceOfSatisfying(TelegramClient.TelegramException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo(429);
+                    assertThat(e.getMessage()).isEqualTo("Too Many Requests: retry after 1200");
+                    assertThat(e.getRetryAfterSeconds()).isEqualTo(1200);
+                });
+        assertThat(hits("sendMessage")).hasSize(1);
+    }
+
+    @Test
+    void onlyPositiveIntRetryAfterIsAccepted() {
+        for (String value : List.of("null", "0", "-1", "\"1200\"", "1200.0", "1.5", "2147483648",
+                "9223372036854775808", "true", "[]", "{}")) {
+            String body = """
+                    {"ok":false,"error_code":429,"description":"retry after 1200","parameters":{"retry_after":%s}}
+                    """.formatted(value);
+            answer("sendMessage", new Answer(429, body.getBytes(StandardCharsets.UTF_8)));
+
+            assertThatThrownBy(() -> client.sendMessage(555L, "reminder", null, null))
+                    .isInstanceOfSatisfying(TelegramClient.TelegramException.class, e -> {
+                        assertThat(e.getCode()).isEqualTo(429);
+                        assertThat(e.getRetryAfterSeconds()).as("retry_after=%s", value).isNull();
+                    });
+        }
+    }
+
+    @Test
+    void missingOrAmbiguousRateLimitDoesNotSupplyRetryDelay() {
+        for (String body : List.of(
+                "{\"ok\":false,\"error_code\":429,\"description\":\"retry after 1200\"}",
+                "{\"ok\":false,\"error_code\":429,\"parameters\":null}",
+                "{\"ok\":false,\"error_code\":429,\"parameters\":[]}",
+                "{\"ok\":false,\"error_code\":503,\"parameters\":{\"retry_after\":1200}}",
+                "{\"error_code\":429,\"parameters\":{\"retry_after\":1200}}",
+                "{\"ok\":\"false\",\"error_code\":429,\"parameters\":{\"retry_after\":1200}}",
+                "{\"ok\":false,\"error_code\":429,\"parameters\":")) {
+            answer("sendMessage", new Answer(429, body.getBytes(StandardCharsets.UTF_8)));
+
+            assertThatThrownBy(() -> client.sendMessage(555L, "reminder", null, null))
+                    .isInstanceOfSatisfying(TelegramClient.TelegramException.class, e ->
+                            assertThat(e.getRetryAfterSeconds()).as("body=%s", body).isNull());
+        }
+    }
+
+    @Test
+    void ambiguousRefusalsAreUnknownAcknowledgements() {
+        for (String body : List.of(
+                """
+                {"error_code":429}
+                """,
+                """
+                {"ok":"false","error_code":503}
+                """,
+                """
+                {"ok":false,"error_code":"429"}
+                """)) {
+            answer("sendMessage", new Answer(429, body.getBytes(StandardCharsets.UTF_8)));
+            assertThatThrownBy(() -> client.sendMessage(555L, "reminder", null, null))
+                    .isInstanceOfSatisfying(TelegramClient.TelegramException.class, e ->
+                            assertThat(e.getCode()).isZero());
+        }
+    }
+
+    @Test
+    void legacyTelegramExceptionHasNoRetryDelay() {
+        var exception = new TelegramClient.TelegramException(429, "retry after 1200");
+        assertThat(exception.getCode()).isEqualTo(429);
+        assertThat(exception.getRetryAfterSeconds()).isNull();
+    }
+
+    @Test
     void garbageResponseMeansTelegramUnavailable() {
         answer("getMe", new Answer(502, "<html>bad gateway</html>".getBytes(StandardCharsets.UTF_8)));
 

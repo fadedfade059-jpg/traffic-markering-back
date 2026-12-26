@@ -1,5 +1,6 @@
 package ru.trafficmarkering.service.moderation;
 
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -43,6 +44,9 @@ import static ru.trafficmarkering.service.studio.telegram.TelegramClient.urlButt
 @RequiredArgsConstructor
 @Slf4j
 public class ModerationDigest {
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeliveryGuard guard = DeliveryGuard.standard();
+
 
     static final String CALLBACK = "digest:";
     private static final String PREFIX = "digest_";
@@ -191,6 +195,7 @@ public class ModerationDigest {
     }
 
     private void send(long chat, String text, boolean periods, boolean connect) {
+        guard.requireChat(chat);
         List<List<Map<String, Object>>> rows = new ArrayList<>();
         if (connect) {
             rows.add(List.of(button("Подключить сводку", CALLBACK + "connect")));
@@ -214,24 +219,35 @@ public class ModerationDigest {
 
     /** Если к 10:00 сервер был выключен, отправим сводку при запуске в тот же день. */
     public void dispatch(Instant now) {
-        subscriptions.cleanup();
+        if (guard.restricted() && guard.chats().isEmpty()) return;
+        if (!guard.restricted()) subscriptions.cleanup();
         LocalDate today = now.atZone(MOSCOW).toLocalDate();
         Instant cutoff = today.atTime(10, 0).atZone(MOSCOW).toInstant();
         if (now.isBefore(cutoff) || !telegram.enabled()) {
             return;
         }
         LocalDate day = today.minusDays(1);
-        List<UUID> due = subscriptions.due(day, cutoff, now);
+        List<UUID> due = guard.restricted()
+                ? subscriptions.dueForChats(day, cutoff, now, guard.chats())
+                : subscriptions.due(day, cutoff, now);
         if (due.isEmpty()) {
             return;
         }
         Summary summary = report(new DigestPeriod(day, day));
         for (UUID id : due) {
-            subscriptions.claim(id, day, cutoff, now).ifPresent(chat -> {
+            var claimed = guard.restricted()
+                    ? subscriptions.claimForChats(id, day, cutoff, now, guard.chats())
+                    : subscriptions.claim(id, day, cutoff, now);
+            claimed.ifPresent(chat -> {
                 try {
                     send(chat, summary.text(subscriptions.maySeeFinance(chat)), true, false);
                     subscriptions.sent(id, day);
                 } catch (RuntimeException e) {
+                    if (guard.restricted()
+                            && e instanceof ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException te
+                            && te.getCode() > 0) {
+                        subscriptions.retryRefused(id, day, now);
+                    }
                     // Без имён, токенов, адресов и содержимого сводки в логах.
                     log.warn("Не удалось доставить ежедневную сводку за {} ({})", day, e.getClass().getSimpleName());
                 }

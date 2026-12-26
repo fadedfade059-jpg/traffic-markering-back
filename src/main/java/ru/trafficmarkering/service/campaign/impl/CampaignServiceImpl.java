@@ -75,6 +75,7 @@ class CampaignServiceImpl implements CampaignService {
     private final CampaignProperties campaignProperties;
     private final UserRepository userRepository;
     private final UserNotifier userNotifier;
+    private final ru.trafficmarkering.brand.BrandBudget brandBudget;
 
     @Override
     @Transactional(readOnly = true)
@@ -141,6 +142,7 @@ class CampaignServiceImpl implements CampaignService {
     @Transactional
     public CampaignDTO update(UUID id, CampaignCreateUpdateRequestDTO request) {
         Campaign campaign = requireAccessible(id);
+        brandBudget.lock(campaign);
         long previousBudget = budgetOf(campaign);
         requireBudgetCoversSpent(campaign, request.getBudgetKopecks());
         requirePromoTermsKept(campaign, request);
@@ -184,7 +186,8 @@ class CampaignServiceImpl implements CampaignService {
     @Transactional
     public void delete(UUID id) {
         Campaign campaign = requireAccessible(id);
-        if (getterApplication.countByCampaignId(campaign.getId()) > 0) {
+        brandBudget.lock(campaign);
+        if (brandBudget.hasTasks(campaign) || getterApplication.countByCampaignId(campaign.getId()) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "По объявлению уже есть отклики — его нельзя удалить. Переведите его в статус «завершено».");
         }
@@ -212,7 +215,7 @@ class CampaignServiceImpl implements CampaignService {
         if (owner != null && owner.getId().equals(recipient.getId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Объявление уже принадлежит этому заказчику");
         }
-        if (getterApplication.countByCampaignId(campaign.getId()) > 0) {
+        if (brandBudget.hasTasks(campaign) || getterApplication.countByCampaignId(campaign.getId()) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "По объявлению уже есть отклики — начисления креаторам идут из кошелька нынешнего владельца, "
                             + "поэтому передать его нельзя");
@@ -290,7 +293,16 @@ class CampaignServiceImpl implements CampaignService {
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                             "Объявление не найдено: " + campaignId));
         }
-        return requireOwned(campaignId, user.getId());
+        Campaign campaign = requireOwned(campaignId, user.getId());
+        // A JWT issued before a role change can still pass the route filter.
+        requireFolderRole(campaign);
+        return campaign;
+    }
+
+    private void requireFolderRole(Campaign campaign) {
+        if (campaign.isBrandAccounts() && campaign.getMaterials().stream().anyMatch(m -> m.getCharacterId() != null)) {
+            currentUserService.require(Role.CUSTOMER);
+        }
     }
 
     /**
@@ -298,6 +310,7 @@ class CampaignServiceImpl implements CampaignService {
      * по одобренным откликам всё равно негде взять, кроме как из самих откликов.
      */
     private CampaignDTO toDTO(Campaign campaign, CustomerProfile customerProfile) {
+        requireFolderRole(campaign);
         List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
         long totalViews = applications.stream()
                 .filter(Application::isAccruable)
@@ -305,10 +318,12 @@ class CampaignServiceImpl implements CampaignService {
                 .sum();
         return CampaignDTO.from(campaign, campaign.getCustomer(), customerProfile,
                 fileStorage.presignedUrl(campaign.getPhotoKey()),
-                CampaignMaterials.toDTO(campaign, fileStorage), applications.size(), totalViews);
+                CampaignMaterials.toDTO(campaign, fileStorage, getterCampaign, true), applications.size(), totalViews);
     }
 
     private void apply(Campaign campaign, CampaignCreateUpdateRequestDTO request) {
+        // Validate folder ownership before mutating the managed entity or triggering a JPA flush.
+        var materials = toMaterials(campaign, request);
         campaign.setTitle(trimToNull(request.getTitle()));
         // Сохранение старым клиентом не должно сбрасывать подпись баннера.
         if (request.getOrganizationName() != null) {
@@ -340,8 +355,20 @@ class CampaignServiceImpl implements CampaignService {
         campaign.setStartsAt(request.getStartsAt());
         campaign.setEndsAt(requireEndAfterStart(request.getStartsAt(), request.getEndsAt()));
         campaign.getMaterials().clear();
-        campaign.getMaterials().addAll(toMaterials(request.getMaterials()));
+        campaign.getMaterials().addAll(materials);
         applyPromoTerms(campaign, request);
+        if (request.getBrandAccounts() != null && request.getBrandAccounts() != campaign.isBrandAccounts()) {
+            if (campaign.getId() != null && campaign.getStatus() != CampaignStatus.DRAFT) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Формат можно менять только в черновике");
+            }
+            campaign.setBrandAccounts(request.getBrandAccounts());
+        }
+        if (campaign.isBrandAccounts()) {
+            if (campaign.paysBySnapshot() || campaign.hasContentRates()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Для бренд-аккаунтов укажите одну базовую ставку");
+            }
+            campaign.setMaxVideosPerCreator(null);
+        }
     }
 
     /**
@@ -448,7 +475,7 @@ class CampaignServiceImpl implements CampaignService {
         if (current != null && requested >= current) {
             return;
         }
-        if (getterApplication.countByCampaignId(campaign.getId()) > 0) {
+        if (brandBudget.hasTasks(campaign) || getterApplication.countByCampaignId(campaign.getId()) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "По объявлению уже есть отклики — потолок оплачиваемых просмотров можно только поднять или снять");
         }
@@ -539,15 +566,38 @@ class CampaignServiceImpl implements CampaignService {
         return endsAt;
     }
 
-    private List<CampaignMaterial> toMaterials(List<CampaignMaterialRequestDTO> materials) {
+    private List<CampaignMaterial> toMaterials(Campaign campaign, CampaignCreateUpdateRequestDTO request) {
         List<CampaignMaterial> result = new ArrayList<>();
-        if (materials == null) {
-            return result;
+        if (request.getMaterials() == null) return result;
+        for (CampaignMaterialRequestDTO material : request.getMaterials()) {
+            CampaignMaterial item = material.getKind() == MaterialKind.FILE ? fileMaterial(material) : linkMaterial(material);
+            item.setCharacterId(material.isCharacterIdSpecified() ? material.getCharacterId()
+                    : previousFolder(campaign, item));
+            result.add(item);
         }
-        for (CampaignMaterialRequestDTO material : materials) {
-            result.add(material.getKind() == MaterialKind.FILE ? fileMaterial(material) : linkMaterial(material));
+        var ids = CampaignMaterials.folderIds(result);
+        if (!ids.isEmpty() && campaign.isBrandAccounts()) currentUserService.require(Role.CUSTOMER);
+        boolean brand = request.getBrandAccounts() != null ? request.getBrandAccounts() : campaign.isBrandAccounts();
+        if (!ids.isEmpty() && (!brand || !campaign.isBrandAccounts() || campaign.getId() == null
+                || !getterCampaign.materialFolders(campaign.getId(), ids, true).keySet().containsAll(ids))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Выберите папку профиля этой бренд-кампании");
         }
         return result;
+    }
+
+    /** Старый клиент не передаёт characterId. Позиция и подпись могут меняться при редактировании. */
+    private UUID previousFolder(Campaign campaign, CampaignMaterial item) {
+        if (!campaign.isBrandAccounts()) return null;
+        var matches = campaign.getMaterials().stream()
+                .filter(old -> old.getKind() == item.getKind())
+                .filter(old -> item.isFile() ? Objects.equals(old.getFileKey(), item.getFileKey())
+                        : Objects.equals(old.getUrl(), item.getUrl()))
+                .map(CampaignMaterial::getCharacterId).distinct().toList();
+        if (matches.size() > 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Материал есть в нескольких папках. Обновите страницу и выберите профиль.");
+        }
+        return matches.isEmpty() ? null : matches.get(0);
     }
 
     private CampaignMaterial fileMaterial(CampaignMaterialRequestDTO material) {
@@ -603,6 +653,9 @@ class CampaignServiceImpl implements CampaignService {
     private void requireBudgetCoversSpent(Campaign campaign, Long budgetKopecks) {
         long spent = campaign.getSpentKopecks() != null ? campaign.getSpentKopecks() : 0L;
         long budget = budgetKopecks != null ? budgetKopecks : 0L;
+        if (campaign.isBrandAccounts() && budget < spent + brandBudget.reserved(campaign.getId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Бюджет должен покрывать начисления и действующие брони");
+        }
         if (budget < spent) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Бюджет нельзя опустить ниже уже начисленного креаторам: " + MoneyUtil.formatRubles(spent));

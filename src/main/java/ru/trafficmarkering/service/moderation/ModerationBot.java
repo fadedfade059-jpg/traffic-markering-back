@@ -217,7 +217,10 @@ public class ModerationBot {
             reply(chatId, "Запрос устарел. Откройте актуальную карточку заявки.", null);
             return;
         }
-        var draft = preview.get();
+        sendReductionPreview(chatId, preview.get());
+    }
+
+    private void sendReductionPreview(long chatId, ModerationQueue.Reduction draft) {
         String amounts = MoneyUtil.formatRubles(draft.original()) + " → " + MoneyUtil.formatRubles(draft.reduced());
         String textPreview = "Ролик <code>" + escape(draft.publicId()) + "</code> · снижение на <b>"
                 + draft.percent() + "%</b>\nРасчёт сейчас: <b>" + amounts + "</b>"
@@ -314,6 +317,10 @@ public class ModerationBot {
                         result = queue.skip(id, telegramId, messageId, replyId);
                     } else if ("apply".equals(action)) {
                         result = queue.confirmReduction(id, telegramId, replyId);
+                        if (result.refreshReduction()) {
+                            queue.refreshReduction(id, telegramId, replyId, messageId)
+                                    .ifPresent(preview -> sendReductionPreview(chatId, preview));
+                        }
                     } else {
                         result = queue.cancelReduction(id, telegramId, replyId)
                                 ? new ModerationQueue.Outcome(true, "Снижение отменено. Выберите действие в карточке.")

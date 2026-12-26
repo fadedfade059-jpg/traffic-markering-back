@@ -9,6 +9,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import ru.trafficmarkering.service.email.EmailService;
 
 import java.nio.charset.StandardCharsets;
@@ -17,6 +18,9 @@ import java.nio.charset.StandardCharsets;
 @Component
 @ConditionalOnProperty(name = "email.remote.enabled", havingValue = "false", matchIfMissing = true)
 class NotiSendEmailService implements EmailService {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeliveryGuard guard = DeliveryGuard.standard();
 
     private static final String NOTISEND_BASE_URL = "https://api.notisend.ru/v1";
     private static final int CONNECT_TIMEOUT_MS = 5_000;
@@ -45,9 +49,13 @@ class NotiSendEmailService implements EmailService {
 
     @Override
     public void sendEmail(String to, String subject, String htmlBody) {
+        guard.requireEmail(to);
+        if (guard.restricted()) {
+            // Missing/false remote flag must never enable external fallback in a test environment.
+            throw new IllegalStateException("Внешняя отправка NotiSend отключена для тестовой среды");
+        }
         if (apiKey == null || apiKey.isBlank()) {
-            log.warn("NotiSend не настроен (EMAIL_NOTISEND_API_KEY пуст). Письмо для {} «{}» не отправлено. Тело:\n{}",
-                    to, subject, htmlBody);
+            log.warn("NotiSend не настроен. Письмо не отправлено");
             return;
         }
         send(new NotisendEmailRequest(emailAddress, fromName, to, subject, htmlBody));
@@ -67,10 +75,10 @@ class NotiSendEmailService implements EmailService {
             throw new RuntimeException("NotiSend: пустой ответ при отправке письма на " + request.to());
         }
         if (result.status() < 200 || result.status() >= 300) {
-            log.error("NotiSend отклонил письмо на {}: HTTP {} body: {}", request.to(), result.status(), result.body());
+            log.error("NotiSend отклонил письмо, HTTP {}", result.status());
             throw new RuntimeException("NotiSend вернул HTTP " + result.status() + ": " + result.body());
         }
-        log.info("NotiSend принял письмо на {}: HTTP {}", request.to(), result.status());
+        log.info("NotiSend принял письмо, HTTP {}", result.status());
     }
 
     private record NotisendEmailRequest(

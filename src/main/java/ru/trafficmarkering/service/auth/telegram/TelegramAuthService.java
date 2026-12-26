@@ -2,6 +2,8 @@ package ru.trafficmarkering.service.auth.telegram;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
@@ -112,6 +114,11 @@ public class TelegramAuthService {
     private final GetterCustomerProfile customerProfiles;
     private final SaverCustomerProfile customerProfileSaver;
     private final StudioBotInfo botInfo;
+    @Autowired private DeliveryGuard guard = DeliveryGuard.standard();
+
+    private boolean privateChatBlocked(Long id) {
+        return guard.studioOnly() && (id == null || !botInfo.enabled() || !guard.allowsStudioChat(id));
+    }
     private final ApplicationEventPublisher events;
     private final TrafficRegistrationStore registrations;
     @Value("${studio.site-url}")
@@ -121,7 +128,8 @@ public class TelegramAuthService {
 
     @Transactional
     public TelegramAuthStartDTO start(Role role, String referralCode, String clientInfo, String trafficEventId) {
-        String bot = botInfo.username();
+        // Private testing starts in the allowlisted chat, never from an anonymous site visitor.
+        String bot = guard.studioOnly() ? null : botInfo.username();
         if (bot == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Вход через Telegram временно недоступен.");
         }
@@ -162,6 +170,7 @@ public class TelegramAuthService {
         if (auth.getStatus() == TelegramAuthStatus.PENDING) {
             return TelegramAuthPollDTO.of("PENDING");
         }
+        if (privateChatBlocked(auth.getTelegramId())) return TelegramAuthPollDTO.of("EXPIRED");
         if (auth.getUserId() == null) {
             return new TelegramAuthPollDTO("NEED_EMAIL", null, telegramLabel(auth));
         }
@@ -182,6 +191,7 @@ public class TelegramAuthService {
     public String attach(String secret, User user) {
         TelegramAuth auth = auths.lockBySecretHash(hash(secret))
                 .filter(a -> a.getStatus() == TelegramAuthStatus.CONFIRMED && a.getUserId() == null && !a.expired())
+                .filter(a -> !privateChatBlocked(a.getTelegramId()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.GONE,
                         "Ссылка из Telegram устарела — привяжите его в профиле."));
         identity.attach(user, auth.getTelegramId(), auth.getTelegramUsername());
@@ -204,6 +214,8 @@ public class TelegramAuthService {
     public TelegramWebAppDTO webApp(TelegramInitData.Launch launch, String action, String referralCode,
                                     String trafficEventId) {
         TgUser tg = launch.user();
+        if (privateChatBlocked(tg.id()))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Мини-приложение недоступно.");
         String label = tg.username() != null ? "@" + tg.username() : tg.displayName();
         Optional<User> linked = identity.userOf(tg.id());
         if (linked.isPresent()) {
@@ -238,6 +250,7 @@ public class TelegramAuthService {
     /** /start auth_&lt;id&gt; — человек пришёл с сайта */
     @Transactional
     public BotStep openFromSite(String id, TgUser tg) {
+        if (guard.studioOnly()) return BotStep.of(Step.EXPIRED);
         TelegramAuth auth = auths.lockById(id).orElse(null);
         if (auth == null || auth.getOrigin() != TelegramAuthOrigin.SITE || auth.expired()
                 || auth.getStatus() != TelegramAuthStatus.PENDING) {
@@ -265,6 +278,7 @@ public class TelegramAuthService {
     /** Метка прямой ссылки бота передаётся только после согласия на аналитику. */
     @Transactional
     public BotStep openFromBot(TgUser tg, Role role, UUID eventId) {
+        if (privateChatBlocked(tg.id())) return BotStep.of(Step.EXPIRED);
         Optional<User> user = identity.userOf(tg.id());
         Role preset = role != null && Role.selfRegistrable().contains(role) ? role : null;
         TelegramAuth auth = TelegramAuth.builder()
@@ -291,6 +305,7 @@ public class TelegramAuthService {
      */
     @Transactional
     public BotStep decide(String id, String action, TgUser tg) {
+        if (privateChatBlocked(tg.id())) return BotStep.of(Step.EXPIRED);
         TelegramAuth auth = auths.lockById(id).orElse(null);
         if (auth == null || auth.expired() || auth.getStatus() != TelegramAuthStatus.PENDING) {
             return BotStep.of(Step.EXPIRED);

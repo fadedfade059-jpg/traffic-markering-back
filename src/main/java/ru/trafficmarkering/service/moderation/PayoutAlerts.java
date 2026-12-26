@@ -1,5 +1,6 @@
 package ru.trafficmarkering.service.moderation;
 
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -29,6 +30,9 @@ import static ru.trafficmarkering.service.studio.telegram.TelegramClient.keyboar
 @Slf4j
 @RequiredArgsConstructor
 public class PayoutAlerts {
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeliveryGuard guard = DeliveryGuard.standard();
+
 
     private static final DateTimeFormatter MOSCOW = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
             .withZone(ZoneId.of("Europe/Moscow"));
@@ -50,6 +54,7 @@ public class PayoutAlerts {
                 from pending p cross join payout_chat sp join users u on u.id = sp.user_id
                 left join payout_alert a on a.transaction_id = p.transaction_id and a.user_id = sp.user_id
                 where sp.telegram_id > 0 and sp.telegram_linked_at is not null
+                  %s
                   and sp.login_owner is distinct from p.creator_id
                   and (u.role in ('FINANCE_MANAGER', 'SUPER_ADMIN') or (u.role = 'ADMIN' and u.id <> p.creator_id))
                   and (a.stage is null or a.retry_at <= :now
@@ -58,7 +63,8 @@ public class PayoutAlerts {
                 limit 1
             ), claimed as (
                 insert into payout_alert as a (transaction_id, user_id, telegram_id, stage, attempts, lease, retry_at)
-                select transaction_id, user_id, telegram_id, stage, 1, :lease, :leaseUntil from candidate
+                select transaction_id, user_id, telegram_id, stage, 1, :lease,
+                       case when :restricted then 'infinity'::timestamptz else :leaseUntil end from candidate
                 on conflict (transaction_id, user_id) do update
                 set telegram_id = excluded.telegram_id, stage = excluded.stage,
                     attempts = case when a.stage = excluded.stage and a.telegram_id = excluded.telegram_id
@@ -82,14 +88,18 @@ public class PayoutAlerts {
     }
 
     void dispatch(Clock clock) {
-        if (!telegram.enabled() || !running.compareAndSet(false, true)) {
+        if (!telegram.enabled() || (guard.restricted() && guard.chats().isEmpty()) || !running.compareAndSet(false, true)) {
             return;
         }
         try {
             for (int i = 0; i < 50; i++) {
                 UUID lease = UUID.randomUUID();
                 Instant now = clock.instant();
-                Alert alert = jdbc.sql(CLAIM)
+                // In test mode claim only approved destinations. Unknown ACK keeps the lease across restarts.
+                var query = jdbc.sql(CLAIM.formatted(guard.restricted() ? "and sp.telegram_id in (:testChats)" : ""))
+                        .param("restricted", guard.restricted());
+                if (guard.restricted()) query.param("testChats", guard.chats());
+                Alert alert = query
                         .param("now", Timestamp.from(now))
                         .param("lease", lease)
                         .param("leaseUntil", Timestamp.from(now.plus(Duration.ofMinutes(3))))
@@ -106,11 +116,16 @@ public class PayoutAlerts {
                 // Запрос Telegram выполняется уже после коммита захвата, без блокировок БД.
                 Timestamp retry = null;
                 try {
+                    guard.requireChat(alert.chat());
                     telegram.client().sendMessage(alert.chat(), alert.text(), keyboard(List.of(
                             List.of(button("Открыть заявку", "pay:view:" + alert.publicId())),
                             List.of(button("Все выплаты", "pay:list:0")))), null);
                 } catch (RuntimeException e) {
                     int code = e instanceof TelegramException te ? te.getCode() : 0;
+                    if (guard.restricted() && code <= 0) {
+                        log.warn("Выплаты: результат отправки неизвестен, требуется ручная проверка.");
+                        continue;
+                    }
                     long minutes = code == 403 || code == 400 ? 60 : Math.min(60, 1L << Math.min(6, alert.attempts() - 1));
                     retry = Timestamp.from(clock.instant().plus(Duration.ofMinutes(minutes)));
                     log.warn("Выплаты: уведомление {} не доставлено (код {}), повтор через {} мин.",

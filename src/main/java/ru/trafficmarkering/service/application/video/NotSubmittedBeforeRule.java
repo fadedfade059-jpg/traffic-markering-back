@@ -17,6 +17,10 @@ class NotSubmittedBeforeRule implements VideoRule {
     @Override
     public void check(SubmittedVideo video) {
         Application current = video.application();
+        if (getterApplication.isBrandPost(video.videoKey())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Публикация привязана к бренд-аккаунту. Её можно подать только в задании по этому ролику");
+        }
         getterApplication.getActiveByVideoKey(video.videoKey()).ifPresent(existing -> {
             if (current.getId() != null && Objects.equals(existing.getId(), current.getId())) {
                 return;

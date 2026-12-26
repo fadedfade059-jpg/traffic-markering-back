@@ -1,5 +1,6 @@
 package ru.trafficmarkering.dto.application;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import ru.trafficmarkering.dto.fraud.FraudFlagDTO;
 import ru.trafficmarkering.dto.placement.ApplicationPlacementDTO;
@@ -54,8 +55,30 @@ public record ApplicationDTO(
         @Schema(description = "Работа «ссылка и промокод»: ставки, снимок, материалы и надбавки; null у обычных откликов")
         ApplicationPlacementDTO placement,
         String createdAt,
-        String updatedAt
+        String updatedAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(description = "Номер выдачи готового ролика бренд-аккаунта") UUID brandTaskId,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(description = "Разовый бонус за серию, включённый в начисление, в центах") Long brandBonusKopecks,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(description = "Расчёт и оригинал только для очереди модерации бренд-аккаунтов") BrandPreview brandPreview
 ) {
+    public record BrandPreview(long video, long seriesBonus, long total, Long cap, Long minViews, Long maxViews,
+                               long billingViews, String submittedAt, String originalUrl,
+                               UUID brandTaskId, String platform, String videoKey, String source,
+                               Long views, String capturedAt, String publishedAt, boolean proofConfirmed,
+                               UUID proofVersion, boolean legacyProofRequired, String proofIssue) {}
+
+    public ApplicationDTO withBrandPreview(BrandPreview value) {
+        return new ApplicationDTO(id, publicId, campaignId, campaignPublicId, campaignTitle, campaignEndsAt,
+                ratePerThousandKopecks, contentTopic, creatorId, creatorName, creatorTelegram, platform,
+                platformDescription, videoUrl, statsRecordingUrl, comment, status, statusDescription, views,
+                accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
+                fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
+                moderatedAt, moderatedByName, rejectionReason, payoutReductionPercent, payoutReductionReason,
+                paymentModel, placement, createdAt, updatedAt, brandTaskId, brandBonusKopecks, value);
+    }
+
     /**
      * Объявление и креатора передаём готовыми: обе связи в сущности ленивые, а имя
      * креатора и заголовок объявления нужны в каждом списке. Telegram лежит в профиле —
@@ -107,7 +130,8 @@ public record ApplicationDTO(
                 campaign != null ? campaign.paymentModel().name() : null,
                 null,
                 application.getCreatedAt() != null ? application.getCreatedAt().toString() : null,
-                application.getUpdatedAt() != null ? application.getUpdatedAt().toString() : null);
+                application.getUpdatedAt() != null ? application.getUpdatedAt().toString() : null,
+                application.getBrandTaskId(), application.getBrandBonusKopecks(), null);
     }
 
     /** Копия для кабинета креатора: вердикт остаётся, баллы и правила скрываются. */
@@ -119,7 +143,7 @@ public record ApplicationDTO(
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, null, List.of(), creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, null, rejectionReason, payoutReductionPercent, payoutReductionReason,
-                paymentModel, placement, createdAt, updatedAt);
+                paymentModel, placement, createdAt, updatedAt, brandTaskId, brandBonusKopecks, null);
     }
 
     /** Копия для заказчика: внутренняя кухня модерации (кто из менеджеров решил) ему не нужна */
@@ -131,7 +155,7 @@ public record ApplicationDTO(
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, null, rejectionReason, payoutReductionPercent, payoutReductionReason,
-                paymentModel, placement, createdAt, updatedAt);
+                paymentModel, placement, createdAt, updatedAt, brandTaskId, brandBonusKopecks, null);
     }
 
     private static String moderatorName(Application application) {
@@ -150,7 +174,7 @@ public record ApplicationDTO(
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, moderatedByName, rejectionReason, payoutReductionPercent, payoutReductionReason,
-                paymentModel, value, createdAt, updatedAt);
+                paymentModel, value, createdAt, updatedAt, brandTaskId, brandBonusKopecks, brandPreview);
     }
 
     /** Копия со ссылкой на запись статистики: ссылку подписывает хранилище, его знает сервис. */
@@ -162,7 +186,7 @@ public record ApplicationDTO(
                 accruedKopecks, viewsSyncedAt, creditedKopecks, videoPublishedAt, fraudStatus,
                 fraudStatusDescription, fraudScore, fraudFlags, creatorTrustLevel, creatorTrustLevelDescription,
                 moderatedAt, moderatedByName, rejectionReason, payoutReductionPercent, payoutReductionReason,
-                paymentModel, placement, createdAt, updatedAt);
+                paymentModel, placement, createdAt, updatedAt, brandTaskId, brandBonusKopecks, brandPreview);
     }
 
     /** Короткая форма: объявление и креатор берутся из отклика (нужна открытая транзакция). */

@@ -1,6 +1,8 @@
 package ru.trafficmarkering.service.moderation;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -30,6 +32,7 @@ public class ModerationTelegram {
 
     public static final String WEBHOOK_PATH = "/api/telegram/moderation/webhook";
 
+    private final DeliveryGuard guard;
     private final ModerationProperties properties;
     private final TelegramClient client;
     private final String backUrl;
@@ -39,17 +42,24 @@ public class ModerationTelegram {
 
     public ModerationTelegram(ModerationProperties properties, StudioProperties studio, ObjectMapper json,
                               @Value("${url.back}") String backUrl, TelegramEmojiPack emojiPack) {
+        this(properties,studio,json,backUrl,emojiPack,DeliveryGuard.standard());
+    }
+
+    @Autowired
+    public ModerationTelegram(ModerationProperties properties, StudioProperties studio, ObjectMapper json,
+                              @Value("${url.back}") String backUrl, TelegramEmojiPack emojiPack,DeliveryGuard guard) {
+        this.guard = guard;
         this.emojiPack = emojiPack;
         this.properties = properties;
         this.studioWebhookBaseUrl = studio.getTelegram().getWebhookBaseUrl();
-        this.client = new TelegramClient(properties.getTelegram(), json);
+        this.client = new TelegramClient(properties.getTelegram(),json,guard,DeliveryGuard.Bot.MODERATION);
         this.backUrl = backUrl;
         String configured = properties.getTelegram().getBotUsername();
         this.username = configured == null || configured.isBlank() ? null : configured.replace("@", "").strip();
     }
 
     public boolean enabled() {
-        return properties.getTelegram().enabled();
+        return client.enabled();
     }
 
     public TelegramClient client() {
@@ -103,6 +113,7 @@ public class ModerationTelegram {
     @Async
     @EventListener(ApplicationReadyEvent.class)
     public void register() {
+        if (guard.restricted()) return; // coordinated by TestTelegramStartup
         if (!enabled() || !properties.getTelegram().isRegisterWebhook()) {
             log.info("Модерация: Telegram-бот выключен (нет MODERATION_TELEGRAM_BOT_TOKEN)");
             return;

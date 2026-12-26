@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.brand.BrandBilling;
 import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.dto.application.ApplicationCreateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
@@ -90,6 +91,7 @@ class ApplicationServiceImpl implements ApplicationService {
     private final ViewsSyncService viewsSyncService;
     private final TopgiftRegistry topgiftRegistry;
     private final FraudProperties fraudProperties;
+    private final BrandBilling brandBilling;
 
     @Override
     @Transactional
@@ -185,7 +187,7 @@ class ApplicationServiceImpl implements ApplicationService {
     public List<ApplicationDTO> getMyApplications() {
         User creator = currentUserService.require(Role.CREATOR);
         // Креатору показываем только вердикт: детали правил антифрода — подсказка, как их обходить
-        return toDtoList(getterApplication.getByCreatorId(creator.getId())).stream()
+        return toDtoList(getterApplication.getByCreatorId(creator.getId()), Map.of(), creator.getId()).stream()
                 .map(ApplicationDTO::forCreator)
                 .toList();
     }
@@ -211,10 +213,14 @@ class ApplicationServiceImpl implements ApplicationService {
     @Transactional
     public ApplicationDTO updateStatus(UUID id, ApplicationStatusUpdateRequestDTO request) {
         User customer = currentUserService.require(Role.CUSTOMER);
-        Application application = requireApplication(id);
+        Application application = forDecision(id);
         Campaign campaign = application.getCampaign();
         if (isForeign(campaign.getCustomer().getId(), customer)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Отклик оставлен на чужое объявление");
+        }
+        if (application.isBrandSubmission()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Ролики бренд-аккаунтов и подтверждающие материалы проверяет модератор");
         }
         if (!CUSTOMER_DECISIONS.contains(request.getStatus())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -231,8 +237,13 @@ class ApplicationServiceImpl implements ApplicationService {
     @Override
     @Transactional(readOnly = true)
     public List<ApplicationDTO> getModerationQueue() {
-        currentUserService.require(Role.ADMIN);
-        return toDtoList(getterApplication.getAwaitingModeration());
+        User admin = currentUserService.require(Role.ADMIN);
+        List<Application> pending = getterApplication.getAwaitingModeration().stream()
+                .filter(app -> !app.isBrandSubmission() || !admin.getId().equals(app.getCreator().getId())
+                        && !admin.getId().equals(app.getCampaign().getCustomer().getId()))
+                .toList();
+        return toDtoList(pending, pending.stream().anyMatch(Application::isBrandSubmission)
+                ? brandBilling.moderationItems() : Map.of(), null);
     }
 
     @Override
@@ -256,12 +267,25 @@ class ApplicationServiceImpl implements ApplicationService {
     @Override
     @Transactional
     public void approveWithReduction(UUID id, int percent, String reason, Moderator moderator) {
+        approveWithReduction(id, percent, reason, moderator, null);
+    }
+
+    @Override
+    @Transactional
+    public void approveWithReduction(UUID id, int percent, String reason, Moderator moderator, ReductionTerms expected) {
         if (moderator == null || percent < 1 || percent > 99 || reason == null
                 || reason.isBlank() || reason.strip().length() > 500) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Укажите снижение от 1 до 99% и причину до 500 символов");
         }
+        // После ожидания блокировок кампании и работы читаем актуальную серию.
         Application application = requirePending(id, ApplicationStatus.APPROVED);
+        if (application.isBrandSubmission()) {
+            var current = campaignAccrualService.previewBreakdown(application);
+            if (!new ReductionTerms(id, current.video(), current.seriesBonus()).equals(expected)) {
+                throw new ChangedReduction();
+            }
+        }
         application.setPayoutReductionPercent(percent);
         application.setPayoutReductionReason(reason.strip());
         application.setModeratedByModerator(moderator);
@@ -269,7 +293,7 @@ class ApplicationServiceImpl implements ApplicationService {
     }
 
     private Application requirePending(UUID id, ApplicationStatus status) {
-        Application application = requireApplication(id);
+        Application application = forDecision(id);
         if (!MODERATION_DECISIONS.contains(status)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "На модерации отклик можно только одобрить или отклонить");
@@ -281,11 +305,25 @@ class ApplicationServiceImpl implements ApplicationService {
         return application;
     }
 
+    private Application forDecision(UUID id) {
+        Application work = requireApplication(id);
+        if (!work.isBrandSubmission()) return work;
+        // Тот же порядок блокировок, что при выдаче. После ожидания перечитываем
+        // решение до записи причины, имени модератора и возможного снижения.
+        getterCampaign.getByIdForUpdate(work.getCampaign().getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Оффер не найден"));
+        return getterApplication.getByIdForUpdate(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Отклик не найден"));
+    }
+
     private void decide(Application application, ApplicationStatusUpdateRequestDTO request, User moderator) {
         ApplicationStatus status = request.getStatus();
         String reason = trimToNull(request.getReason());
         if (status == ApplicationStatus.REJECTED && reason == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите причину отказа: её увидит креатор");
+        }
+        if (application.isBrandSubmission()) {
+            brandBilling.decide(application, status, moderator);
         }
         if (application.getStatus() == ApplicationStatus.PENDING || status == ApplicationStatus.REJECTED) {
             application.setModeratedAt(Instant.now());
@@ -314,6 +352,9 @@ class ApplicationServiceImpl implements ApplicationService {
         if (isForeign(application.getCreator().getId(), creator)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Это чужой отклик");
         }
+        if (application.isBrandSubmission()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "После выбора площадки отозвать расчёт нельзя");
+        }
         if (application.getStatus() != ApplicationStatus.PENDING
                 && application.getStatus() != ApplicationStatus.IN_PROGRESS) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -327,6 +368,9 @@ class ApplicationServiceImpl implements ApplicationService {
     @Transactional
     public ApplicationDTO updateViews(UUID id, ViewsUpdateRequestDTO request) {
         Application application = requireApplication(id);
+        if (application.isBrandSubmission()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Просмотры этой выдачи уже зафиксированы");
+        }
         Map<String, Long> countryViews = requireValidCountryViews(request);
         Instant capturedAt = Instant.now();
         application.setViews(request.getViews());
@@ -423,6 +467,10 @@ class ApplicationServiceImpl implements ApplicationService {
     }
 
     private void requireAcceptingApplications(Campaign campaign) {
+        if (campaign.isBrandAccounts()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Откройте «Бренд-аккаунты», выберите персонажа и возьмите готовый ролик");
+        }
         if (campaign.getStatus() != CampaignStatus.ACTIVE) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Объявление не принимает отклики: " + campaign.getStatus().getDescription().toLowerCase());
@@ -485,6 +533,11 @@ class ApplicationServiceImpl implements ApplicationService {
      * ради него делать запрос на каждую строку списка не за чем.
      */
     private List<ApplicationDTO> toDtoList(List<Application> applications) {
+        return toDtoList(applications, Map.of(), null);
+    }
+
+    private List<ApplicationDTO> toDtoList(List<Application> applications,
+                                           Map<UUID, BrandBilling.ModerationItem> reviews, Long author) {
         if (applications.isEmpty()) {
             return List.of();
         }
@@ -496,8 +549,17 @@ class ApplicationServiceImpl implements ApplicationService {
                 .collect(Collectors.toMap(profile -> profile.getUser().getId(), Function.identity()));
 
         return applications.stream()
-                .map(application -> placementDtos.attach(
-                        ApplicationDTO.from(application, profiles.get(application.getCreator().getId())), application))
+                .map(application -> {
+                    ApplicationDTO dto = placementDtos.attach(
+                            ApplicationDTO.from(application, profiles.get(application.getCreator().getId())), application);
+                    if (!application.isBrandSubmission()) return dto;
+                    if (author != null && author.equals(application.getCreator().getId())) {
+                        return placementDtos.attachBrandProof(dto,brandBilling.authorProofKey(application.getId(),author));
+                    }
+                    if (application.getStatus() != ApplicationStatus.PENDING) return dto;
+                    var item = reviews.get(application.getId());
+                    return item == null ? dto : placementDtos.forBrandModeration(dto, application, item);
+                })
                 .toList();
     }
 

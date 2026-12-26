@@ -2,6 +2,7 @@ package ru.trafficmarkering.service.campaign.impl;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import ru.trafficmarkering.brand.BrandBilling;
 import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
@@ -40,10 +41,11 @@ class CampaignAccrualServiceImplTest {
     private final CreatorTrustService creatorTrustService = mock(CreatorTrustService.class);
     private final FraudProperties fraudProperties = new FraudProperties();
     private final GetterCampaign getterCampaign = mock(GetterCampaign.class);
+    private final BrandBilling brandBilling = mock(BrandBilling.class);
 
     private final CampaignAccrualService service =
             new CampaignAccrualServiceImpl(getterApplication, saverApplication, saverCampaign,
-                    creatorTrustService, fraudProperties, getterCampaign);
+                    creatorTrustService, fraudProperties, getterCampaign, brandBilling);
 
     private final User creator = User.builder().id(7L).name("Креатор").role(Role.CREATOR).build();
 
@@ -608,6 +610,38 @@ class CampaignAccrualServiceImplTest {
 
         assertEquals(400_00L, work.getAccruedKopecks().longValue());
         assertEquals(400_00L, campaign.getSpentKopecks().longValue());
+    }
+
+    @Test
+    void brandUsesFrozenTermsOneBonusAndLeavesOtherReservationsUntouched() {
+        Campaign campaign = campaign(100_00, 2_500);
+        campaign.setBrandAccounts(true);
+        campaign.setMinPaidViews(100_000L);
+        Application work = application(ApplicationStatus.PENDING, 20_000, 0);
+        work.setBrandTaskId(UUID.randomUUID());
+        work.setCampaign(campaign);
+        work.setSubmittedAt(Instant.now());
+        work.setBillingViews(1_249L);
+        work.setTermsSource("SUBMISSION");
+        work.setBaseRateKopecks(401L);
+        work.setTermsMaxRewardKopecks(1_000L);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(work));
+        when(brandBilling.reserved(campaign.getId())).thenReturn(2_500L);
+        // Считаем каждый просмотр и отбрасываем только доли цента.
+        assertEquals(500L, service.previewApproval(work));
+        assertEquals(0L, work.accrued());
+        work.setStatus(ApplicationStatus.APPROVED);
+        work.setBrandBonusKopecks(500L);
+        work.setPayoutReductionPercent(10);
+        when(brandBilling.reserved(campaign.getId())).thenReturn(1_000L);
+        service.recalculate(campaign);
+        service.recalculate(campaign);
+        assertEquals(950L, work.accrued());
+        assertEquals(950L, campaign.getSpentKopecks().longValue());
+        // Даже при повторной сверке нельзя занять деньги соседней выдачи.
+        when(brandBilling.reserved(campaign.getId())).thenReturn(1_700L);
+        service.recalculate(campaign);
+        assertEquals(800L, work.accrued());
     }
 
     private Campaign snapshotCampaign(long budgetKopecks) {

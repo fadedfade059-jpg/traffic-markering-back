@@ -102,6 +102,15 @@ public class ModerationAssignment {
     @Column(name = "reduction_reply_id")
     private Long reductionReplyId;
 
+    @Column(name = "reduction_work_id")
+    private UUID reductionWorkId;
+
+    @Column(name = "reduction_video_amount")
+    private Long reductionVideoAmount;
+
+    @Column(name = "reduction_series_amount")
+    private Long reductionSeriesAmount;
+
     @Column(name = "payout_reduction_percent")
     private Integer payoutReductionPercent;
 
@@ -155,6 +164,9 @@ public class ModerationAssignment {
         awaitingReason = false;
         inputPromptId = null;
         reductionReplyId = null;
+        reductionWorkId = null;
+        reductionVideoAmount = null;
+        reductionSeriesAmount = null;
         payoutReductionPercent = null;
         reason = null;
     }

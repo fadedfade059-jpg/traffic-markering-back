@@ -1,6 +1,7 @@
 package ru.trafficmarkering.service.moderation;
 
 import jakarta.annotation.PreDestroy;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -8,6 +9,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.brand.BrandBilling;
 import ru.trafficmarkering.config.ModerationProperties;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
 import ru.trafficmarkering.model.application.Application;
@@ -49,6 +51,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Slf4j
 @Service
 public class ModerationQueue {
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeliveryGuard guard = DeliveryGuard.standard();
+
 
     /** Заявка взята, но так и не ушла в Telegram (например, сервер перезапустился) — освобождаем */
     private static final Duration UNSENT_TIMEOUT = Duration.ofMinutes(10);
@@ -61,6 +66,7 @@ public class ModerationQueue {
     private final GetterApplication applications;
     private final ApplicationService applicationService;
     private final CampaignAccrualService accrual;
+    private final BrandBilling brandBilling;
     private final FileStorage fileStorage;
     private final TransactionTemplate tx;
     private final AtomicBoolean ticking = new AtomicBoolean();
@@ -76,7 +82,8 @@ public class ModerationQueue {
     public ModerationQueue(ModerationProperties properties, ModerationTelegram telegram, ModerationVideoFetcher fetcher,
                            ModeratorRepository moderators, ModerationAssignmentRepository assignments,
                            GetterApplication applications, ApplicationService applicationService,
-                           CampaignAccrualService accrual, FileStorage fileStorage, TransactionTemplate tx) {
+                           CampaignAccrualService accrual, FileStorage fileStorage, TransactionTemplate tx,
+                           BrandBilling brandBilling) {
         this.properties = properties;
         this.telegram = telegram;
         this.fetcher = fetcher;
@@ -87,6 +94,7 @@ public class ModerationQueue {
         this.accrual = accrual;
         this.fileStorage = fileStorage;
         this.tx = tx;
+        this.brandBilling = brandBilling;
     }
 
     @PreDestroy
@@ -123,7 +131,7 @@ public class ModerationQueue {
     }
 
     void tick() {
-        if (!telegram.enabled()) {
+        if (!telegram.enabled() || (guard.restricted() && guard.chats().isEmpty())) {
             return;
         }
         if (!ticking.compareAndSet(false, true)) {
@@ -140,6 +148,10 @@ public class ModerationQueue {
         }
     }
 
+    private boolean eligible(Long chat) {
+        return !guard.restricted() || (chat != null && guard.allowsChat(chat));
+    }
+
     private void dispatch() {
         Instant now = Instant.now();
         for (ModerationAssignment assignment : assignments.findByStatus(Status.ACTIVE)) {
@@ -150,7 +162,8 @@ public class ModerationQueue {
             }
         }
         for (Moderator moderator : moderators.findByEnabledTrueOrderByUsername()) {
-            if (!moderator.available(now) || assignments.existsByModeratorIdAndStatus(moderator.getId(), Status.ACTIVE)) {
+            if (!eligible(moderator.getChatId()) || !moderator.available(now)
+                    || assignments.existsByModeratorIdAndStatus(moderator.getId(), Status.ACTIVE)) {
                 continue;
             }
             try {
@@ -172,7 +185,7 @@ public class ModerationQueue {
     private void review(Long assignmentId, Instant now) {
         Review review = tx.execute(status -> {
             ModerationAssignment assignment = assignments.findById(assignmentId).orElse(null);
-            if (assignment == null || !assignment.active()) {
+            if (assignment == null || !assignment.active() || !eligible(assignment.getChatId())) {
                 return null;
             }
             Moderator moderator = assignment.getModerator();
@@ -186,7 +199,8 @@ public class ModerationQueue {
                         assignment.separateStatsMessageId(), note, application.map(this::card).orElse(null));
             }
             if (assignment.getMessageId() == null) {
-                if (assignment.getAssignedAt().plus(UNSENT_TIMEOUT).isBefore(now)) {
+                // A test delivery without ACK may already be visible. Keep it active for manual review.
+                if (!guard.restricted() && assignment.getAssignedAt().plus(UNSENT_TIMEOUT).isBefore(now)) {
                     assignment.close(Status.FAILED, now);
                 }
                 return null;
@@ -237,7 +251,7 @@ public class ModerationQueue {
     Optional<Claim> claim(Long moderatorId, Instant now) {
         return tx.execute(status -> {
             Moderator moderator = moderators.findById(moderatorId).orElse(null);
-            if (moderator == null || !moderator.available(now)) {
+            if (moderator == null || !eligible(moderator.getChatId()) || !moderator.available(now)) {
                 return Optional.<Claim>empty();
             }
             Optional<UUID> next = assignments.lockNextApplication(moderatorId, now.minus(hold()));
@@ -256,12 +270,14 @@ public class ModerationQueue {
                     .assignedAt(now)
                     .expiresAt(initialDeadline(now))
                     .build());
-            String statsKey = application.getStatsRecordingKey();
-            String statsFileId = statsKey == null ? null
+            var card = card(application);
+            String statsKey = card.statsRecordingKey();
+            // The Telegram cache is keyed by application, not by evidence version.
+            String statsFileId = statsKey == null || application.isBrandSubmission() ? null
                     : assignments.findFirstByApplicationIdAndStatsFileIdNotNullOrderByIdDesc(application.getId())
                     .map(ModerationAssignment::getStatsFileId).orElse(null);
             return Optional.of(new Claim(assignment.getId(), moderator.getChatId(), moderator.offset(),
-                    card(application), application.getPlatform(), application.getVideoUrl(), fileId,
+                    card, application.getPlatform(), application.getVideoUrl(), fileId,
                     statsKey == null ? null : fileStorage.presignedUrl(statsKey), statsFileId));
         });
     }
@@ -285,11 +301,15 @@ public class ModerationQueue {
         long payout = application.getStatus() == ApplicationStatus.PENDING
                 ? accrual.previewApproval(application) : application.accrued();
         var history = assignments.creatorHistory(application.getCreator().getId(), application.getId());
+        var item = application.isBrandSubmission() && application.getStatus() == ApplicationStatus.PENDING
+                ? brandBilling.moderationItem(application.getId()) : null;
+        String original = item == null || item.originalKey() == null ? null : fileStorage.presignedUrl(item.originalKey());
         return ModerationCard.Data.of(application, payout, history == null ? null : new ModerationCard.History(
-                history.getApproved(), history.getRejected(), history.getReduced()));
+                history.getApproved(), history.getRejected(), history.getReduced()), original, item);
     }
 
     void sendAsync(Claim claim) {
+        if (!eligible(claim.chatId())) return;
         try {
             senders.execute(() -> send(claim));
         } catch (RejectedExecutionException e) {
@@ -304,18 +324,41 @@ public class ModerationQueue {
                 .ifPresent(a -> a.close(Status.FAILED, Instant.now())));
     }
 
+    private boolean staleProof(Claim claim) {
+        var proof = claim.card().proof();
+        if (proof == null || proof.proofVersion() == null) return false;
+        var current = brandBilling.moderationItem(proof.applicationId());
+        return current == null || current.legacyProofRequired() || !proof.proofVersion().equals(current.proofVersion())
+                || !Objects.equals(claim.card().statsRecordingKey(), current.effectiveProofKey());
+    }
+
     void send(Claim claim) {
+        if (!eligible(claim.chatId())) return;
         Sent sent;
         try {
-            sent = new ModerationDelivery(client(), fetcher, claim, hold(),
-                    () -> assignments.deliveryCancelled(claim.assignmentId(), claim.chatId())).send();
+            // The evidence can be replaced while the recording is being downloaded.
+            var changed = new AtomicBoolean();
+            sent = new ModerationDelivery(client(), fetcher, claim, hold(), () -> {
+                if (assignments.deliveryCancelled(claim.assignmentId(), claim.chatId())) return true;
+                if (staleProof(claim)) changed.set(true);
+                return changed.get();
+            }).send();
             if (sent == null) {
+                if (changed.get()) markFailed(claim);
                 return;
             }
         } catch (TelegramException e) {
+            if (guard.restricted() && e.getCode() <= 0) {
+                log.warn("Модерация: отправка не подтверждена, требуется ручная проверка.");
+                return;
+            }
             fail(claim, e);
             return;
         } catch (RuntimeException e) {
+            if (guard.restricted()) {
+                log.warn("Модерация: результат отправки неизвестен, требуется ручная проверка.");
+                return;
+            }
             log.error("Модерация: заявка {} не отправлена", claim.assignmentId(), e);
             markFailed(claim);
             return;
@@ -324,6 +367,10 @@ public class ModerationQueue {
         try {
             stillActive = tx.execute(status -> assignments.findById(claim.assignmentId()).map(assignment -> {
                 if (!assignment.active() || assignments.deliveryCancelled(claim.assignmentId(), claim.chatId())) {
+                    return false;
+                }
+                if (staleProof(claim)) {
+                    assignment.close(Status.CANCELLED, Instant.now());
                     return false;
                 }
                 sent.store(assignment);
@@ -340,7 +387,8 @@ public class ModerationQueue {
 
     /** 403 — менеджер заблокировал бота: снимаем заявку и ставим его на паузу, ролик уйдёт другим */
     private void fail(Claim claim, TelegramException e) {
-        log.warn("Модерация: заявка {} не доставлена в чат {}: {}", claim.assignmentId(), claim.chatId(), e.getMessage());
+        if (guard.restricted()) log.warn("Модерация: Telegram отклонил доставку (код {}).", e.getCode());
+        else log.warn("Модерация: заявка {} не доставлена в чат {}: {}", claim.assignmentId(), claim.chatId(), e.getMessage());
         tx.executeWithoutResult(status -> assignments.findById(claim.assignmentId()).ifPresent(assignment -> {
             if (assignment.active()) {
                 assignment.close(Status.FAILED, Instant.now());
@@ -354,7 +402,11 @@ public class ModerationQueue {
     // ───────────────────────── решения менеджера ─────────────────────────
 
     /** Итог нажатия: текст всплывашки в Telegram */
-    public record Outcome(boolean done, String toast) {
+    public record Outcome(boolean done, String toast, boolean refreshReduction) {
+        public Outcome(boolean done, String toast) {
+            this(done, toast, false);
+        }
+
         static Outcome fail(String toast) {
             return new Outcome(false, toast);
         }
@@ -404,22 +456,44 @@ public class ModerationQueue {
                 .filter(a -> a.getReductionReplyId() == null || a.getReductionReplyId() < replyId)
                 .flatMap(a -> {
                     if (a.isTrial()) {
-                        return Optional.of(draft(a, replyId, percent, reason, a.getTrial().payoutKopecks(), false));
+                        return Optional.of(draft(a, replyId, percent, reason,
+                                new CampaignAccrualService.Approval(a.getTrial().payoutKopecks(), 0L), false, false));
                     }
                     return Optional.ofNullable(a.getApplicationId()).flatMap(applications::getById)
                             .filter(app -> app.getStatus() == ApplicationStatus.PENDING)
-                            .map(app -> draft(a, replyId, percent, reason, accrual.previewApproval(app),
-                                    app.submittedBySnapshot() && app.reservedRate() > app.creditableRate()));
+                            .map(app -> draft(a, replyId, percent, reason, accrual.previewBreakdown(app),
+                                    app.submittedBySnapshot() && app.reservedRate() > app.creditableRate(),
+                                    app.isBrandSubmission()));
                 }));
     }
 
     private Reduction draft(ModerationAssignment assignment, long replyId, int percent, String reason,
-                             long amount, boolean bonuses) {
+                             CampaignAccrualService.Approval preview, boolean bonuses, boolean brand) {
+        assignment.setReductionWorkId(brand ? assignment.getApplicationId() : null);
+        assignment.setReductionVideoAmount(brand ? preview.video() : null);
+        assignment.setReductionSeriesAmount(brand ? preview.seriesBonus() : null);
         assignment.setReductionReplyId(replyId);
         assignment.setPayoutReductionPercent(percent);
         assignment.setReason(reason.strip());
         return new Reduction(assignment.getId(), assignment.getApplicationPublicId(), replyId, percent,
-                assignment.getReason(), amount, PayoutCalculator.afterReduction(amount, percent), bonuses);
+                assignment.getReason(), preview.total(),
+                Math.addExact(PayoutCalculator.afterReduction(preview.video(), percent), preview.seriesBonus()), bonuses);
+    }
+
+    /** Предыдущая карточка стала недействительной. Привязываем новый расчёт к
+     * сообщению с предыдущей карточкой, чей номер новее исходного ответа. */
+    public Optional<Reduction> refreshReduction(long assignmentId, long telegramId, long previous, long messageId) {
+        if (messageId <= previous) return Optional.empty();
+        return tx.execute(status -> {
+            var assignment = ownActive(assignmentId, telegramId);
+            if (assignment == null || assignment.isTrial() || !Objects.equals(assignment.getChatId(), telegramId)
+                    || !Objects.equals(assignment.getReductionReplyId(), previous)
+                    || assignment.getPayoutReductionPercent() == null) return Optional.empty();
+            return applications.getById(assignment.getApplicationId())
+                    .filter(app -> app.isBrandSubmission() && app.getStatus() == ApplicationStatus.PENDING)
+                    .map(app -> draft(assignment, messageId, assignment.getPayoutReductionPercent(), assignment.getReason(),
+                            accrual.previewBreakdown(app), false, true));
+        });
     }
 
     public boolean cancelReduction(long assignmentId, long telegramId, long replyId) {
@@ -517,7 +591,10 @@ public class ModerationQueue {
                 }
                 if (!assignment.isTrial()) {
                     if (percent != null) {
-                        applicationService.approveWithReduction(assignment.getApplicationId(), percent, explanation, moderator);
+                        var expected = new ApplicationService.ReductionTerms(assignment.getReductionWorkId(),
+                                assignment.getReductionVideoAmount(), assignment.getReductionSeriesAmount());
+                        applicationService.approveWithReduction(assignment.getApplicationId(), percent, explanation, moderator,
+                                expected);
                     } else {
                         applicationService.moderateByManager(assignment.getApplicationId(),
                                 new ApplicationStatusUpdateRequestDTO(decision, reason), moderator);
@@ -537,6 +614,8 @@ public class ModerationQueue {
         } catch (OptimisticLockingFailureException e) {
             kick();
             return Outcome.fail("Заявка изменилась. Проверьте последнее сообщение");
+        } catch (ApplicationService.ChangedReduction e) {
+            return new Outcome(false, e.getReason(), true);
         } catch (ResponseStatusException e) {
             // ролик решили на сайте или отозвали между показом и нажатием
             kick();
@@ -614,6 +693,12 @@ public class ModerationQueue {
     }
 
     private void closeCard(long chatId, Sent sent, ModerationCard.Data card, String verdict) {
+        // An older delivery does not pin the proof version. Never reattach a cached recording to a verdict.
+        if (card.brand() && sent.media().hasRecording()) {
+            if (!client().deleteMessage(chatId, sent.messageId())) client().editMarkup(chatId, sent.messageId(), null);
+            safeSend(chatId, ModerationCard.closed(card, ModerationCard.Media.LINKS, verdict));
+            return;
+        }
         String text = ModerationCard.closed(card, sent.media(), verdict);
         long messageId = sent.messageId();
         switch (sent.media()) {

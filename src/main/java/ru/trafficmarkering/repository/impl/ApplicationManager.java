@@ -143,6 +143,33 @@ class ApplicationManager implements GetterApplication, SaverApplication, Applica
     }
 
     @Override
+    public boolean isBrandPost(String videoKey) {
+        try {
+            return videoKey != null && Boolean.TRUE.equals(entityManager.createNativeQuery(
+                    "SELECT EXISTS(SELECT 1 FROM brand_post WHERE video_key=:key)")
+                    .setParameter("key", videoKey).getSingleResult());
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
+    public Optional<String> brandOriginalKey(UUID taskId, UUID applicationId) {
+        try {
+            List<?> keys = entityManager.createNativeQuery("""
+                    SELECT v.delivery_key FROM brand_task t JOIN brand_delivery v
+                      ON v.id=t.video_id AND v.campaign_id=t.campaign_id
+                    WHERE t.id=:task AND t.application_id=:work AND t.status='SUBMITTED' AND v.delivery_key IS NOT NULL
+                    """).setParameter("task", taskId).setParameter("work", applicationId).getResultList();
+            return keys.stream().map(String.class::cast).findFirst();
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
     public Optional<Application> getInProgress(UUID campaignId, Long creatorId) {
         try {
             return applicationRepo.findByCampaignIdAndCreatorIdAndStatus(

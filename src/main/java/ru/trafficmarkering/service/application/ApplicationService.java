@@ -7,6 +7,8 @@ import ru.trafficmarkering.dto.application.ApplicationVideoRequestDTO;
 import ru.trafficmarkering.dto.application.ViewSnapshotDTO;
 import ru.trafficmarkering.dto.application.ViewsUpdateRequestDTO;
 
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.model.moderation.Moderator;
 
 import java.util.List;
@@ -53,6 +55,16 @@ public interface ApplicationService {
 
     /** Одобрить из бота со снижением выплаты, не меняя просмотры или ставку. */
     void approveWithReduction(UUID id, int percent, String reason, Moderator moderator);
+
+    record ReductionTerms(UUID workId, Long video, Long seriesBonus) {}
+
+    final class ChangedReduction extends ResponseStatusException {
+        public ChangedReduction() {
+            super(HttpStatus.CONFLICT, "Сумма изменилась. Подтвердите новый расчёт.");
+        }
+    }
+
+    void approveWithReduction(UUID id, int percent, String reason, Moderator moderator, ReductionTerms expected);
 
     /** Отозвать свой отклик или отказаться от работы; после решения заказчика отзывать уже поздно. */
     void delete(UUID id);

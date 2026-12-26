@@ -2,6 +2,7 @@ package ru.trafficmarkering.repository.impl;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import jakarta.persistence.Tuple;
 import lombok.AllArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.stereotype.Component;
@@ -14,7 +15,10 @@ import ru.trafficmarkering.repository.GetterCampaign;
 import ru.trafficmarkering.repository.SaverCampaign;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -32,6 +36,30 @@ class CampaignManager implements GetterCampaign, SaverCampaign, CampaignDeleter 
             return campaignRepo.findByIdWithCustomer(id);
         } catch (Exception e) {
             log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
+    public Map<UUID, String> materialFolders(UUID campaignId, Set<UUID> characterIds, boolean includeHidden) {
+        if (campaignId == null || characterIds == null || characterIds.isEmpty()) return Map.of();
+        try {
+            var rows = entityManager.createNativeQuery("""
+                    select id, name from brand_character
+                    where campaign_id = :campaign and id in (:ids) and (enabled or :includeHidden)
+                    """, Tuple.class)
+                    .setParameter("campaign", campaignId)
+                    .setParameter("ids", characterIds)
+                    .setParameter("includeHidden", includeHidden)
+                    .getResultList();
+            var names = new HashMap<UUID, String>();
+            for (Object row : rows) {
+                Tuple folder = (Tuple) row;
+                names.put(folder.get("id", UUID.class), folder.get("name", String.class));
+            }
+            return names;
+        } catch (RuntimeException e) {
+            log.error("Failed to load campaign material folders");
             throw new RuntimeException("Database exception", e);
         }
     }

@@ -108,4 +108,29 @@ class StudioNotifierTest {
         progress.paused();
         verify(client).tryEditMessage(eq(555L), eq(42L), contains("продолжится сама"));
     }
+    @Test
+    void testProfileBlocksSavedStudioJobsBeforeStorageAndNeverFallsBackOnTimeout() {
+        var env = new org.springframework.mock.env.MockEnvironment().withProperty("offer.delivery.test-chats","555");
+        env.setActiveProfiles("offer-test");
+        var guard = new ru.trafficmarkering.service.delivery.DeliveryGuard(env);
+        org.springframework.test.util.ReflectionTestUtils.setField(notifier,"guard",guard);
+        when(client.enabled()).thenReturn(true);
+        StudioJob job = webJob();
+        var profile = new StudioProfile();
+        profile.setTelegramId(556L);
+        when(profiles.findById(7L)).thenReturn(Optional.of(profile));
+        assertThat(notifier.started(job)).isNull();
+        notifier.finished(job,null);
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->notifier.sendExisting(job,556L))
+                .isInstanceOf(ru.trafficmarkering.service.delivery.DeliveryGuard.Blocked.class);
+        org.mockito.Mockito.verifyNoInteractions(fileStorage,studio);
+        profile.setTelegramId(555L);
+        when(studio.settingsOf(any())).thenReturn(new StudioSettings());
+        when(fileStorage.presignedUrl(anyString(),anyString(),anyBoolean())).thenReturn("https://example.test/synthetic");
+        when(client.sendVideo(eq(555L),any(),anyString(),anyString(),any(),any()))
+                .thenThrow(new TelegramClient.TelegramException(0,"timeout"));
+        notifier.finished(job,java.nio.file.Path.of("fixture.mp4"));
+        verify(client).sendVideo(eq(555L),any(),anyString(),anyString(),any(),any());
+        verify(client,never()).sendMessage(anyLong(),anyString(),any(),any());
+    }
 }

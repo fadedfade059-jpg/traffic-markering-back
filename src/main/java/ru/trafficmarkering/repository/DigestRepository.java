@@ -13,6 +13,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.Set;
 
 /** Все переходы состояния атомарны. Во время сетевого вызова Telegram транзакции нет. */
 @Repository
@@ -183,6 +184,30 @@ public class DigestRepository {
                 .param("id", id).param("day", day).param("cutoff", Timestamp.from(cutoff))
                 .param("now", Timestamp.from(now)).param("retry", Timestamp.from(now.plus(5, ChronoUnit.MINUTES)))
                 .query(Long.class).optional();
+    }
+
+    // In test mode recheck the allowlist in the same statement that claims the recipient.
+    public List<UUID> dueForChats(LocalDate day, Instant cutoff, Instant now, Set<Long> chats) {
+        if (chats.isEmpty()) return List.of();
+        return jdbc.sql("select id from moderation_digest d where d.telegram_id in (:chats) and " + DUE)
+                .param("chats", chats).param("day", day).param("cutoff", Timestamp.from(cutoff))
+                .param("now", Timestamp.from(now)).query(UUID.class).list();
+    }
+
+    public Optional<Long> claimForChats(UUID id, LocalDate day, Instant cutoff, Instant now, Set<Long> chats) {
+        if (chats.isEmpty()) return Optional.empty();
+        return jdbc.sql("""
+                update moderation_digest d set attempts = case when report_day = :day then attempts + 1 else 1 end,
+                    report_day = :day, retry_at = 'infinity'
+                where id = :id and telegram_id in (:chats) and
+                """ + DUE + " returning telegram_id")
+                .param("id", id).param("chats", chats).param("day", day).param("cutoff", Timestamp.from(cutoff))
+                .param("now", Timestamp.from(now)).query(Long.class).optional();
+    }
+
+    public void retryRefused(UUID id, LocalDate day, Instant now) {
+        jdbc.sql("update moderation_digest set retry_at = ? where id = ? and report_day = ? and retry_at = 'infinity'")
+                .params(Timestamp.from(now.plus(5, ChronoUnit.MINUTES)), id, day).update();
     }
 
     public void sent(UUID id, LocalDate day) {

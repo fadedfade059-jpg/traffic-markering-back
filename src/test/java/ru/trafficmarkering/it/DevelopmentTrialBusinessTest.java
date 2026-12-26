@@ -10,7 +10,6 @@ import ru.trafficmarkering.service.moderation.ModerationVideoFetcher;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
 
 import java.util.Map;
-import java.util.concurrent.ThreadLocalRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -24,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @TestPropertySource(properties = {
         "RAILWAY_ENVIRONMENT_NAME=development",
+        "offer.delivery.test-chats=690005001",
         "TOPGIFT_CAMPAIGN_IDS=35cf980e-5976-4617-948e-ed859bb63163",
         "TOPGIFT_BRIDGE_KEY=" + TopgiftRegistryBusinessTest.KEY
 })
@@ -57,12 +57,16 @@ class DevelopmentTrialBusinessTest extends BusinessTest {
     void adminCanChooseRecipientAndManageOnlyOwnTrials() {
         String admin = staff(Role.ADMIN);
         String other = staff(Role.ADMIN);
-        long chat = ThreadLocalRandom.current().nextLong(1_000_000L, 1_000_000_000L);
+        long chat = 690005001L;
         String username = "dev_" + chat;
         jdbc.update("""
                 insert into moderator (username, telegram_id, chat_id, enabled, paused)
                 values (?, ?, ?, true, true), (?, null, null, true, false), (?, null, null, false, false)
                 """, username, chat, chat, username + "_new", username + "_off");
+        jdbc.update("""
+                insert into moderator (username, telegram_id, chat_id, enabled, paused)
+                values (?, ?, ?, true, true)
+                """, username + "_deny", chat + 1, chat + 1);
         var client = mock(TelegramClient.class);
         when(telegram.enabled()).thenReturn(true);
         when(telegram.username()).thenReturn("trial_bot");
@@ -78,6 +82,11 @@ class DevelopmentTrialBusinessTest extends BusinessTest {
         assertThat(recipient.required("busy").asBoolean()).isFalse();
         assertThat(options.toString()).doesNotContain(username + "_new", username + "_off");
 
+        assertThat(options.toString()).doesNotContain(username + "_deny");
+        var denied = Map.of("videoUrl", "https://youtu.be/abcd1234", "moderatorUsername", username + "_deny", "views", 1000);
+        postAs(admin, denied, TESTS).andExpect(status().isForbidden());
+        assertThat(read(getAs(admin, TESTS))).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(client);
         var body = Map.of("videoUrl", "https://youtu.be/abcd1234", "moderatorUsername", username, "views", 1000);
         long id = read(postAs(admin, body, TESTS).andExpect(status().isCreated())).required("id").asLong();
         await().untilAsserted(() -> assertThat(read(getAs(admin, TESTS).andExpect(status().isOk()))

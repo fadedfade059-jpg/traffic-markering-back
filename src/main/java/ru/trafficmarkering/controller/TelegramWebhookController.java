@@ -1,6 +1,8 @@
 package ru.trafficmarkering.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import io.swagger.v3.oas.annotations.Hidden;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -22,6 +24,7 @@ import java.security.MessageDigest;
 @RestController
 @RequiredArgsConstructor
 public class TelegramWebhookController {
+    @Autowired private DeliveryGuard guard = DeliveryGuard.standard();
 
     private final StudioBotInfo botInfo;
     private final StudioBot bot;
@@ -36,6 +39,7 @@ public class TelegramWebhookController {
                 botInfo.webhookSecret().getBytes(StandardCharsets.UTF_8))) {
             return ResponseEntity.status(401).build();
         }
+        if (!guard.accepts(DeliveryGuard.Bot.STUDIO,update)) return ResponseEntity.ok().build();
         bot.accept(update);
         return ResponseEntity.ok().build();
     }

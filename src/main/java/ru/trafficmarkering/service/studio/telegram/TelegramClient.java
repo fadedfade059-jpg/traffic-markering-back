@@ -6,6 +6,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import ru.trafficmarkering.config.StudioProperties;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
+import ru.trafficmarkering.service.delivery.DeliveryGuard.Bot;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -34,9 +36,20 @@ public class TelegramClient {
     public static class TelegramException extends RuntimeException {
         private final int code;
 
+        private final Integer retryAfterSeconds;
+
         public TelegramException(int code, String description) {
+            this(code, description, null);
+        }
+
+        private TelegramException(int code, String description, Integer retryAfterSeconds) {
             super(description);
             this.code = code;
+            this.retryAfterSeconds = retryAfterSeconds;
+        }
+
+        public Integer getRetryAfterSeconds() {
+            return retryAfterSeconds;
         }
 
         public int getCode() {
@@ -46,28 +59,105 @@ public class TelegramClient {
 
     private final StudioProperties.Telegram config;
     private final ObjectMapper json;
-    private final HttpClient http = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build();
+    private final HttpClient http;
+    private final DeliveryGuard guard;
+    private final Bot bot;
+    private final String testBase;
+    private volatile boolean verified;
 
     @Autowired
-    public TelegramClient(StudioProperties properties, ObjectMapper json) {
-        this(properties.getTelegram(), json);
+    public TelegramClient(StudioProperties properties,ObjectMapper json,DeliveryGuard guard) {
+        this(properties.getTelegram(),json,guard,Bot.STUDIO);
     }
 
-    /** Клиент другого бота с тем же API (бот модерации) */
-    public TelegramClient(StudioProperties.Telegram config, ObjectMapper json) {
+    public TelegramClient(StudioProperties properties,ObjectMapper json) {
+        this(properties.getTelegram(),json);
+    }
+
+    public TelegramClient(StudioProperties.Telegram config,ObjectMapper json) {
+        this(config,json,DeliveryGuard.standard(),Bot.STUDIO);
+    }
+
+    public TelegramClient(StudioProperties.Telegram config,ObjectMapper json,DeliveryGuard guard,Bot bot) {
         this.config = config;
         this.json = json;
+        this.guard = guard;
+        this.bot = bot;
+        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
+                .followRedirects(guard.restricted() ? HttpClient.Redirect.NEVER : HttpClient.Redirect.NORMAL).build();
+        testBase = guard.restricted() && config.enabled() ? configuredBase() : null;
     }
 
     public boolean enabled() {
-        return config.enabled();
+        return config.enabled() && (!guard.restricted() || verified && pinned() && allowedBot());
+    }
+
+    private boolean allowedBot() {
+        return !guard.studioOnly() || bot == Bot.STUDIO && guard.studioWindowOpen();
+    }
+
+    private String configuredBase() {
+        return config.getApiUrl().replaceAll("/+$", "") + "/bot" + config.getBotToken();
+    }
+
+    private boolean pinned() {
+        return testBase != null && "https://api.telegram.org".equals(config.getApiUrl())
+                && testBase.equals(configuredBase());
+    }
+
+    boolean matchesBotId(long id) {
+        return id > 0 && pinned() && config.getBotToken().startsWith(id + ":");
     }
 
     private String base() {
-        return config.getApiUrl().replaceAll("/+$", "") + "/bot" + config.getBotToken();
+        if (!guard.restricted()) return configuredBase();
+        if (!pinned() || !allowedBot()) throw new DeliveryGuard.Blocked();
+        return testBase;
+    }
+
+    // Only the startup check can perform control-plane requests in test mode.
+    void verified(boolean value) { verified = value; }
+
+    JsonNode inspect(String method) {
+        if (!guard.restricted() || !(method.equals("getMe") || method.equals("getWebhookInfo")))
+            throw new DeliveryGuard.Blocked();
+        return request(method,Map.of(),Duration.ofSeconds(10));
+    }
+
+    void registerTestHook(String url,String secret) {
+        if (!guard.restricted() || guard.studioOnly() || !config.isRegisterWebhook() || !TestTelegramStartup.expectedUrl(bot).equals(url))
+            throw new DeliveryGuard.Blocked();
+        JsonNode result=request("setWebhook",Map.of("url",url,"secret_token",secret,
+                "allowed_updates",List.of("message","callback_query"),"max_connections",20),Duration.ofSeconds(15));
+        if (!result.isBoolean() || !result.booleanValue()) throw new DeliveryGuard.Blocked();
+    }
+
+    private void requireRecipient(Object value) {
+        if (!guard.restricted()) return;
+        if (!enabled() || !(value instanceof Long || value instanceof Integer)) throw new DeliveryGuard.Blocked();
+        long chat = ((Number)value).longValue();
+        if (bot == Bot.STUDIO) {
+            if (!guard.allowsStudioChat(chat)) throw new DeliveryGuard.Blocked();
+        } else {
+            guard.requireChat(chat);
+        }
+    }
+
+    private void check(String method,Map<String, ?> params) {
+        if (!guard.restricted()) return;
+        if (!enabled() || params==null || params.containsKey("business_connection_id")
+                || params.containsKey("inline_message_id") || params.containsKey("from_chat_id"))
+            throw new DeliveryGuard.Blocked();
+        switch (method) {
+            case "getMe" -> { }
+            case "getFile", "getStickerSet" -> {
+                if (guard.studioOnly() && !guard.studioActivated()) throw new DeliveryGuard.Blocked();
+            }
+            case "answerCallbackQuery" -> guard.requireCallback(bot,params.get("callback_query_id"));
+            case "sendMessage", "sendVideo", "sendRichMessage", "editMessageText", "editMessageCaption",
+                 "editMessageReplyMarkup", "deleteMessage" -> requireRecipient(params.get("chat_id"));
+            default -> throw new DeliveryGuard.Blocked();
+        }
     }
 
     /**
@@ -75,6 +165,7 @@ public class TelegramClient {
      * Повторный вызов безвреден: облако отвечает ошибкой, её игнорируем.
      */
     public void logOutFromCloud() {
+        if (guard.restricted()) throw new DeliveryGuard.Blocked();
         try {
             HttpRequest request = HttpRequest.newBuilder(URI.create("https://api.telegram.org/bot" + config.getBotToken() + "/logOut"))
                     .timeout(Duration.ofSeconds(20))
@@ -94,6 +185,12 @@ public class TelegramClient {
     }
 
     private JsonNode call(String method, Map<String, ?> params, Duration timeout) {
+        if (guard.restricted() && params!=null) params=new LinkedHashMap<>(params);
+        check(method,params);
+        return request(method,params,timeout);
+    }
+
+    private JsonNode request(String method, Map<String, ?> params, Duration timeout) {
         try {
             String body = json.writeValueAsString(params == null ? Map.of() : params);
             HttpRequest request = HttpRequest.newBuilder(URI.create(base() + "/" + method))
@@ -101,21 +198,37 @@ public class TelegramClient {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                     .build();
-            return unwrap(http.send(request, HttpResponse.BodyHandlers.ofByteArray()).body());
+            return unwrap(http.send(request, HttpResponse.BodyHandlers.ofByteArray()),method);
         } catch (IOException e) {
-            throw new TelegramException(0, "Telegram недоступен: " + e.getMessage());
+            throw new TelegramException(0, guard.restricted() ? "Telegram transport error" : "Telegram недоступен: " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new TelegramException(0, "interrupted");
         }
     }
 
-    private JsonNode unwrap(byte[] body) throws IOException {
-        JsonNode node = json.readTree(body);
-        if (!node.path("ok").asBoolean(false)) {
-            throw new TelegramException(node.path("error_code").asInt(0), node.path("description").asText("Bot API error"));
+    private JsonNode unwrap(HttpResponse<byte[]> response,String method) throws IOException {
+        JsonNode node = json.readTree(response.body());
+        JsonNode ok = node.path("ok");
+        if (!ok.isBoolean() || !ok.booleanValue()) {
+            // A malformed response is an unknown acknowledgement, even if it mentions 429.
+            JsonNode error = node.path("error_code");
+            int code = ok.isBoolean() && error.isIntegralNumber() && error.canConvertToInt() ? error.intValue() : 0;
+            JsonNode retry = node.path("parameters").path("retry_after");
+            Integer seconds = code == 429 && retry.isIntegralNumber() && retry.canConvertToInt() && retry.intValue() > 0
+                    ? retry.intValue() : null;
+            throw new TelegramException(code, guard.restricted() ? "Bot API error" :
+                    node.path("description").asText("Bot API error"), seconds);
         }
-        return node.path("result");
+        if (guard.restricted() && response.statusCode()!=200)
+            throw new TelegramException(0,"Unknown Telegram acknowledgement");
+        var result = node.path("result");
+        if (guard.restricted() && method.startsWith("send") &&
+                (!result.path("message_id").isIntegralNumber() || !result.path("message_id").canConvertToLong()
+                        || result.path("message_id").longValue()<=0)) {
+            throw new TelegramException(0,"Unknown Telegram acknowledgement");
+        }
+        return result;
     }
 
     // ───────── удобные обёртки ─────────
@@ -164,6 +277,7 @@ public class TelegramClient {
             callWithEmoji("editMessageText", params);
         } catch (TelegramException e) {
             // «message is not modified» — не ошибка; остальное шлём новым сообщением
+            if (guard.restricted()) throw e;
             if (!e.getMessage().contains("not modified")) {
                 sendMessage(chatId, html, replyMarkup, null);
             }
@@ -281,6 +395,8 @@ public class TelegramClient {
 
     /** Потоковая загрузка обоих файлов без размещения видео целиком в памяти. */
     private JsonNode uploadReview(Map<String, Object> params, RichVideo video, RichVideo stats) {
+        requireRecipient(params.get("chat_id"));
+        String method = "sendRichMessage";
         String boundary = "----offer" + UUID.randomUUID().toString().replace("-", "");
         try {
             ByteArrayOutputStream fields = new ByteArrayOutputStream();
@@ -297,9 +413,9 @@ public class TelegramClient {
                     .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                     .POST(HttpRequest.BodyPublishers.concat(parts.toArray(HttpRequest.BodyPublisher[]::new)))
                     .build();
-            return unwrap(http.send(request, HttpResponse.BodyHandlers.ofByteArray()).body());
+            return unwrap(http.send(request, HttpResponse.BodyHandlers.ofByteArray()),method);
         } catch (IOException e) {
-            throw new TelegramException(0, "sendRichMessage failed: " + e.getMessage());
+            throw new TelegramException(0, guard.restricted() ? "Telegram transport error" : "sendRichMessage failed: " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new TelegramException(0, "interrupted");
@@ -397,6 +513,8 @@ public class TelegramClient {
             throw new TelegramException(400, "no file path");
         }
         // --local: file_path — абсолютный путь на сервере Bot API, nginx того же сервиса отдаёт файл по нему
+        if (guard.restricted() && (!enabled() || path.startsWith("/") || path.contains("..")
+                || !path.matches("[A-Za-z0-9_./-]+"))) throw new DeliveryGuard.Blocked();
         URI uri = URI.create(config.getApiUrl().replaceAll("/+$", "")
                 + (path.startsWith("/") ? path : "/file/bot" + config.getBotToken() + "/" + path));
         try {
@@ -419,7 +537,7 @@ public class TelegramClient {
                 }
             }
         } catch (IOException e) {
-            throw new TelegramException(0, "download failed: " + e.getMessage());
+            throw new TelegramException(0, guard.restricted() ? "Telegram transport error" : "download failed: " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new TelegramException(0, "interrupted");
@@ -428,6 +546,9 @@ public class TelegramClient {
 
     /** sendVideo с загрузкой файла (multipart); возвращает отправленное сообщение */
     public JsonNode sendVideo(long chatId, Path file, String filename, String caption, Object replyMarkup, Long replyTo) {
+        requireRecipient(chatId);
+        String method = "sendVideo";
+        if (guard.restricted()) filename="studio.mp4";
         String boundary = "----offer" + UUID.randomUUID().toString().replace("-", "");
         try {
             ByteArrayOutputStream head = new ByteArrayOutputStream();
@@ -457,9 +578,9 @@ public class TelegramClient {
                     .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                     .POST(body)
                     .build();
-            return unwrap(http.send(request, HttpResponse.BodyHandlers.ofByteArray()).body());
+            return unwrap(http.send(request, HttpResponse.BodyHandlers.ofByteArray()),method);
         } catch (IOException e) {
-            throw new TelegramException(0, "sendVideo failed: " + e.getMessage());
+            throw new TelegramException(0, guard.restricted() ? "Telegram transport error" : "sendVideo failed: " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new TelegramException(0, "interrupted");

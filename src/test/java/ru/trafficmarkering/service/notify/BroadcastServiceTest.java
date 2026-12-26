@@ -5,6 +5,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.notify.BroadcastDTO;
 import ru.trafficmarkering.dto.notify.BroadcastPayload;
@@ -243,5 +246,48 @@ class BroadcastServiceTest {
 
         verify(broadcasts, never()).recipients(any());
         verify(broadcasts, never()).save(any());
+    }
+
+    @Test void persistedBroadcastOnlyEnqueuesExplicitlyAllowedRecipients() {
+        var env = new MockEnvironment().withProperty("offer.delivery.test-chats", "31")
+                .withProperty("offer.delivery.test-emails", "qa@example.test");
+        env.setActiveProfiles("offer-test");
+        ReflectionTestUtils.setField(service, "guard", new DeliveryGuard(env));
+        Broadcast broadcast = queued(BroadcastAudience.ALL, BroadcastChannel.ANY);
+        when(broadcasts.findById(5L)).thenReturn(Optional.of(broadcast));
+        when(broadcasts.recipients(any())).thenReturn(List.of(
+                recipient(1, "qa@example.test", 32L),
+                recipient(2, "other@example.test", null),
+                recipient(3, "tg:3", 31L),
+                recipient(4, "qa@example.test", null)));
+
+        service.expand(5L);
+        ArgumentCaptor<NotificationPayload> sent = ArgumentCaptor.forClass(NotificationPayload.class);
+        verify(tasks, times(2)).addTask(sent.capture());
+        assertThat(sent.getAllValues().getFirst().getChatId()).isEqualTo(31L);
+        assertThat(sent.getAllValues().getLast().getEmail()).isEqualTo("qa@example.test");
+        assertThat(broadcast.getTotal()).isEqualTo(4);
+        assertThat(broadcast.getFailed()).isEqualTo(2);
+        assertThat(broadcast.getSent()).isZero();
+        assertThat(broadcast.getStatus()).isEqualTo(BroadcastStatus.SENDING);
+    }
+
+    @Test void emptyTestListLeavesNoQueuedDeliveryAndNoFalseSuccessCount() {
+        var env = new MockEnvironment();
+        env.setActiveProfiles("offer-test");
+        ReflectionTestUtils.setField(service, "guard", new DeliveryGuard(env));
+        Broadcast broadcast = queued(BroadcastAudience.ALL, BroadcastChannel.ANY);
+        when(broadcasts.findById(5L)).thenReturn(Optional.of(broadcast));
+        when(broadcasts.recipients(any())).thenReturn(List.of(
+                recipient(1, "tg:1", 31L), recipient(2, "qa@example.test", null)));
+        service.expand(5L);
+        assertThat(broadcast.getFailed()).isEqualTo(2);
+        assertThat(broadcast.getSent()).isZero();
+        assertThat(broadcast.getFinishedAt()).isNotNull();
+        assertThatThrownBy(() -> service.create(new BroadcastRequestDTO(BroadcastAudience.ALL,
+                BroadcastChannel.EMAIL, "t", "x", null, null, true)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        verify(tasks, never()).addTask(any());
     }
 }

@@ -1,5 +1,8 @@
 package ru.trafficmarkering.service.moderation;
 
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -13,6 +16,9 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.brand.BrandBilling;
+import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
+import ru.trafficmarkering.model.application.ViewSource;
 import ru.trafficmarkering.config.ModerationProperties;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
 import ru.trafficmarkering.model.User;
@@ -77,6 +83,8 @@ class ModerationQueueTest {
     private final GetterApplication applications = mock(GetterApplication.class);
     private final ApplicationService applicationService = mock(ApplicationService.class);
     private final FileStorage fileStorage = mock(FileStorage.class);
+    private final CampaignAccrualService accrual = mock(CampaignAccrualService.class);
+    private final BrandBilling billing = mock(BrandBilling.class);
     private ModerationQueue queue;
 
     /** Транзакция без базы: колбэк просто выполняется */
@@ -93,7 +101,7 @@ class ModerationQueueTest {
         // фоновый kick() ничего не раздаёт, пока тест сам не включит бота
         when(telegram.enabled()).thenReturn(false);
         queue = new ModerationQueue(properties, telegram, fetcher, moderators, assignments, applications,
-                applicationService, mock(CampaignAccrualService.class), fileStorage, new DirectTx());
+                applicationService, accrual, fileStorage, new DirectTx(), billing);
     }
 
     @AfterEach
@@ -142,6 +150,61 @@ class ModerationQueueTest {
         when(telegram.enabled()).thenReturn(true);
         when(assignments.findByStatus(Status.ACTIVE)).thenReturn(List.of(active));
         when(assignments.findById(active.getId())).thenReturn(Optional.of(active));
+    }
+
+    private void restrictTo(String chats) {
+        var env = new MockEnvironment().withProperty("offer.delivery.test-chats", chats);
+        env.setActiveProfiles("offer-test");
+        ReflectionTestUtils.setField(queue, "guard", new DeliveryGuard(env));
+    }
+
+    @Test
+    void testScheduleSkipsUnapprovedModeratorsAndTheirStoredCardsBeforeClaim() {
+        when(telegram.enabled()).thenReturn(true);
+        restrictTo("");
+        queue.scheduled();
+        verifyNoInteractions(moderators, assignments, client);
+        restrictTo("100");
+        Moderator denied = moderator();
+        denied.setId(9L);
+        denied.setTelegramId(101L);
+        denied.setChatId(101L);
+        var blockedCard = assignment(denied, null);
+        blockedCard.setId(12L);
+        blockedCard.setChatId(101L);
+        var allowed = assignment(moderator(), null);
+        when(assignments.findByStatus(Status.ACTIVE)).thenReturn(List.of(blockedCard, allowed));
+        when(assignments.findById(12L)).thenReturn(Optional.of(blockedCard));
+        when(assignments.findById(11L)).thenReturn(Optional.of(allowed));
+        when(moderators.findByEnabledTrueOrderByUsername()).thenReturn(List.of(denied));
+        when(moderators.findById(9L)).thenReturn(Optional.of(denied));
+        queue.scheduled();
+        assertThat(queue.claim(9L, Instant.now())).isEmpty();
+        verify(assignments, never()).lockNextApplication(anyLong(), any());
+        assertThat(blockedCard.getStatus()).isEqualTo(Status.ACTIVE);
+        assertThat(allowed.getStatus()).isEqualTo(Status.CANCELLED);
+        verify(client).deleteMessage(CHAT, 42L);
+        verify(client).sendMessage(eq(CHAT), anyString(), any(), any());
+        verifyNoMoreInteractions(client);
+    }
+
+    @Test
+    void testUnknownDeliveryDoesNotBecomeSuccessOrAutomaticReassignment() {
+        restrictTo("100");
+        var id = UUID.randomUUID();
+        var pending = assignment(moderator(), id);
+        pending.setMessageId(null);
+        pending.setAssignedAt(Instant.now().minus(Duration.ofHours(1)));
+        onlyReview(pending);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+        when(client.sendMessage(eq(CHAT), anyString(), any(), isNull()))
+                .thenThrow(new TelegramException(0, "unknown"));
+        queue.send(claim(null));
+        queue.scheduled();
+        verify(client).sendMessage(eq(CHAT), anyString(), any(), isNull());
+        verifyNoMoreInteractions(client);
+        assertThat(pending.getStatus()).isEqualTo(Status.ACTIVE);
+        assertThat(pending.getMessageId()).isNull();
     }
 
     // ───────── диспетчер: висящие заявки ─────────
@@ -520,6 +583,88 @@ class ModerationQueueTest {
         assertThat(claim.fileId()).isEqualTo("FILE-1");
         assertThat(claim.offset()).isEqualTo(ZoneOffset.ofHours(3));
         assertThat(claim.platform()).isEqualTo(Platform.TIKTOK);
+    }
+
+    private ModerationQueue.Claim manualClaim(UUID id, BrandBilling.ModerationItem item) {
+        var app = application(id, ApplicationStatus.PENDING);
+        app.setBrandTaskId(UUID.randomUUID());
+        app.setVideoKey("TIKTOK:123456");
+        app.setStatsRecordingKey("legacy/mutable.mp4");
+        app.setBillingSnapshot(ApplicationViewSnapshot.builder().capturedAt(Instant.parse("2025-11-05T05:30:42Z"))
+                .source(ViewSource.MANUAL).views(1234L).build());
+        when(billing.moderationItem(id)).thenReturn(item);
+        when(moderators.findById(7L)).thenReturn(Optional.of(moderator()));
+        when(assignments.lockNextApplication(eq(7L), any(Instant.class))).thenReturn(Optional.of(id));
+        when(applications.getById(id)).thenReturn(Optional.of(app));
+        when(assignments.findFirstByApplicationIdAndVideoFileIdNotNullOrderByIdDesc(id))
+                .thenReturn(Optional.of(ModerationAssignment.builder().videoFileId("VIDEO").build()));
+        when(assignments.findFirstByApplicationIdAndStatsFileIdNotNullOrderByIdDesc(id))
+                .thenReturn(Optional.of(ModerationAssignment.builder().statsFileId("OLD-RECORDING").build()));
+        var waiting = assignment(moderator(), id);
+        waiting.setMessageId(null);
+        when(assignments.saveAndFlush(any())).thenReturn(waiting);
+        when(assignments.findById(11L)).thenReturn(Optional.of(waiting));
+        return queue.claim(7L, Instant.now()).orElseThrow();
+    }
+
+    @Test
+    void legacyUnverifiedOrUnversionedEvidenceNeverGetsSignedOrReused() {
+        var legacy = manualClaim(UUID.randomUUID(), new BrandBilling.ModerationItem(0, null, false,
+                "withdrawn", UUID.randomUUID(), true, "Нужны <секунды>"));
+        assertThat(legacy.statsUrl()).isNull();
+        assertThat(legacy.statsFileId()).isNull();
+        assertThat(legacy.card().statsRecordingKey()).isNull();
+        assertThat(ModerationCard.text(legacy.card(),Instant.now(),ZoneOffset.UTC,ModerationCard.Media.LINKS,"https://example.test/untrusted"))
+                .contains("Дождитесь архива","Нужны &lt;секунды&gt;","05:30:42","TIKTOK:123456")
+                .doesNotContain("untrusted","withdrawn","legacy/mutable");
+        var unversioned = manualClaim(UUID.randomUUID(), new BrandBilling.ModerationItem(0, null, false,
+                "unversioned", null, false, null));
+        assertThat(unversioned.statsUrl()).isNull();
+        assertThat(manualClaim(UUID.randomUUID(),null).statsUrl()).isNull();
+        verifyNoInteractions(fileStorage);
+        verify(assignments, never()).findFirstByApplicationIdAndStatsFileIdNotNullOrderByIdDesc(any());
+    }
+
+    @Test
+    void onlyCurrentImmutableEvidenceIsSignedAndReplacementDuringDownloadStopsDelivery() {
+        var app = UUID.randomUUID();
+        var version = UUID.randomUUID();
+        var item = new BrandBilling.ModerationItem(0, null, false, "frozen", version, false, null);
+        when(fileStorage.presignedUrl("frozen")).thenReturn("https://example.test/current");
+        var claim = manualClaim(app,item);
+        assertThat(claim.statsFileId()).isNull();
+        assertThat(claim.statsUrl()).isEqualTo("https://example.test/current");
+        assertThat(claim.card().proof().proofVersion()).isEqualTo(version);
+        verify(fileStorage).presignedUrl("frozen");
+        verify(fileStorage, never()).presignedUrl("legacy/mutable.mp4");
+        var temp = Path.of("recording.mp4");
+        when(fetcher.download(eq(claim.statsUrl()),anyString())).thenAnswer(ignore -> {
+            when(billing.moderationItem(app)).thenReturn(new BrandBilling.ModerationItem(0, null, false,
+                    "frozen2",UUID.randomUUID(),false,null));
+            return Optional.of(temp);
+        });
+        queue.send(claim);
+        verify(fetcher).cleanup(temp);
+        verifyNoInteractions(client);
+        assertThat(assignments.findById(11L).orElseThrow().getStatus()).isEqualTo(Status.FAILED);
+    }
+
+    @Test
+    void closingOldBrandCardDoesNotReattachCachedEvidence() {
+        var id = UUID.randomUUID();
+        var active = assignment(moderator(),id);
+        active.setVideoFileId("video");
+        active.setStatsMessageId(active.getMessageId());
+        active.setStatsFileId("old");
+        onlyReview(active);
+        var app = application(id,ApplicationStatus.APPROVED);
+        app.setBrandTaskId(UUID.randomUUID());
+        when(applications.getById(id)).thenReturn(Optional.of(app));
+        when(client.deleteMessage(CHAT,42L)).thenReturn(true);
+        queue.tick();
+        verify(client).deleteMessage(CHAT,42L);
+        verify(client,never()).editReview(anyLong(),anyLong(),any(),any(),anyString());
+        verifyNoInteractions(fileStorage);
     }
 
     @Test
@@ -1184,7 +1329,10 @@ class ModerationQueueTest {
         assertThat(queue.resetInput(11L, TG)).isTrue();
         assertThat(queue.rejectReply(11L, TG, 51L, "Отменённая причина").done()).isFalse();
         assertThat(queue.beginReduction(11L, TG, 53L)).isTrue();
-        assertThat(queue.previewReduction(TG, 53L, 55L, 20, "Новый ответ")).isPresent();
+        when(accrual.previewBreakdown(any(Application.class))).thenReturn(new CampaignAccrualService.Approval(1000L, 500L));
+        var preview = queue.previewReduction(TG, 53L, 55L, 20, "Новый ответ").orElseThrow();
+        assertThat(preview.original()).isEqualTo(1500L);
+        assertThat(preview.reduced()).isEqualTo(1300L);
         assertThat(queue.previewReduction(TG, 53L, 54L, 10, "Старый ответ")).isEmpty();
         assertThat(active.getReason()).isEqualTo("Новый ответ");
         assertThat(queue.beginRejection(11L, TG, 51L)).isFalse();

@@ -1,6 +1,8 @@
 package ru.trafficmarkering.service.studio.telegram;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -23,6 +25,7 @@ import java.util.Map;
 @Slf4j
 @Component
 public class StudioBotInfo {
+    @Autowired private DeliveryGuard guard = DeliveryGuard.standard();
 
     public static final String WEBHOOK_PATH = "/api/telegram/webhook";
 
@@ -43,7 +46,7 @@ public class StudioBotInfo {
     }
 
     public boolean enabled() {
-        return config.enabled();
+        return guard.restricted() ? client.enabled() : config.enabled();
     }
 
     /** Для ссылок в отчёте используем только известное имя, не вызывая Telegram при чтении статистики. */
@@ -81,6 +84,10 @@ public class StudioBotInfo {
         }
     }
 
+    boolean hasDevelopmentSite() {
+        return "https://offernow.up.railway.app".equals(siteUrl);
+    }
+
     public String webhookUrl() {
         String base = config.getWebhookBaseUrl();
         if (base == null || base.isBlank()) {
@@ -92,6 +99,7 @@ public class StudioBotInfo {
     @Async
     @EventListener(ApplicationReadyEvent.class)
     public void register() {
+        if (guard.restricted()) return; // coordinated by TestTelegramStartup
         if (!enabled() || !config.isRegisterWebhook()) {
             log.info("Видео-студия: Telegram-бот выключен (нет STUDIO_TELEGRAM_BOT_TOKEN)");
             return;
@@ -113,6 +121,7 @@ public class StudioBotInfo {
             client.call("setMyCommands", Map.of("commands", List.of(
                     Map.of("command", "start", "description", "Начать"),
                     Map.of("command", "login", "description", "Войти на сайт или создать аккаунт"),
+                    Map.of("command", "brands", "description", "Бренд-аккаунты · готовый контент"),
                     Map.of("command", "jobs", "description", "Очередь и прогресс"),
                     Map.of("command", "latest", "description", "Последний готовый ролик"),
                     Map.of("command", "history", "description", "История роликов"),

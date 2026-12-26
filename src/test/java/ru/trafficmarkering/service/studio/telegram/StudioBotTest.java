@@ -1,5 +1,8 @@
 package ru.trafficmarkering.service.studio.telegram;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,7 +13,11 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.slf4j.LoggerFactory;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
 import ru.trafficmarkering.config.StudioProperties;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.studio.StudioChatDraft;
@@ -62,9 +69,40 @@ class StudioBotTest {
     @BeforeEach
     void setUp() {
         bot = new StudioBot(client, studio, notifier, storage, profiles, drafts, jobs, users, new StudioProperties(),
-                "https://dev.getoffer.now", new TelegramAuthBot(client, authService), traffic);
+                "https://dev.getoffer.now", new TelegramAuthBot(client, authService), traffic,
+                org.mockito.Mockito.mock(ru.trafficmarkering.brand.bot.BrandBot.class));
         when(users.findById(7L)).thenReturn(Optional.of(user));
         when(drafts.save(any())).thenAnswer(inv -> inv.getArgument(0));
+    }
+
+    @Test
+    void restrictedBotErrorsDoNotLogChatIdsPrivateMessagesOrStackTraces() throws Exception {
+        var guard = new DeliveryGuard(new MockEnvironment().withProperty("offer.delivery.studio-only", "true"));
+        ReflectionTestUtils.setField(bot, "guard", guard);
+        var loginBot = new TelegramAuthBot(client, authService);
+        ReflectionTestUtils.setField(loginBot, "guard", guard);
+        when(client.sendMessage(eq(555L), any(), any(), isNull()))
+                .thenThrow(new TelegramClient.TelegramException(0, "private-response"));
+        when(authService.openFromBot(any(), isNull())).thenThrow(new IllegalStateException("private-error"));
+        var logger = (Logger) LoggerFactory.getLogger(StudioBot.class);
+        var loginLogger = (Logger) LoggerFactory.getLogger(TelegramAuthBot.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        loginLogger.addAppender(events);
+        try {
+            bot.handle(message("\"text\":\"/id\""));
+            bot.handle(message("\"text\":\"/login\""));
+            loginBot.askSourceConsent(555L, java.util.UUID.randomUUID());
+            assertThat(events.list).hasSize(3).allSatisfy(event -> {
+                assertThat(event.getFormattedMessage()).doesNotContain("555", "private-response", "private-error");
+                assertThat(event.getThrowableProxy()).isNull();
+            });
+        } finally {
+            logger.detachAppender(events);
+            loginLogger.detachAppender(events);
+            events.stop();
+        }
     }
 
     private JsonNode message(String extra) throws Exception {

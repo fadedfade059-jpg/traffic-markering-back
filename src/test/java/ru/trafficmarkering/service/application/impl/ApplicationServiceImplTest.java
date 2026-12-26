@@ -94,11 +94,23 @@ class ApplicationServiceImplTest {
             new VideoValidationChain(getterApplication, getterSocialAccount, shortLinkResolver, scrapeCreatorsApi,
                     new SocialIntegration(false)),
             notifications, new PlacementDtos(mock(ru.trafficmarkering.service.storage.FileStorage.class)),
-            viewsSyncService, topgiftRegistry, new FraudProperties());
+            viewsSyncService, topgiftRegistry, new FraudProperties(), mock(ru.trafficmarkering.brand.BrandBilling.class));
 
     {
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.NEW);
         when(viewsSyncService.captureNow(any())).thenReturn(captured(5_000L));
+    }
+
+    @Test
+    void cannotCreateOrdinaryDraftForBrandCampaign() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setBrandAccounts(true);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
+        ApplicationCreateRequestDTO request = new ApplicationCreateRequestDTO();
+        request.setCampaignId(campaign.getId());
+        org.junit.jupiter.api.Assertions.assertThrows(ResponseStatusException.class, () -> service.apply(request));
+        org.mockito.Mockito.verifyNoInteractions(saverApplication);
     }
 
     @Test

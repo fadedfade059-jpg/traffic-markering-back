@@ -93,6 +93,10 @@ class FraudAdminServiceImpl implements FraudAdminService {
     public FraudApplicationDTO review(UUID id, FraudReviewRequestDTO request) {
         User admin = currentUserService.require(Role.ADMIN);
         Application application = requireApplication(id);
+        if (application.isBrandSubmission() && (admin.getId().equals(application.getCreator().getId())
+                || admin.getId().equals(application.getCampaign().getCustomer().getId()))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Нельзя проверять свою работу");
+        }
         boolean accruedBefore = application.isAccruable();
         String comment = request.getComment() == null || request.getComment().isBlank()
                 ? null : request.getComment().trim();

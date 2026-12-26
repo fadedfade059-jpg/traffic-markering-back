@@ -1,6 +1,7 @@
 package ru.trafficmarkering.service.studio.telegram;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
@@ -29,6 +30,9 @@ import static ru.trafficmarkering.service.studio.telegram.TelegramClient.urlButt
 @Slf4j
 @Component
 public class StudioNotifier {
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeliveryGuard guard = DeliveryGuard.standard();
+
 
     private final TelegramClient client;
     private final StudioProperties properties;
@@ -121,8 +125,9 @@ public class StudioNotifier {
             return null;
         }
         Progress earlier = progressOf(job);
-        if (earlier != null && client.tryEditMessage(chatId, earlier.messageId(), progressText(job.getFilename(), 0))) {
-            return earlier;
+        if (earlier != null) {
+            if (client.tryEditMessage(chatId, earlier.messageId(), progressText(job.getFilename(), 0))) return earlier;
+            if (guard.restricted()) return null;
         }
         try {
             JsonNode sent = client.sendMessage(chatId, progressText(job.getFilename(), 0), null, job.getTelegramReplyTo());
@@ -169,7 +174,8 @@ public class StudioNotifier {
 
     /** Чат, откуда пришла задача, а для задач с сайта — привязанный Telegram владельца */
     private Long chatOf(StudioJob job) {
-        return job.getTelegramChatId() != null ? job.getTelegramChatId() : linkedChat(job.getUserId());
+        Long chat = job.getTelegramChatId() != null ? job.getTelegramChatId() : linkedChat(job.getUserId());
+        return chat != null && guard.allowsChat(chat) ? chat : null;
     }
 
     private Long linkedChat(Long userId) {
@@ -178,6 +184,7 @@ public class StudioNotifier {
 
     /** Готовый ролик в чат по кнопке на сайте или в боте; квоту не тратит */
     public void sendExisting(StudioJob job, long chatId) {
+        guard.requireChat(chatId);
         if (!client.enabled()) {
             throw new StudioException("Telegram-бот не подключён.");
         }
@@ -218,6 +225,7 @@ public class StudioNotifier {
                 client.sendVideo(chatId, file, name, caption, markup, replyTo);
                 return;
             } catch (TelegramClient.TelegramException e) {
+                if (guard.restricted() && e.getCode() != 400 && e.getCode() != 413) throw e;
                 log.info("Видео-студия: Telegram не принял файл {}: {}", job.getId(), e.getMessage());
             }
         }

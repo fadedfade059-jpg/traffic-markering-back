@@ -1,5 +1,16 @@
 package ru.trafficmarkering.service.moderation;
 
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
+import ru.trafficmarkering.dto.admin.ReferralAnalyticsDTO;
+import ru.trafficmarkering.dto.admin.VideoAnalyticsDTO;
+import ru.trafficmarkering.repository.DigestRepository;
+import ru.trafficmarkering.repository.SeriesStep;
+import ru.trafficmarkering.service.admin.ReferralAnalytics;
+import ru.trafficmarkering.service.admin.TrafficLinkService;
+import ru.trafficmarkering.service.admin.VideoAnalyticsService;
+import java.util.List;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
@@ -203,6 +214,102 @@ class PayoutAlertsTest {
         verifyNoMoreInteractions(client);
         other.dispatch(at(144 * 3600 + 180));
         verify(client).sendMessage(eq(101L), contains("суток"), any(), isNull());
+    }
+
+    private static <T> T restricted(T sender, String chats) {
+        var env = new MockEnvironment().withProperty("offer.delivery.test-chats", chats);
+        env.setActiveProfiles("offer-test");
+        ReflectionTestUtils.setField(sender, "guard", new DeliveryGuard(env));
+        return sender;
+    }
+
+    @Test
+    void testProfileFiltersStoredPayoutsBeforeClaimAndKeepsUnknownAckAcrossRestart() {
+        user("SUPER_ADMIN", 103, true);
+        restricted(alerts, "").dispatch(at(0));
+        assertThat(db.queryForObject("select count(*) from payout_alert", Integer.class)).isZero();
+        when(client.sendMessage(eq(103L), anyString(), any(), isNull()))
+                .thenThrow(new TelegramClient.TelegramException(0, "unknown"));
+        restricted(alerts, "103").dispatch(at(0));
+        restricted(new PayoutAlerts(JdbcClient.create(db), bot), "103").dispatch(at(3600));
+        verify(client).sendMessage(eq(103L), contains("ABC12345"), any(), isNull());
+        verifyNoMoreInteractions(client);
+        assertThat(db.queryForList("select telegram_id from payout_alert", Long.class)).containsExactly(103L);
+        assertThat(db.queryForObject("""
+                select lease is not null and retry_at = 'infinity' and attempts = 1 from payout_alert
+                """, Boolean.class)).isTrue();
+    }
+
+    @Test
+    void testProfileExplicitRefusalCanBeRetriedForApprovedChat() {
+        user("SUPER_ADMIN", 103, true);
+        when(client.sendMessage(eq(101L), anyString(), any(), isNull()))
+                .thenThrow(new TelegramClient.TelegramException(429, "refused")).thenReturn(null);
+        restricted(alerts, "101").dispatch(at(0));
+        alerts.dispatch(at(59));
+        alerts.dispatch(at(60));
+        verify(client, times(2)).sendMessage(eq(101L), anyString(), any(), isNull());
+        verifyNoMoreInteractions(client);
+        assertThat(db.queryForObject("select lease is null and retry_at is null and attempts = 2 from payout_alert",
+                Boolean.class)).isTrue();
+    }
+
+    @Test
+    void testTrialPayoutLeavesOtherRecipientsUntouchedAndUncertainDeliveryUnacknowledged() {
+        long admin = user("ADMIN", 103, true);
+        db.update("""
+                insert into payout_trial(public_id, tester_id, network, amount, commission, fee)
+                values ('TEST1', ?, 'TON', 15000, 1000, 500), ('TEST2', ?, 'TON', 15000, 1000, 500)
+                """, manager, admin);
+        when(client.sendMessage(eq(103L), anyString(), any(), isNull()))
+                .thenThrow(new TelegramClient.TelegramException(0, "unknown"));
+        restricted(new PayoutTrialAlerts(db, bot), "").dispatch();
+        restricted(new PayoutTrialAlerts(db, bot), "103").dispatch();
+        restricted(new PayoutTrialAlerts(db, bot), "103").dispatch();
+        verify(client).sendMessage(eq(103L), contains("TEST2"), any(), isNull());
+        verifyNoMoreInteractions(client);
+        assertThat(db.queryForObject("select notified = -1 and retry_at <= now() from payout_trial where tester_id = ?",
+                Boolean.class, manager)).isTrue();
+        assertThat(db.queryForObject("select notified = -1 and retry_at = 'infinity' from payout_trial where tester_id = ?",
+                Boolean.class, admin)).isTrue();
+    }
+
+    @Test
+    void testDigestCatchUpRechecksChatAndOnlyMarksConfirmedDelivery() {
+        long admin = user("ADMIN", 103, true);
+        long boss = user("SUPER_ADMIN", 104, true);
+        long other = user("ADMIN", 105, true);
+        db.update("""
+                insert into moderation_digest(user_id, id, telegram_id, recipient, confirmed_at)
+                values (?, gen_random_uuid(), 103, 'demo1', ?), (?, gen_random_uuid(), 104, 'demo2', ?),
+                       (?, gen_random_uuid(), 105, 'demo3', ?)
+                """, admin, Timestamp.from(CREATED), boss, Timestamp.from(CREATED), other, Timestamp.from(CREATED));
+        var subs = new DigestRepository(JdbcClient.create(db));
+        var analytics = mock(VideoAnalyticsService.class);
+        var traffic = mock(TrafficLinkService.class);
+        var refs = mock(ReferralAnalytics.class);
+        when(analytics.summary(any(), any(), any())).thenReturn(new VideoAnalyticsDTO(null, null, "Europe/Moscow",
+                SeriesStep.DAY, 0, 0, 0, 0, VideoAnalyticsDTO.VideoMetrics.ZERO, List.of(), List.of(), List.of()));
+        var counts = new ReferralAnalyticsDTO.Counts(0, 0, 0, 0, ReferralAnalyticsDTO.Money.of(0, 0));
+        when(refs.summary(any(), any())).thenReturn(new ReferralAnalyticsDTO(null, CREATED, counts,
+                List.of(), List.of(), List.of(), null));
+        var digest = new ModerationDigest(bot, subs, analytics, traffic, refs);
+        var now = Instant.parse("2026-03-27T10:00:00Z");
+        restricted(digest, "").dispatch(now);
+        verifyNoInteractions(analytics, client);
+        when(client.sendMessage(eq(105L), anyString(), any(), isNull()))
+                .thenThrow(new TelegramClient.TelegramException(0, "unknown"));
+        restricted(digest, "104,105").dispatch(now);
+        restricted(new ModerationDigest(bot, subs, analytics, traffic, refs), "104,105").dispatch(now.plusSeconds(600));
+        verify(client).sendMessage(eq(104L), anyString(), any(), isNull());
+        verify(client).sendMessage(eq(105L), anyString(), any(), isNull());
+        verifyNoMoreInteractions(client);
+        assertThat(db.queryForObject("select attempts=0 and report_day is null from moderation_digest where telegram_id=103",
+                Boolean.class)).isTrue();
+        assertThat(db.queryForObject("select attempts=1 and retry_at is null from moderation_digest where telegram_id=104",
+                Boolean.class)).isTrue();
+        assertThat(db.queryForObject("select attempts=1 and retry_at='infinity' from moderation_digest where telegram_id=105",
+                Boolean.class)).isTrue();
     }
 
     private static long user(String role, long chat, boolean linked) {

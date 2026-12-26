@@ -3,12 +3,14 @@ package ru.trafficmarkering.service.studio.telegram;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.brand.bot.BrandBot;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.repository.TrafficRegistrationStore;
@@ -16,6 +18,7 @@ import ru.trafficmarkering.service.auth.telegram.TelegramAuthService;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService.BotStep;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService.TgUser;
 import ru.trafficmarkering.service.auth.telegram.TelegramIdentity;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import ru.trafficmarkering.service.auth.telegram.TelegramLinkedEvent;
 
 import java.util.ArrayList;
@@ -37,6 +40,7 @@ import static ru.trafficmarkering.service.studio.telegram.TelegramClient.urlButt
 @Component
 @RequiredArgsConstructor
 public class TelegramAuthBot {
+    @Autowired private DeliveryGuard guard = DeliveryGuard.standard();
 
     static final String CALLBACK_PREFIX = "au:";
     static final String LOGIN_CALLBACK = "al";
@@ -163,6 +167,7 @@ public class TelegramAuthBot {
                 + (event.creator() ? "• пришлите сюда ролик — смонтирую видео."
                 : "• сюда будут приходить уведомления о новых роликах по вашим кампаниям."),
                 keyboard(List.of(List.of(appButton("📱 Открыть Offer", appUrl())),
+                        List.of(BrandBot.menuButton()),
                         List.of(button("🔐 Войти в браузере", LOGIN_CALLBACK)))));
     }
 
@@ -195,6 +200,7 @@ public class TelegramAuthBot {
                     + "«Открыть Offer» — кабинет прямо в Telegram, входить не нужно.\n"
                     + "«Войти в браузере» — одноразовая ссылка на 10 минут, никому её не пересылайте. Новая — по /login.",
                     keyboard(List.of(List.of(appButton("📱 Открыть Offer", appUrl())),
+                            List.of(BrandBot.menuButton()),
                             List.of(urlButton("🔐 Войти в браузере", step.url())))));
             case EMAIL_LINK -> send(chatId, messageId, "Откройте сайт и войдите по почте — Telegram привяжется "
                     + "к вашему аккаунту. Ссылка действует 30 минут.",
@@ -261,7 +267,8 @@ public class TelegramAuthBot {
                 client.sendMessage(chatId, html, markup, null);
             }
         } catch (TelegramClient.TelegramException e) {
-            log.warn("Вход через Telegram: сообщение в чат {} не отправлено: {}", chatId, e.getMessage());
+            if (guard.restricted()) log.warn("Вход через Telegram: доставка тестового сообщения не подтверждена");
+            else log.warn("Вход через Telegram: сообщение в чат {} не отправлено: {}", chatId, e.getMessage());
         }
     }
 }

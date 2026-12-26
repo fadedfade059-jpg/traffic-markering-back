@@ -72,7 +72,7 @@ class CampaignServiceImplTest {
     private final CampaignServiceImpl service = new CampaignServiceImpl(
             getterCampaign, getterCampaignTopic, saverCampaign, campaignDeleter, getterApplication,
             getterCustomerProfile, currentUserService, campaignAccrualService, applicationService, fileStorage, walletService,
-            campaignProperties, userRepository, userNotifier);
+            campaignProperties, userRepository, userNotifier, org.mockito.Mockito.mock(ru.trafficmarkering.brand.BrandBudget.class));
 
     private final User customer = User.builder().id(1L).username("brand@traffic.ru").name("Бренд").role(Role.CUSTOMER).build();
 

@@ -309,6 +309,10 @@ class EarningsServiceImpl implements EarningsService {
         Application work = getterApplication.getByIdForUpdate(id)
                 .filter(a -> campaignId.equals(a.getCampaign().getId()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Ролик не найден"));
+        if (work.isBrandSubmission()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Выдача рассчитана по зафиксированному замеру. Пересчёт по новым просмотрам недоступен.");
+        }
         User creator = work.getCreator();
         if (admin.getId().equals(creator.getId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
@@ -456,6 +460,14 @@ class EarningsServiceImpl implements EarningsService {
      * списала просмотры, платим по меньшему. Без замера старше окна не созрело ничего.
      */
     private long maturedUncredited(Application application, Campaign campaign, TrustLevel trust, Instant matureBefore) {
+        if (application.isBrandSubmission()) {
+            // Срок подачи отсчитывается от публикации, а холд — от одобрения.
+            // Включаем разовый бонус в ту же проводку, новых замеров не запрашиваем.
+            if (!application.isAccruable() || !application.submittedBySnapshot()) return 0L;
+            Instant approvedAt = application.getModeratedAt();
+            return approvedAt != null && (holdDays <= 0 || !approvedAt.isAfter(matureBefore))
+                    ? Math.max(0L, application.uncreditedKopecks()) : 0L;
+        }
         if (application.submittedBySnapshot()) {
             return maturedSnapshotUncredited(application, campaign, trust, matureBefore);
         }

@@ -373,6 +373,21 @@ class ModerationBotTest {
     }
 
     @Test
+    void changedBrandBonusSendsANewPreviewWithoutReusingTheOldConfirmation() {
+        var draft = new ModerationQueue.Reduction(5L, "ABC", MSG, 25, "Дефект", 1000L, 750L, false);
+        when(queue.confirmReduction(5L, TG, 41L))
+                .thenReturn(new ModerationQueue.Outcome(false, "Сумма изменилась", true));
+        when(queue.refreshReduction(5L, TG, 41L, MSG)).thenReturn(Optional.of(draft));
+        bot.handle(button("apply:5:41"));
+        ArgumentCaptor<Object> markup = ArgumentCaptor.forClass(Object.class);
+        verify(client).sendMessage(eq(CHAT), contains("10\u00a0$ → 7,50\u00a0$"), markup.capture(), isNull());
+        assertThat(markup.getValue().toString()).contains("apply:5:42", "cancel:5:42").doesNotContain("apply:5:41");
+        verify(client).answerCallback("cb-1", "Сумма изменилась");
+        verify(client).editMarkup(CHAT, MSG, null);
+        verify(queue, never()).confirmReduction(5L, TG, MSG);
+    }
+
+    @Test
     void invalidReductionNeverTurnsIntoRejection() {
         for (String invalid : List.of("0 причина", "-5 причина", "100% причина", "20%", "15 " + "x".repeat(501))) {
             bot.handle(reductionText(invalid));

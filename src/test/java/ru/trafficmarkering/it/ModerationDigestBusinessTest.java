@@ -5,6 +5,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
+import ru.trafficmarkering.service.admin.ReferralAnalytics;
+import ru.trafficmarkering.service.admin.TrafficLinkService;
+import ru.trafficmarkering.service.admin.VideoAnalyticsService;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.service.moderation.ModerationDigest;
 import ru.trafficmarkering.service.moderation.ModerationTelegram;
@@ -15,6 +21,8 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,6 +48,9 @@ class ModerationDigestBusinessTest extends BusinessTest {
 
     @MockBean private ModerationTelegram telegram;
     @Autowired private ModerationDigest digest;
+    @Autowired private VideoAnalyticsService analytics;
+    @Autowired private TrafficLinkService traffic;
+    @Autowired private ReferralAnalytics referrals;
     @Autowired private ru.trafficmarkering.repository.DigestRepository subscriptions;
     private final TelegramClient client = mock(TelegramClient.class);
     private final long chat = ThreadLocalRandom.current().nextLong(1_000_000L, 1_000_000_000L);
@@ -149,6 +160,65 @@ class ModerationDigestBusinessTest extends BusinessTest {
         verify(client, timeout(5000)).sendMessage(eq(chat), contains("Подключите этот чат"), any(), isNull());
         digest.dispatch(ten.plus(2, ChronoUnit.DAYS));
         verify(client, times(2)).sendMessage(eq(chat), contains("Offer ·"), any(), isNull());
+    }
+
+    private ModerationDigest testDigest(DeliveryGuard guard) {
+        var sender = new ModerationDigest(telegram, subscriptions, analytics, traffic, referrals);
+        ReflectionTestUtils.setField(sender, "guard", guard);
+        return sender;
+    }
+
+    @Test
+    void restrictedCatchUpFiltersTheClaimAndKeepsUnknownAckAfterRestart() {
+        var env = new MockEnvironment().withProperty("offer.delivery.test-chats", Long.toString(chat));
+        env.setActiveProfiles("offer-test");
+        var guard = new DeliveryGuard(env);
+        assertThat(guard.restricted()).isTrue();
+        long other = chat + 1;
+        long a = read(getAs(staff(Role.ADMIN), "/api/auth/me")).required("id").asLong();
+        long b = read(getAs(staff(Role.ADMIN), "/api/auth/me")).required("id").asLong();
+        UUID allowedId = UUID.randomUUID(), deniedId = UUID.randomUUID();
+        var day = ten.atZone(MSK).toLocalDate().minusDays(1);
+        jdbc.update("""
+                insert into moderation_digest (user_id, id, telegram_id, recipient, confirmed_at)
+                values (?, ?, ?, 'approved fixture', now()), (?, ?, ?, 'excluded fixture', now())
+                """, a, allowedId, chat, b, deniedId, other);
+        try {
+            // Worker selected both before the recipient policy narrowed. Claim must reject the stale ID.
+            assertThat(subscriptions.dueForChats(day, ten, ten, Set.of(chat, other)))
+                    .containsExactlyInAnyOrder(allowedId, deniedId);
+            assertThat(subscriptions.dueForChats(day, ten, ten, guard.chats())).containsExactly(allowedId);
+            assertThat(subscriptions.claimForChats(deniedId, day, ten, ten, guard.chats())).isEmpty();
+            when(client.sendMessage(eq(chat), contains("Offer ·"), any(), isNull()))
+                    .thenThrow(new TelegramClient.TelegramException(0, "unknown ACK"))
+                    .thenReturn(json.createObjectNode().put("message_id", 81));
+            testDigest(guard).dispatch(ten.plusSeconds(10));
+            var retry = ten.plusSeconds(600);
+            testDigest(new DeliveryGuard(env)).dispatch(retry);
+            verify(client).sendMessage(eq(chat), contains("Offer ·"), any(), isNull());
+            assertThat(subscriptions.dueForChats(day, ten, retry, guard.chats())).isEmpty();
+            assertThat(subscriptions.claimForChats(allowedId, day, ten, retry, guard.chats())).isEmpty();
+            assertThat(jdbc.queryForObject("""
+                    select attempts=1 and report_day=? and retry_at='infinity'
+                    from moderation_digest where id=?
+                    """, Boolean.class, day, allowedId)).isTrue();
+
+            // A new day's report has its own delivery. A real ACK clears only that day's lease.
+            testDigest(guard).dispatch(ten.plus(1, ChronoUnit.DAYS));
+            verify(client, times(2)).sendMessage(eq(chat), contains("Offer ·"), any(), isNull());
+            verify(client, never()).sendMessage(eq(other), any(), any(), any());
+            assertThat(jdbc.queryForObject("""
+                    select attempts=1 and report_day=? and retry_at is null
+                    from moderation_digest where id=?
+                    """, Boolean.class, day.plusDays(1), allowedId)).isTrue();
+            assertThat(jdbc.queryForObject("""
+                    select attempts=0 and report_day is null and retry_at is null
+                    from moderation_digest where id=?
+                    """, Boolean.class, deniedId)).isTrue();
+        } finally {
+            subscriptions.disable(a);
+            subscriptions.disable(b);
+        }
     }
 
     @Test

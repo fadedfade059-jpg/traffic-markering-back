@@ -1,5 +1,6 @@
 package ru.trafficmarkering.service.moderation;
 
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
@@ -37,6 +38,9 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class ModerationTrialService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeliveryGuard guard = DeliveryGuard.standard();
+
 
     private static final long DEFAULT_RATE = 100L;
     private final CurrentUserService currentUser;
@@ -61,7 +65,7 @@ public class ModerationTrialService {
         var busy = assignments.findByStatus(Status.ACTIVE).stream()
                 .map(assignment -> assignment.getModerator().getId()).collect(Collectors.toSet());
         var recipients = moderators.findByEnabledTrueOrderByUsername().stream()
-                .filter(m -> m.hasPrivateChat())
+                .filter(m -> m.hasPrivateChat() && guard.allowsChat(m.getChatId()))
                 .map(m -> new ModerationTrialOptions.Recipient(m.getUsername(), busy.contains(m.getId())))
                 .toList();
         return new ModerationTrialOptions(true, telegram.enabled(), telegram.username(), recipients);
@@ -90,6 +94,9 @@ public class ModerationTrialService {
                         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Менеджера нет в списке"));
                 if (!moderator.hasPrivateChat()) {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "Сначала отправьте /start боту модерации");
+                }
+                if (!guard.allowsChat(moderator.getChatId())) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Получатель не разрешён для тестовой отправки");
                 }
                 if (assignments.existsByModeratorIdAndStatus(moderator.getId(), Status.ACTIVE)) {
                     throw busy();
