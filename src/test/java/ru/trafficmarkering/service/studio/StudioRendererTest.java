@@ -203,5 +203,18 @@ class StudioRendererTest {
         StudioRenderer renderer = new StudioRenderer("ffmpeg", "ffprobe", 120);
         assertThatThrownBy(() -> renderer.render(dir, s, List.of(), null, false, p -> {}, () -> true))
                 .isInstanceOf(StudioRenderer.CancelledException.class);
+        // On Windows destroyForcibly can return just before ffmpeg releases its output.
+        // Wait for that handle to close in the test directory, still failing on a leak.
+        if (java.io.File.separatorChar == '\\') {
+            Path output = dir.resolve("render.mp4");
+            for (int attempt = 0; attempt < 50 && Files.exists(output); attempt++) {
+                try {
+                    Files.deleteIfExists(output);
+                } catch (java.nio.file.FileSystemException busy) {
+                    Thread.sleep(50);
+                }
+            }
+            assertThat(output).doesNotExist();
+        }
     }
 }

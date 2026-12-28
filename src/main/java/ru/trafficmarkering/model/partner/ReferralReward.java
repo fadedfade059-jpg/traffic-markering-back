@@ -62,6 +62,10 @@ public class ReferralReward {
     @Column(name = "reward_kopecks", nullable = false)
     private Long rewardKopecks;
 
+    /** 100 базисных пунктов = 1%. Ставка относится к конкретной операции. */
+    @Column(name = "rate_bps", nullable = false, updatable = false)
+    private int rateBps;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

@@ -2,6 +2,8 @@ package ru.trafficmarkering.service.auth.telegram;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
@@ -25,6 +27,7 @@ import ru.trafficmarkering.repository.GetterCustomerProfile;
 import ru.trafficmarkering.repository.SaverCreatorProfile;
 import ru.trafficmarkering.repository.SaverCustomerProfile;
 import ru.trafficmarkering.repository.TelegramAuthRepository;
+import ru.trafficmarkering.repository.TrafficRegistrationStore;
 import ru.trafficmarkering.repository.UserRepository;
 import ru.trafficmarkering.service.auth.JwtTokenService;
 import ru.trafficmarkering.service.partner.PartnerService;
@@ -40,6 +43,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Вход и регистрация через Telegram-бота — в обе стороны.
@@ -110,15 +114,22 @@ public class TelegramAuthService {
     private final GetterCustomerProfile customerProfiles;
     private final SaverCustomerProfile customerProfileSaver;
     private final StudioBotInfo botInfo;
+    @Autowired private DeliveryGuard guard = DeliveryGuard.standard();
+
+    private boolean privateChatBlocked(Long id) {
+        return guard.studioOnly() && (id == null || !botInfo.enabled() || !guard.allowsStudioChat(id));
+    }
     private final ApplicationEventPublisher events;
+    private final TrafficRegistrationStore registrations;
     @Value("${studio.site-url}")
     private String siteUrl;
 
     // ───────────────────────── сайт ─────────────────────────
 
     @Transactional
-    public TelegramAuthStartDTO start(Role role, String referralCode, String clientInfo) {
-        String bot = botInfo.username();
+    public TelegramAuthStartDTO start(Role role, String referralCode, String clientInfo, String trafficEventId) {
+        // Private testing starts in the allowlisted chat, never from an anonymous site visitor.
+        String bot = guard.studioOnly() ? null : botInfo.username();
         if (bot == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Вход через Telegram временно недоступен.");
         }
@@ -133,6 +144,7 @@ public class TelegramAuthService {
                 .status(TelegramAuthStatus.PENDING)
                 .role(role)
                 .referralCode(blankToNull(referralCode))
+                .trafficEventId(TrafficRegistrationStore.parseEvent(trafficEventId))
                 .clientInfo(trim(clientInfo, 255))
                 .createdAt(Instant.now())
                 .expiresAt(Instant.now().plus(TTL))
@@ -158,6 +170,7 @@ public class TelegramAuthService {
         if (auth.getStatus() == TelegramAuthStatus.PENDING) {
             return TelegramAuthPollDTO.of("PENDING");
         }
+        if (privateChatBlocked(auth.getTelegramId())) return TelegramAuthPollDTO.of("EXPIRED");
         if (auth.getUserId() == null) {
             return new TelegramAuthPollDTO("NEED_EMAIL", null, telegramLabel(auth));
         }
@@ -178,6 +191,7 @@ public class TelegramAuthService {
     public String attach(String secret, User user) {
         TelegramAuth auth = auths.lockBySecretHash(hash(secret))
                 .filter(a -> a.getStatus() == TelegramAuthStatus.CONFIRMED && a.getUserId() == null && !a.expired())
+                .filter(a -> !privateChatBlocked(a.getTelegramId()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.GONE,
                         "Ссылка из Telegram устарела — привяжите его в профиле."));
         identity.attach(user, auth.getTelegramId(), auth.getTelegramUsername());
@@ -197,15 +211,19 @@ public class TelegramAuthService {
      * Привязан — сразу токен; нет — человек выбирает: новая учётка (cr/cu) или своя с почтой (have).
      */
     @Transactional
-    public TelegramWebAppDTO webApp(TelegramInitData.Launch launch, String action, String referralCode) {
+    public TelegramWebAppDTO webApp(TelegramInitData.Launch launch, String action, String referralCode,
+                                    String trafficEventId) {
         TgUser tg = launch.user();
+        if (privateChatBlocked(tg.id()))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Мини-приложение недоступно.");
         String label = tg.username() != null ? "@" + tg.username() : tg.displayName();
         Optional<User> linked = identity.userOf(tg.id());
         if (linked.isPresent()) {
             return new TelegramWebAppDTO("DONE", issue(linked.get()), label, null, launch.startParam());
         }
         if ("cr".equals(action) || "cu".equals(action)) {
-            User user = register(tg, "cu".equals(action) ? Role.CUSTOMER : Role.CREATOR, referralCode);
+            User user = register(tg, "cu".equals(action) ? Role.CUSTOMER : Role.CREATOR, referralCode,
+                    TrafficRegistrationStore.parseEvent(trafficEventId));
             return new TelegramWebAppDTO("DONE", issue(user), label, null, launch.startParam());
         }
         if ("have".equals(action)) {
@@ -232,6 +250,7 @@ public class TelegramAuthService {
     /** /start auth_&lt;id&gt; — человек пришёл с сайта */
     @Transactional
     public BotStep openFromSite(String id, TgUser tg) {
+        if (guard.studioOnly()) return BotStep.of(Step.EXPIRED);
         TelegramAuth auth = auths.lockById(id).orElse(null);
         if (auth == null || auth.getOrigin() != TelegramAuthOrigin.SITE || auth.expired()
                 || auth.getStatus() != TelegramAuthStatus.PENDING) {
@@ -253,6 +272,13 @@ public class TelegramAuthService {
      */
     @Transactional
     public BotStep openFromBot(TgUser tg, Role role) {
+        return openFromBot(tg, role, null);
+    }
+
+    /** Метка прямой ссылки бота передаётся только после согласия на аналитику. */
+    @Transactional
+    public BotStep openFromBot(TgUser tg, Role role, UUID eventId) {
+        if (privateChatBlocked(tg.id())) return BotStep.of(Step.EXPIRED);
         Optional<User> user = identity.userOf(tg.id());
         Role preset = role != null && Role.selfRegistrable().contains(role) ? role : null;
         TelegramAuth auth = TelegramAuth.builder()
@@ -261,6 +287,7 @@ public class TelegramAuthService {
                 .origin(TelegramAuthOrigin.BOT)
                 .status(TelegramAuthStatus.PENDING)
                 .role(preset)
+                .trafficEventId(user.isEmpty() ? eventId : null)
                 .createdAt(Instant.now())
                 .expiresAt(Instant.now().plus(TTL))
                 .build();
@@ -278,6 +305,7 @@ public class TelegramAuthService {
      */
     @Transactional
     public BotStep decide(String id, String action, TgUser tg) {
+        if (privateChatBlocked(tg.id())) return BotStep.of(Step.EXPIRED);
         TelegramAuth auth = auths.lockById(id).orElse(null);
         if (auth == null || auth.expired() || auth.getStatus() != TelegramAuthStatus.PENDING) {
             return BotStep.of(Step.EXPIRED);
@@ -289,6 +317,7 @@ public class TelegramAuthService {
         Optional<User> linked = identity.userOf(tg.id());
         switch (action) {
             case "no" -> {
+                auth.setTrafficEventId(null);
                 auth.setStatus(TelegramAuthStatus.CANCELLED);
                 auths.save(auth);
                 return BotStep.of(Step.CANCELLED);
@@ -303,10 +332,11 @@ public class TelegramAuthService {
             case "cr", "cu" -> {
                 // Telegram успели привязать (например, во второй вкладке) — входим в ту учётку, дубль не заводим
                 User user = linked.orElseGet(() -> register(tg, "cu".equals(action) ? Role.CUSTOMER : Role.CREATOR,
-                        auth.getReferralCode()));
+                        auth.getReferralCode(), auth.getTrafficEventId()));
                 return finish(auth, user);
             }
             case "have" -> {
+                auth.setTrafficEventId(null);
                 if (linked.isPresent()) {
                     return finish(auth, linked.get());
                 }
@@ -330,6 +360,7 @@ public class TelegramAuthService {
     // ───────────────────────── внутреннее ─────────────────────────
 
     private BotStep finish(TelegramAuth auth, User user) {
+        auth.setTrafficEventId(null);
         auth.setUserId(user.getId());
         auth.setStatus(TelegramAuthStatus.CONFIRMED);
         if (auth.getOrigin() == TelegramAuthOrigin.SITE) {
@@ -345,19 +376,22 @@ public class TelegramAuthService {
     }
 
     /** Новая учётка без почты. Если «tg:&lt;id&gt;» уже есть (Telegram отвязывали) — возвращаем её же */
-    private User register(TgUser tg, Role role, String referralCode) {
+    private User register(TgUser tg, Role role, String referralCode, UUID eventId) {
         String login = TelegramIdentity.login(tg.id());
         User user = users.findByUsername(login).orElse(null);
         if (user == null) {
+            var partner = partners.findByCode(referralCode).orElse(null);
             user = users.save(User.builder()
                     .username(login)
                     .name(tg.displayName())
                     .role(role)
                     .verifiedAt(Instant.now())
-                    .referredBy(role == Role.CUSTOMER ? partners.findByCode(referralCode).orElse(null) : null)
+                    .referredBy(partner)
+                    .referredRole(partner == null ? null : role)
                     .build());
             provisioning.provision(user);
             saveContact(user, tg.username());
+            registrations.record(user, eventId);
             log.info("Учётка {} заведена через Telegram, роль {}", user.getId(), role);
         }
         identity.attach(user, tg.id(), tg.username());

@@ -17,7 +17,8 @@ public record ModerationDecisionDTO(
         @Schema(description = "Ник менеджера без @") String moderatorUsername,
         @Schema(description = "«@ivan_moder (Иван)»") String moderatorLabel,
         @Schema(description = "APPROVED или REJECTED") String decision,
-        @Schema(description = "Причина отказа") String reason,
+        @Schema(description = "Причина отказа или снижения выплаты") String reason,
+        @Schema(description = "Процент снижения при одобрении") Integer payoutReductionPercent,
         @Schema(description = "Когда заявка пришла менеджеру") Instant assignedAt,
         @Schema(description = "Когда менеджер нажал кнопку") Instant decidedAt
 ) {

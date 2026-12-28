@@ -21,6 +21,23 @@ class TransferManager implements GetterTransfer, SaverTransfer {
 
     private final TransferRepo transferRepo;
 
+    private static String normalizedTxId(String txId) {
+        return txId.strip().replaceFirst("(?i)^0x", "");
+    }
+
+    @Override
+    public boolean payoutTxUsedForUpdate(String txId) {
+        if (txId == null || txId.isBlank()) return false;
+        try {
+            String normalized = normalizedTxId(txId);
+            transferRepo.lockTxId(normalized);
+            return transferRepo.payoutTxUsed(normalized);
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
     @Override
     public Optional<Transfer> getByTransactionId(Long transactionId) {
         if (transactionId == null) {
@@ -73,8 +90,9 @@ class TransferManager implements GetterTransfer, SaverTransfer {
             return List.of();
         }
         try {
-            transferRepo.lockTxId(txId.trim());
-            return transferRepo.findByTxId(txId.trim(),
+            String normalized = normalizedTxId(txId);
+            transferRepo.lockTxId(normalized);
+            return transferRepo.findByTxId(normalized,
                     List.of(WalletTransactionType.TOP_UP, WalletTransactionType.ADMIN_CREDIT),
                     List.of(WalletTransactionStatus.REJECTED, WalletTransactionStatus.CANCELLED));
         } catch (Exception e) {

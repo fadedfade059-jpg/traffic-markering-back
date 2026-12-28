@@ -11,12 +11,16 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.util.PayoutCalculator;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -36,6 +40,8 @@ public class ModerationAssignment {
         ACTIVE,
         /** Менеджер принял или отклонил */
         DECIDED,
+        /** Менеджер передал ролик без решения. В статистику просрочек не входит. */
+        SKIPPED,
         /** Время вышло — заявка ушла следующему */
         EXPIRED,
         /** Ролик решили мимо бота (на сайте) или удалили, либо менеджера убрали из списка */
@@ -48,7 +54,22 @@ public class ModerationAssignment {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    /** null — отклик удалён; publicId остаётся для истории */
+    /** Одна правка на версию, даже если подтверждение пришло одновременно с отменой или тайм-аутом. */
+    @Version
+    private Long version;
+
+    @Column(name = "trial_owner_id")
+    private Long trialOwnerId;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private ModerationTrial trial;
+
+    public boolean isTrial() {
+        return trial != null;
+    }
+
+    /** null — тест или отклик удалён; publicId остаётся для истории */
     @Column(name = "application_id")
     private UUID applicationId;
 
@@ -74,6 +95,25 @@ public class ModerationAssignment {
     @Column(name = "awaiting_reason", nullable = false)
     private boolean awaitingReason = false;
 
+    /** Один активный запрос на заявку: причина отказа (awaitingReason) или снижение. */
+    @Column(name = "reduction_prompt_id")
+    private Long inputPromptId;
+
+    @Column(name = "reduction_reply_id")
+    private Long reductionReplyId;
+
+    @Column(name = "reduction_work_id")
+    private UUID reductionWorkId;
+
+    @Column(name = "reduction_video_amount")
+    private Long reductionVideoAmount;
+
+    @Column(name = "reduction_series_amount")
+    private Long reductionSeriesAmount;
+
+    @Column(name = "payout_reduction_percent")
+    private Integer payoutReductionPercent;
+
     @Column(name = "chat_id")
     private Long chatId;
 
@@ -86,9 +126,13 @@ public class ModerationAssignment {
     @Column(name = "video_file_id", length = 256)
     private String videoFileId;
 
-    /** Сообщение с записью статистики, отправленное перед карточкой */
+    /** Совпадает с messageId для встроенной записи. У старых карточек это id отдельного сообщения. */
     @Column(name = "stats_message_id")
     private Long statsMessageId;
+
+    public Long separateStatsMessageId() {
+        return statsMessageId != null && !statsMessageId.equals(messageId) ? statsMessageId : null;
+    }
 
     /** file_id записи статистики в Telegram: следующему менеджеру не качаем заново */
     @Column(name = "stats_file_id", length = 256)
@@ -103,13 +147,33 @@ public class ModerationAssignment {
     @Column(name = "closed_at")
     private Instant closedAt;
 
+    /** Поле снижения до подтверждения — черновик, не показываем его как итог. */
+    public long trialPayout() {
+        if (status != Status.DECIDED) {
+            return trial.payoutKopecks();
+        }
+        return decision == ApplicationStatus.APPROVED
+                ? PayoutCalculator.afterReduction(trial.payoutKopecks(), payoutReductionPercent) : 0L;
+    }
+
     public boolean active() {
         return status == Status.ACTIVE;
     }
 
+    public void resetInput() {
+        awaitingReason = false;
+        inputPromptId = null;
+        reductionReplyId = null;
+        reductionWorkId = null;
+        reductionVideoAmount = null;
+        reductionSeriesAmount = null;
+        payoutReductionPercent = null;
+        reason = null;
+    }
+
     public void close(Status status, Instant now) {
+        resetInput();
         this.status = status;
         this.closedAt = now;
-        this.awaitingReason = false;
     }
 }

@@ -38,7 +38,7 @@ class ModerationBotTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final long TG = 100L;
-    private static final long CHAT = 500L;
+    private static final long CHAT = TG;
     private static final long MSG = 42L;
 
     private final ModerationTelegram telegram = mock(ModerationTelegram.class);
@@ -52,7 +52,7 @@ class ModerationBotTest {
     @BeforeEach
     void setUp() {
         when(telegram.client()).thenReturn(client);
-        bot = new ModerationBot(telegram, queue, roster, properties);
+        bot = new ModerationBot(telegram, queue, roster, properties, mock(ModerationDigest.class), mock(PayoutBot.class));
         moderator = Moderator.builder().id(7L).username("ivan_moder").telegramId(TG).chatId(CHAT)
                 .utcOffset("+00:00").workFrom(0).workTo(0).build();
         when(roster.access(eq(TG), any(), any(), anyLong())).thenAnswer(inv -> Optional.of(moderator));
@@ -99,7 +99,16 @@ class ModerationBotTest {
                 "id", "cb-1",
                 "data", data,
                 "from", Map.of("id", TG, "username", "ivan_moder", "first_name", "Иван"),
-                "message", Map.of("message_id", MSG, "chat", Map.of("id", CHAT)))));
+                "message", Map.of("message_id", MSG, "chat", Map.of("id", CHAT, "type", "private")))));
+    }
+
+    @Test
+    void forwardedButtonsNeverChangeTheDeliveryChatOrDecideAnApplication() {
+        bot.handle(JSON.valueToTree(Map.of("callback_query", Map.of(
+                "id", "cb-forward", "data", "ok:5", "from", Map.of("id", TG),
+                "message", Map.of("message_id", MSG, "chat", Map.of("id", -200, "type", "group"))))));
+        verify(client).answerCallback("cb-forward", "Только в личном чате с ботом");
+        verifyNoInteractions(roster, queue);
     }
 
     private String lastReply() {
@@ -251,7 +260,7 @@ class ModerationBotTest {
     void helpCommand() {
         properties.setHoldMinutes(21);
         bot.handle(text("/help"));
-        assertThat(lastReply()).contains("21 минута", "Пропустили 3 подряд");
+        assertThat(lastReply()).contains("21 минута", "«Пропустить»", "Автопауза после 3 просрочек");
     }
 
     @Test
@@ -264,24 +273,47 @@ class ModerationBotTest {
 
     // ───────── своя причина отказа ─────────
 
+    private static JsonNode rejectionReply(String text) {
+        return JSON.valueToTree(Map.of("message", Map.of(
+                "chat", Map.of("id", CHAT, "type", "private"), "from", Map.of("id", TG),
+                "reply_to_message", Map.of("message_id", 51, "text", "Напишите причину отказа.\nЗаявка №11"),
+                "text", text)));
+    }
+
     @Test
-    @DisplayName("Текст после «Своя причина» — отказ с этой причиной")
+    void plainTextWhileAwaitingReasonCannotRejectVideo() {
+        when(queue.awaitingReason(TG)).thenReturn(Optional.of(11L));
+        bot.handle(text("Привет!"));
+        verify(queue, never()).rejectReply(anyLong(), anyLong(), anyLong(), anyString());
+        verify(queue, never()).decide(anyLong(), anyLong(), any(), any());
+        assertThat(lastReply()).contains("Ответьте на запрос причины");
+    }
+
+    @Test
+    @DisplayName("Ответ на запрос «Своя причина» — отказ с этой причиной")
     void customReasonRejects() {
         when(queue.awaitingReason(TG)).thenReturn(Optional.of(11L));
-        when(queue.decide(11L, TG, ApplicationStatus.REJECTED, "Звук не слышно"))
+        when(queue.rejectReply(11L, TG, 51L, "Звук не слышно"))
                 .thenReturn(new ModerationQueue.Outcome(true, "Отклонено"));
-        bot.handle(text("Звук не слышно"));
+        bot.handle(rejectionReply("Звук не слышно"));
         assertThat(lastReply()).startsWith("❌ Отклонено");
     }
 
     @Test
-    @DisplayName("Длинная причина обрезается до 500 символов, ошибку показываем как есть")
-    void longReasonTruncated() {
-        String reason = "x".repeat(600);
+    @DisplayName("Длинную причину нельзя молча обрезать и отправить креатору")
+    void longReasonNeedsAnotherReply() {
         when(queue.awaitingReason(TG)).thenReturn(Optional.of(11L));
-        when(queue.decide(11L, TG, ApplicationStatus.REJECTED, "x".repeat(ModerationBot.REASON_MAX)))
+        bot.handle(rejectionReply("x".repeat(499) + "🎬"));
+        verify(queue, never()).rejectReply(anyLong(), anyLong(), anyLong(), anyString());
+        assertThat(lastReply()).contains("до 500 символов");
+    }
+
+    @Test
+    void rejectionFailureIsEscaped() {
+        when(queue.awaitingReason(TG)).thenReturn(Optional.of(11L));
+        when(queue.rejectReply(11L, TG, 51L, "Причина"))
                 .thenReturn(new ModerationQueue.Outcome(false, "Отклик <уже> решён"));
-        bot.handle(text(reason));
+        bot.handle(rejectionReply("Причина"));
         assertThat(lastReply()).isEqualTo("Отклик &lt;уже&gt; решён");
     }
 
@@ -297,6 +329,115 @@ class ModerationBotTest {
     // ───────── кнопки под карточкой ─────────
 
     @Test
+    void replyToCancelledTrialCannotRejectNextVideo() {
+        when(queue.awaitingReason(TG)).thenReturn(Optional.of(11L));
+        bot.handle(JSON.valueToTree(Map.of("message", Map.of(
+                "chat", Map.of("id", CHAT, "type", "private"), "from", Map.of("id", TG),
+                "reply_to_message", Map.of("message_id", 49, "text", "Напишите причину отказа.\nЗаявка №10"),
+                "text", "Ответ на старый тест"))));
+        verify(queue, never()).decide(anyLong(), anyLong(), any(), any());
+        assertThat(lastReply()).contains("текущей заявке");
+    }
+
+    private static JsonNode reductionText(String text) {
+        return JSON.valueToTree(Map.of("message", Map.of(
+                "chat", Map.of("id", CHAT, "type", "private"), "from", Map.of("id", TG),
+                "reply_to_message", Map.of("message_id", 51, "text", "Снижение выплаты\nОтветьте на это сообщение"),
+                "message_id", 52, "text", text)));
+    }
+
+    @Test
+    void reductionPromptIsBoundToTelegramMessage() {
+        when(queue.ownsActive(5L, TG)).thenReturn(true);
+        when(client.sendMessage(eq(CHAT), contains("Снижение выплаты"), any(), eq(MSG)))
+                .thenReturn(json("{\"message_id\":51}"));
+        when(queue.beginReduction(5L, TG, 51L)).thenReturn(true);
+        bot.handle(button("cut:5"));
+        verify(queue).beginReduction(5L, TG, 51L);
+        bot.handle(button("cut:9"));
+        verify(client).answerCallback("cb-1", "Заявка уже закрыта");
+    }
+
+    @Test
+    void reductionPreviewEscapesReasonAndNeedsConfirmation() {
+        var draft = new ModerationQueue.Reduction(5L, "ABC", 52, 20, "Нет <звука>", 750L, 600L, true);
+        when(queue.previewReduction(TG, 51, 52, 20, "Нет <звука>")).thenReturn(Optional.of(draft));
+        bot.handle(reductionText("20% Нет <звука>"));
+        assertThat(lastReply()).contains("ABC", "20%", "7,50\u00a0$ → 6\u00a0$", "при зачёте надбавок",
+                "Нет &lt;звука&gt;").doesNotContain("Нет <звука>");
+        verify(queue, never()).confirmReduction(anyLong(), anyLong(), anyLong());
+        assertThat(ModerationCard.reductionKeyboard(draft).toString()).contains("apply:5:52", "cancel:5:52");
+        when(queue.confirmReduction(5, TG, 52)).thenReturn(new ModerationQueue.Outcome(true, "Принято со снижением"));
+        bot.handle(button("apply:5:52"));
+        verify(client).answerCallback("cb-1", "Принято со снижением");
+    }
+
+    @Test
+    void changedBrandBonusSendsANewPreviewWithoutReusingTheOldConfirmation() {
+        var draft = new ModerationQueue.Reduction(5L, "ABC", MSG, 25, "Дефект", 1000L, 750L, false);
+        when(queue.confirmReduction(5L, TG, 41L))
+                .thenReturn(new ModerationQueue.Outcome(false, "Сумма изменилась", true));
+        when(queue.refreshReduction(5L, TG, 41L, MSG)).thenReturn(Optional.of(draft));
+        bot.handle(button("apply:5:41"));
+        ArgumentCaptor<Object> markup = ArgumentCaptor.forClass(Object.class);
+        verify(client).sendMessage(eq(CHAT), contains("10\u00a0$ → 7,50\u00a0$"), markup.capture(), isNull());
+        assertThat(markup.getValue().toString()).contains("apply:5:42", "cancel:5:42").doesNotContain("apply:5:41");
+        verify(client).answerCallback("cb-1", "Сумма изменилась");
+        verify(client).editMarkup(CHAT, MSG, null);
+        verify(queue, never()).confirmReduction(5L, TG, MSG);
+    }
+
+    @Test
+    void invalidReductionNeverTurnsIntoRejection() {
+        for (String invalid : List.of("0 причина", "-5 причина", "100% причина", "20%", "15 " + "x".repeat(501))) {
+            bot.handle(reductionText(invalid));
+        }
+        verifyNoInteractions(queue);
+    }
+
+    @Test
+    void cancelReductionLeavesTheApplicationOpen() {
+        when(queue.cancelReduction(5, TG, 52)).thenReturn(true);
+        bot.handle(button("cancel:5:52"));
+        verify(client).tryEditMessage(eq(CHAT), eq(MSG), contains("Снижение отменено"));
+        verify(queue, never()).decide(anyLong(), anyLong(), any(), any());
+    }
+
+    @Test
+    void repeatedConfirmationCannotOverwriteTheResultOrSendAnExtraMessage() {
+        when(queue.confirmReduction(5L, TG, 52L))
+                .thenReturn(new ModerationQueue.Outcome(true, "Принято со снижением"))
+                .thenReturn(ModerationQueue.Outcome.fail("Подтверждение устарело"));
+        when(client.tryEditMessage(CHAT, MSG, "Принято со снижением")).thenReturn(true);
+
+        bot.handle(button("apply:5:52"));
+        bot.handle(button("apply:5:52"));
+
+        verify(client).tryEditMessage(CHAT, MSG, "Принято со снижением");
+        verify(client, never()).tryEditMessage(CHAT, MSG, "Подтверждение устарело");
+        verify(client).answerCallback("cb-1", "Подтверждение устарело");
+        verify(client).editMarkup(CHAT, MSG, null);
+        verify(client, never()).editMessage(anyLong(), anyLong(), anyString(), any());
+        verify(client, never()).sendMessage(anyLong(), anyString(), any(), any());
+    }
+
+    @Test
+    void skipWorksFromTheMainCardReasonsAndCurrentReductionPreview() {
+        assertThat(ModerationCard.decisionKeyboard(5).toString()).contains("Пропустить", "skip:5");
+        assertThat(ModerationCard.reasonsKeyboard(5).toString()).contains("skip:5");
+        var draft = new ModerationQueue.Reduction(5, "APP", 52, 20, "Причина", 100, 80, false);
+        assertThat(ModerationCard.reductionKeyboard(draft).toString()).contains("skipcut:5:52");
+        when(queue.skip(5, TG, MSG, null)).thenReturn(new ModerationQueue.Outcome(true, "Возвращено"));
+        bot.handle(button("skip:5"));
+        verify(client).answerCallback("cb-1", "Возвращено");
+        when(queue.skip(5, TG, MSG, 52L)).thenReturn(new ModerationQueue.Outcome(true, "Пропущено"));
+        bot.handle(button("skipcut:5:52"));
+        verify(client).tryEditMessage(CHAT, MSG, "Пропущено");
+        verify(queue, never()).decide(anyLong(), anyLong(), any(), any());
+        verify(queue, never()).confirmReduction(anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
     @DisplayName("«Принять» — решение и всплывашка")
     void approveButton() {
         when(queue.decide(5L, TG, ApplicationStatus.APPROVED, null)).thenReturn(new ModerationQueue.Outcome(true, "Принято"));
@@ -307,7 +448,7 @@ class ModerationBotTest {
     @Test
     @DisplayName("«Отклонить» — под карточкой появляются причины")
     void rejectButtonShowsReasons() {
-        when(queue.ownsActive(5L, TG)).thenReturn(true);
+        when(queue.resetInput(5L, TG)).thenReturn(true);
         bot.handle(button("no:5"));
         verify(client).editMarkup(CHAT, MSG, ModerationCard.reasonsKeyboard(5L));
         verify(client).answerCallback("cb-1", "Выберите причину — её увидит креатор");
@@ -344,8 +485,12 @@ class ModerationBotTest {
     @Test
     @DisplayName("«Своя причина» — бот просит написать её ответом")
     void customReasonButton() {
-        when(queue.awaitReason(5L, TG, true)).thenReturn(true);
+        when(queue.ownsActive(5L, TG)).thenReturn(true);
+        when(client.sendMessage(eq(CHAT), contains("Напишите причину отказа"), any(), eq(MSG)))
+                .thenReturn(json("{\"message_id\":51}"));
+        when(queue.beginRejection(5L, TG, 51L)).thenReturn(true);
         bot.handle(button("rt:5"));
+        verify(queue).beginRejection(5L, TG, 51L);
         verify(client).answerCallback("cb-1", null);
         verify(client).sendMessage(eq(CHAT), contains("Напишите причину отказа"),
                 eq(Map.of("force_reply", true, "input_field_placeholder", "Причина отказа")), eq(MSG));
@@ -361,13 +506,13 @@ class ModerationBotTest {
     @Test
     @DisplayName("«Назад» — снова «Принять / Отклонить»")
     void backButton() {
-        when(queue.awaitReason(5L, TG, false)).thenReturn(true);
+        when(queue.resetInput(5L, TG)).thenReturn(true);
         bot.handle(button("bk:5"));
         verify(client).editMarkup(CHAT, MSG, ModerationCard.decisionKeyboard(5L));
         verify(client).answerCallback("cb-1", null);
 
         org.mockito.Mockito.clearInvocations(client);
-        when(queue.awaitReason(6L, TG, false)).thenReturn(false);
+        when(queue.resetInput(6L, TG)).thenReturn(false);
         bot.handle(button("bk:6"));
         verify(client, never()).editMarkup(anyLong(), anyLong(), any());
         verify(client).answerCallback("cb-1", null);

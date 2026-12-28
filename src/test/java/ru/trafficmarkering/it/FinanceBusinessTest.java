@@ -42,7 +42,7 @@ class FinanceBusinessTest extends CustomerMoneySupport {
         assertThat(sent.at("/transfer/commissionKopecks").asLong()).isEqualTo(20_000L);
         assertThat(sent.at("/transfer/transferKopecks").asLong()).isEqualTo(180_000L);
         assertThat(sent.at("/transfer/tronAddress").asText()).isEqualTo(TRON);
-        assertThat(sent.at("/transfer/txId").asText()).isEqualTo("tx-withdrawal");
+        assertThat(sent.at("/transfer/txId").asText()).isEqualTo("tx-withdrawal-200000");
         assertThat(balance(customer)).isEqualTo(300_000L);
 
         postAs(customer, null, "/api/wallet/operations/{id}/confirm", publicId)
@@ -165,17 +165,21 @@ class FinanceBusinessTest extends CustomerMoneySupport {
         assertThat(find(payouts, "publicId", first).get("status").asText()).isEqualTo("PENDING");
         assertThat(find(payouts, "publicId", second).get("status").asText()).isEqualTo("PENDING");
 
-        postAs(finance, Map.of("txId", "tx-payout", "proofKeys", List.of()), "/api/finance/payouts/{id}/sent", first)
-                .andExpect(status().isBadRequest());
-        JsonNode sent = postAs(finance, Map.of("txId", " tx-payout ", "proofKeys", List.of(PROOF_KEY), "comment", "отправлено"),
+        String claimedAt = postAs(finance, null, "/api/finance/payouts/{id}/claim", first)
+                .andExpect(status().isOk()).json().at("/transfer/claimedAt").asText();
+        postAs(finance, Map.of("txId", "tx-payout", "proofKeys", List.of(), "claimedAt", claimedAt),
+                "/api/finance/payouts/{id}/sent", first).andExpect(status().isBadRequest());
+        JsonNode sent = postAs(finance, Map.of("txId", " tx-payout ", "proofKeys", List.of(PROOF_KEY),
+                        "comment", "отправлено", "claimedAt", claimedAt),
                 "/api/finance/payouts/{id}/sent", first)
                 .andExpect(status().isOk())
                 .json();
         assertThat(sent.at("/transaction/status").asText()).isEqualTo("SENT");
         assertThat(sent.at("/transfer/txId").asText()).isEqualTo("tx-payout");
         assertThat(sent.at("/transfer/financeComment").asText()).isEqualTo("отправлено");
-        assertThat(sent.at("/transfer/transferKopecks").asLong()).isEqualTo(135_000L);
-        postAs(finance, Map.of("txId", "again", "proofKeys", List.of(PROOF_KEY)), "/api/finance/payouts/{id}/sent", first)
+        assertThat(sent.at("/transfer/transferKopecks").asLong()).isEqualTo(134_450L);
+        postAs(finance, Map.of("txId", "again", "proofKeys", List.of(PROOF_KEY), "claimedAt", claimedAt),
+                "/api/finance/payouts/{id}/sent", first)
                 .andExpect(status().isConflict());
 
         JsonNode rejected = postAs(finance, Map.of("reason", "Кошелёк заблокирован"), "/api/finance/operations/{id}/reject", second)
@@ -248,7 +252,8 @@ class FinanceBusinessTest extends CustomerMoneySupport {
     }
 
     private String requestPayout(String creator, long amountKopecks) {
-        return postAs(creator, Map.of("amountKopecks", amountKopecks, "tronAddress", TRON), "/api/earnings/payouts")
+        return postAs(creator, Map.of("network", "TRC20", "walletAddress", TRON, "amountKopecks", amountKopecks,
+                        "expectedTransferKopecks", amountKopecks - (amountKopecks + 5) / 10 - 550), "/api/earnings/payouts")
                 .andExpect(status().isCreated())
                 .json().at("/transaction/publicId").asText();
     }
@@ -256,7 +261,7 @@ class FinanceBusinessTest extends CustomerMoneySupport {
     private static Map<String, Object> withdrawal(long amountKopecks, String comment) {
         Map<String, Object> body = new HashMap<>();
         body.put("amountKopecks", amountKopecks);
-        body.put("txId", "tx-withdrawal");
+        body.put("txId", "tx-withdrawal-" + amountKopecks);
         body.put("proofKeys", List.of(PROOF_KEY));
         body.put("tronAddress", TRON);
         if (comment != null) {

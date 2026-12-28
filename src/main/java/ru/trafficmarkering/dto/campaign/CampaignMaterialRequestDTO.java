@@ -4,16 +4,19 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
-import lombok.AllArgsConstructor;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import lombok.AccessLevel;
+import lombok.Setter;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import ru.trafficmarkering.model.campaign.MaterialKind;
 
+import java.util.UUID;
+
 @Data
-@Builder
 @NoArgsConstructor
-@AllArgsConstructor
 @Schema(description = "Материал для креатора: загруженный файл или ссылка")
 public class CampaignMaterialRequestDTO {
 
@@ -42,4 +45,35 @@ public class CampaignMaterialRequestDTO {
     @PositiveOrZero(message = "Размер файла не может быть отрицательным")
     @Schema(description = "Размер файла в байтах (только для FILE)", example = "1048576")
     private Long sizeBytes;
+
+    @Schema(description = "ID персонажа этой кампании. Явный null переносит материал в общую папку.")
+    private UUID characterId;
+
+    @JsonIgnore
+    @Setter(AccessLevel.NONE)
+    private transient boolean characterIdSpecified;
+
+    @JsonSetter("characterId")
+    public void setCharacterId(UUID value) {
+        characterId = value;
+        characterIdSpecified = true;
+    }
+
+    public CampaignMaterialRequestDTO(MaterialKind kind, String title, String url, String fileKey,
+                                      String contentType, Long sizeBytes) {
+        this(kind, title, url, fileKey, contentType, sizeBytes, null);
+    }
+
+    @Builder
+    public CampaignMaterialRequestDTO(MaterialKind kind, String title, String url, String fileKey,
+                                      String contentType, Long sizeBytes, UUID characterId) {
+        this.kind = kind;
+        this.title = title;
+        this.url = url;
+        this.fileKey = fileKey;
+        this.contentType = contentType;
+        this.sizeBytes = sizeBytes;
+        this.characterId = characterId;
+        this.characterIdSpecified = characterId != null;
+    }
 }

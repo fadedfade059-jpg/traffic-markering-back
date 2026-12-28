@@ -73,7 +73,7 @@ class CampaignBoardServiceImpl implements CampaignBoardService {
                 : null;
         CampaignDTO card = CampaignDTO.from(campaign, campaign.getCustomer(), profile,
                 fileStorage.presignedUrl(campaign.getPhotoKey()),
-                CampaignMaterials.toDTO(campaign, fileStorage), applications.size(), totalViews)
+                CampaignMaterials.toDTO(campaign, fileStorage, getterCampaign, false), applications.size(), totalViews)
                 .withoutPromoMaterials();
         // Гость видит оффер и оплату, но не заказчика лично, не общий бюджет и не файлы материалов
         return currentUserService.isAuthenticated() ? card : card.forGuest();

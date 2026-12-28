@@ -13,6 +13,7 @@ import lombok.Setter;
 import lombok.ToString;
 
 import java.util.Set;
+import java.util.UUID;
 
 @Embeddable
 @Getter
@@ -44,6 +45,13 @@ public class CampaignMaterial {
 
     @Column(name = "size_bytes")
     private Long sizeBytes;
+
+    @Column(name = "character_id")
+    private UUID characterId;
+
+    public CampaignMaterial(MaterialKind kind, String title, String url, String fileKey, String contentType, Long sizeBytes) {
+        this(kind, title, url, fileKey, contentType, sizeBytes, null);
+    }
 
     public boolean isFile() {
         return kind == MaterialKind.FILE;

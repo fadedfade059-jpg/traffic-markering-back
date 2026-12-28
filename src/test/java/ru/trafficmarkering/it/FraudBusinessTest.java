@@ -90,13 +90,18 @@ class FraudBusinessTest extends CreatorFlowSupport {
         postViews(first, 10_000L, null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.fraudStatus").value("FRAUD"))
                 .andExpect(jsonPath("$.fraudScore").value(90))
-                .andExpect(jsonPath("$.accruedKopecks").value(0));
+                .andExpect(jsonPath("$.accruedKopecks").value(200_000));
         assertThat(queue(admin, "fraud")).contains(first.toString());
-        assertThat(longColumn("select spent_kopecks from campaign where id = ?", campaignId)).isZero();
+        assertThat(longColumn("select spent_kopecks from campaign where id = ?", campaignId)).isEqualTo(200_000L);
+        ageSnapshots(first, Duration.ofDays(8));
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        assertThat(myApplication(creator, first).path("creditedKopecks").asLong()).isZero();
 
         patchAs(admin.token(), Map.of("decision", "FRAUD", "comment", "Боты"),
                 "/api/admin/fraud/applications/{id}/review", first).andExpect(status().isOk())
                 .andExpect(jsonPath("$.application.fraudStatus").value("FRAUD"));
+        assertThat(myApplication(creator, first).path("accruedKopecks").asLong()).isZero();
+        assertThat(longColumn("select spent_kopecks from campaign where id = ?", campaignId)).isZero();
         JsonNode trust = creatorTrust(admin, creator);
         assertThat(trust.get("trustLevel").asText()).isEqualTo("RESTRICTED");
         assertThat(trust.get("strikes").asInt()).isEqualTo(1);
@@ -129,8 +134,8 @@ class FraudBusinessTest extends CreatorFlowSupport {
         Actor creator = newCreator();
         Actor admin = newStaff(Role.ADMIN);
         UUID applicationId = approvedWithViews(customer, creator, campaignId, 60_000L);
-        // Новичку оплачивается не больше 50 000 просмотров ролика
-        assertThat(myApplication(creator, applicationId).get("accruedKopecks").asLong()).isEqualTo(500_000L);
+        // Для новичка применяются только условия кампании.
+        assertThat(myApplication(creator, applicationId).get("accruedKopecks").asLong()).isEqualTo(600_000L);
 
         // Анализатор узнал дату публикации — ролик старше объявления
         jdbc.update("update application set video_published_at = ? where id = ?", ago(Duration.ofDays(3)), applicationId);

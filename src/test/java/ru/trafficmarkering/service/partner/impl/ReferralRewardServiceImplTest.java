@@ -3,7 +3,8 @@ package ru.trafficmarkering.service.partner.impl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import ru.trafficmarkering.config.CommissionProperties;
+import ru.trafficmarkering.repository.PartnerProgress;
+import ru.trafficmarkering.service.partner.ReferralFunding;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.partner.Partner;
@@ -39,16 +40,18 @@ class ReferralRewardServiceImplTest {
     private final GetterReferralReward getterReferralReward = mock(GetterReferralReward.class);
     private final SaverReferralReward saverReferralReward = mock(SaverReferralReward.class);
 
+    private final PartnerProgress progress = mock(PartnerProgress.class);
+    private final ReferralFunding funding = mock(ReferralFunding.class);
     private final ReferralRewardServiceImpl service = new ReferralRewardServiceImpl(
             WalletLedgerTestSupport.ledger(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction),
-            getterReferralReward, saverReferralReward, new CommissionProperties());
+            getterReferralReward, saverReferralReward, progress, funding);
 
     private final User partnerUser = User.builder().id(1L).username("partner@traffic.ru").name("Партнёр")
             .role(Role.CUSTOMER).build();
     private final Partner partner = Partner.builder().id(5L).user(partnerUser).code("K7Q2M9XA").build();
     private final Wallet partnerWallet = Wallet.builder().id(10L).user(partnerUser).balanceKopecks(100_00L).build();
     private final User friend = User.builder().id(2L).username("friend@traffic.ru").name("Друг")
-            .role(Role.CUSTOMER).referredBy(partner).build();
+            .role(Role.CUSTOMER).verifiedAt(java.time.Instant.now()).referredBy(partner).build();
     private final Wallet friendWallet = Wallet.builder().id(11L).user(friend).balanceKopecks(40_000_00L).build();
     private final WalletTransaction topUp = WalletTransaction.builder().id(300L).publicId("TU000300")
             .wallet(friendWallet).type(WalletTransactionType.TOP_UP).amountKopecks(40_000_00L)
@@ -56,6 +59,7 @@ class ReferralRewardServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        when(funding.eligibleCommission(any(), any())).thenAnswer(inv -> ((Transfer) inv.getArgument(1)).commission());
         when(saverWallet.save(any(Wallet.class))).thenAnswer(inv -> inv.getArgument(0));
         when(saverWalletTransaction.save(any(WalletTransaction.class))).thenAnswer(inv -> {
             WalletTransaction transaction = inv.getArgument(0);
@@ -76,21 +80,22 @@ class ReferralRewardServiceImplTest {
     void rewardsPartnerWithShareOfPlatformCommission() {
         service.reward(topUp, transfer(4_000_00L));
 
-        assertThat(partnerWallet.balance()).isEqualTo(500_00L);
+        assertThat(partnerWallet.balance()).isEqualTo(300_00L);
         ArgumentCaptor<ReferralReward> saved = ArgumentCaptor.forClass(ReferralReward.class);
         verify(saverReferralReward).save(saved.capture());
         ReferralReward reward = saved.getValue();
         assertThat(reward.getPartner()).isSameAs(partner);
+        assertThat(reward.getRateBps()).isEqualTo(500);
         assertThat(reward.getReferral()).isSameAs(friend);
         assertThat(reward.getSourceTransaction()).isSameAs(topUp);
         assertThat(reward.getCommissionKopecks()).isEqualTo(4_000_00L);
-        assertThat(reward.getRewardKopecks()).isEqualTo(400_00L);
+        assertThat(reward.getRewardKopecks()).isEqualTo(200_00L);
         WalletTransaction credited = reward.getRewardTransaction();
         assertThat(credited.getWallet()).isSameAs(partnerWallet);
         assertThat(credited.getType()).isEqualTo(WalletTransactionType.REFERRAL_REWARD);
         assertThat(credited.getStatus()).isEqualTo(WalletTransactionStatus.DONE);
-        assertThat(credited.getAmountKopecks()).isEqualTo(400_00L);
-        assertThat(credited.getBalanceAfterKopecks()).isEqualTo(500_00L);
+        assertThat(credited.getAmountKopecks()).isEqualTo(200_00L);
+        assertThat(credited.getBalanceAfterKopecks()).isEqualTo(300_00L);
         assertThat(credited.getComment()).contains("Друг");
         assertThat(friendWallet.balance()).isEqualTo(40_000_00L);
     }
@@ -124,5 +129,31 @@ class ReferralRewardServiceImplTest {
         assertThat(partnerWallet.balance()).isEqualTo(100_00L);
         verify(saverWalletTransaction, never()).save(any());
         verify(saverReferralReward, never()).save(any());
+    }
+
+    @Test
+    void rateUsesRoleAtRegistrationWhenAccountReceivesOtherPermissions() {
+        friend.setReferredRole(Role.CUSTOMER);
+        friend.setRole(Role.ADMIN);
+        service.reward(topUp, transfer(1_000L));
+        verify(progress).activeBefore(5L, Role.CUSTOMER, 300L);
+        assertThat(partnerWallet.balance()).isEqualTo(10_050L);
+    }
+
+    @Test
+    void selfInvitationAndTrialDoNotPostMoney() {
+        Transfer trial = transfer(5000L);
+        trial.setTrial(true);
+        service.reward(topUp, trial);
+        friend.setId(1L);
+        service.reward(topUp, transfer(5000L));
+        verify(saverReferralReward, never()).save(any());
+    }
+
+    @Test
+    void legacyCustomerRateStillAppliesToAdvertiserOperations() {
+        partner.setLegacyCustomerRate(true);
+        service.reward(topUp, transfer(2_000L));
+        assertThat(partnerWallet.balance()).isEqualTo(10_200L);
     }
 }

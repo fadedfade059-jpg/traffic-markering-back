@@ -107,12 +107,19 @@ public abstract class BusinessTest {
 
     /** Регистрация по почте и вход по коду из письма, как на сайте */
     protected String register(String email, String name, Role role, String referralCode) {
+        return register(email, name, role, referralCode, null);
+    }
+
+    protected String register(String email, String name, Role role, String referralCode, UUID trafficEventId) {
         Map<String, Object> body = new java.util.HashMap<>();
         body.put("email", email);
         body.put("name", name);
         body.put("role", role.name());
         if (referralCode != null) {
             body.put("referralCode", referralCode);
+        }
+        if (trafficEventId != null) {
+            body.put("trafficEventId", trafficEventId);
         }
         call(post("/api/auth/register"), null, body).andExpect(status().isCreated());
         return verify(email);

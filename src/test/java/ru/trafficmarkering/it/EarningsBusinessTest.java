@@ -26,6 +26,11 @@ class EarningsBusinessTest extends CreatorFlowSupport {
     @Autowired
     private EarningsCreditTask earningsCreditTask;
 
+    private static Map<String, Object> tronPayout(long amount, String address) {
+        return Map.of("network", "TRC20", "walletAddress", address, "amountKopecks", amount,
+                "expectedTransferKopecks", amount - (amount + 5) / 10 - 550);
+    }
+
     @Test
     void earningsMatureIntoWalletAndCreatorWithdraws() {
         Actor customer = fundedCustomer(FUNDS);
@@ -67,15 +72,15 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         getAs(newCreator().token(), "/api/earnings/operations/{id}", earningId).andExpect(status().isNotFound());
 
         // Вывод: адрес TRON проверяется, больше баланса не вывести
-        postAs(creator.token(), Map.of("amountKopecks", 100_000L, "tronAddress", "0xNotTron"), "/api/earnings/payouts")
+        postAs(creator.token(), tronPayout(100_000L, "0xNotTron"), "/api/earnings/payouts")
                 .andExpect(status().isBadRequest());
-        postAs(creator.token(), Map.of("amountKopecks", 300_001L, "tronAddress", TRON), "/api/earnings/payouts")
+        postAs(creator.token(), tronPayout(300_001L, TRON), "/api/earnings/payouts")
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(startsWith("Свободных средств не хватает")));
-        postAs(creator.token(), Map.of("amountKopecks", 0L, "tronAddress", TRON), "/api/earnings/payouts")
+        postAs(creator.token(), tronPayout(0L, TRON), "/api/earnings/payouts")
                 .andExpect(status().isBadRequest());
         // Из кошелька выводится не меньше 10 $
-        postAs(creator.token(), Map.of("amountKopecks", 999L, "tronAddress", TRON), "/api/earnings/payouts")
+        postAs(creator.token(), tronPayout(999L, TRON), "/api/earnings/payouts")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", containsString("Минимальная сумма вывода")));
         assertThat(getAs(creator.token(), "/api/earnings").json().get("minPayoutKopecks").asLong()).isEqualTo(1_000L);
@@ -83,7 +88,7 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         postAs(creator.token(), null, "/api/earnings/payouts/{id}/confirm", earningId)
                 .andExpect(status().isBadRequest());
 
-        JsonNode payout = postAs(creator.token(), Map.of("amountKopecks", 200_000L, "tronAddress", " " + TRON + " "),
+        JsonNode payout = postAs(creator.token(), tronPayout(200_000L, " " + TRON + " "),
                 "/api/earnings/payouts").andExpect(status().isCreated()).json();
         String payoutId = payout.at("/transaction/publicId").asText();
         assertThat(payout.at("/transaction/status").asText()).isEqualTo("PENDING");
@@ -100,10 +105,13 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         assertThat(getAs(creator.token(), "/api/earnings").json().get("balanceKopecks").asLong()).isEqualTo(300_000L);
 
         // Вторая заявка: финансист отправил, креатор подтвердил получение
-        String secondId = postAs(creator.token(), Map.of("amountKopecks", 250_000L, "tronAddress", TRON),
+        String secondId = postAs(creator.token(), tronPayout(250_000L, TRON),
                 "/api/earnings/payouts").andExpect(status().isCreated()).json().at("/transaction/publicId").asText();
         Actor finance = newStaff(Role.FINANCE_MANAGER);
-        postAs(finance.token(), Map.of("txId", "tron-tx-1", "proofKeys", List.of("transfer-proofs/receipt.png")),
+        String claimedAt = postAs(finance.token(), null, "/api/finance/payouts/{id}/claim", secondId)
+                .andExpect(status().isOk()).json().at("/transfer/claimedAt").asText();
+        postAs(finance.token(), Map.of("txId", "tron-tx-1", "proofKeys", List.of("transfer-proofs/receipt.png"),
+                        "claimedAt", claimedAt),
                 "/api/finance/payouts/{id}/sent", secondId).andExpect(status().isOk())
                 .andExpect(jsonPath("$.transaction.status").value("SENT"));
         postAs(creator.token(), null, "/api/earnings/payouts/{id}/cancel", secondId).andExpect(status().isConflict());
@@ -119,6 +127,63 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         assertThat(paid.get("reservedKopecks").asLong()).isZero();
         assertThat(getAs(creator.token(), "/api/earnings/operations").json()).hasSize(3);
         getAs(creator.token(), "/api/earnings/operations/{id}", "NOPE0000").andExpect(status().isNotFound());
+    }
+
+    @Test
+    void previousCreditsCannotFundAnotherVideoWhenOldAccrualsAreStillInTheQueue() {
+        Actor customer = fundedCustomer(FUNDS);
+        UUID campaign = launchCampaign(customer, Map.of("ratePerThousandKopecks", BUDGET / 2));
+        UUID early = submittedApplication(newCreator(), campaign);
+        UUID late = submittedApplication(newCreator(), campaign);
+        decide(customer, late, "APPROVED", null).andExpect(status().isOk());
+        for (UUID id : List.of(early, late)) {
+            postViews(id, 2_000L, null).andExpect(status().isOk());
+            ageSnapshots(id, Duration.ofDays(8));
+        }
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        assertThat(longColumn("select credited_kopecks from application where id = ?", late)).isEqualTo(BUDGET);
+
+        // Состояние до исправления: одобрение ранней заявки заняло половину уже выплаченного бюджета.
+        jdbc.update("""
+                update application set status = 'APPROVED', accrued_kopecks = ?, payout_reduction_percent = 50,
+                       payout_reduction_reason = 'Без звука', payout_reduction_prior_credits_kopecks = 0 where id = ?
+                """, BUDGET / 2, early);
+        jdbc.update("update application set accrued_kopecks = ? where id = ?", BUDGET / 2, late);
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+
+        assertThat(longColumn("select accrued_kopecks from application where id = ?", early)).isZero();
+        assertThat(longColumn("select credited_kopecks from application where id = ?", early)).isZero();
+        assertThat(longColumn("select accrued_kopecks from application where id = ?", late)).isEqualTo(BUDGET);
+        assertThat(longColumn("select credited_kopecks from application where id = ?", late)).isEqualTo(BUDGET);
+        assertThat(longColumn("select sum(amount_kopecks) from wallet_transaction "
+                + "where campaign_id = ? and type = 'EARNING'", campaign)).isEqualTo(BUDGET);
+        assertThat(longColumn("select spent_kopecks from campaign where id = ?", campaign)).isEqualTo(BUDGET);
+    }
+
+    @Test
+    void loweringBudgetCannotRefundPreviouslyPaidMoneyWhenHistoricalSpentIsStale() {
+        Actor customer = fundedCustomer(FUNDS);
+        UUID campaign = launchCampaign(customer);
+        UUID work = submittedApplication(newCreator(), campaign);
+        decide(customer, work, "APPROVED", null).andExpect(status().isOk());
+        postViews(work, 1_000L, null).andExpect(status().isOk());
+        ageSnapshots(work, Duration.ofDays(8));
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        assertThat(longColumn("select credited_kopecks from application where id = ?", work)).isEqualTo(RATE);
+
+        // Старый пересчёт после отклонения обнулил и резерв уже оплаченной работы.
+        jdbc.update("update application set status = 'REJECTED', accrued_kopecks = 0 where id = ?", work);
+        jdbc.update("update campaign set spent_kopecks = 0 where id = ?", campaign);
+        Map<String, Object> body = campaignFields();
+        body.put("budgetKopecks", 0L);
+        putAs(customer.token(), body, "/api/campaigns/{id}", campaign).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(startsWith("Бюджет нельзя опустить ниже")));
+        assertThat(longColumn("select budget_kopecks from campaign where id = ?", campaign)).isEqualTo(BUDGET);
+        assertThat(longColumn("select balance_kopecks from wallet where user_id = ?", customer.id()))
+                .isEqualTo(FUNDS - BUDGET);
+        assertThat(longColumn("select count(*) from wallet_transaction where campaign_id = ? and type = 'RELEASE'",
+                campaign)).isZero();
     }
 
     @Test
@@ -171,7 +236,7 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         assertThat(wallet.get("balanceKopecks").asLong()).isZero();
         assertThat(wallet.get("pendingKopecks").asLong()).isZero();
         assertThat(wallet.get("payoutAvailable").asBoolean()).isFalse();
-        postAs(creator.token(), Map.of("amountKopecks", 1_000L, "tronAddress", TRON), "/api/earnings/payouts")
+        postAs(creator.token(), tronPayout(1_000L, TRON), "/api/earnings/payouts")
                 .andExpect(status().isForbidden());
 
         // Разблокировали вручную до «ограничен»: каждый ролик теперь ждёт ручной проверки антифрода
@@ -196,7 +261,7 @@ class EarningsBusinessTest extends CreatorFlowSupport {
     void earningsAreCreatorOnly() {
         Actor customer = fundedCustomer(1L);
         getAs(customer.token(), "/api/earnings").andExpect(status().isForbidden());
-        postAs(customer.token(), Map.of("amountKopecks", 1_000L, "tronAddress", TRON), "/api/earnings/payouts")
+        postAs(customer.token(), tronPayout(1_000L, TRON), "/api/earnings/payouts")
                 .andExpect(status().isForbidden());
         getAs(null, "/api/earnings/operations").andExpect(status().is4xxClientError());
         // Начисление вручную — только сервису и админам

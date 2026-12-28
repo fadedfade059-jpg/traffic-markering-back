@@ -14,6 +14,7 @@ import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.partner.Partner;
 import ru.trafficmarkering.repository.LoginCodeStore;
+import ru.trafficmarkering.repository.TrafficRegistrationStore;
 import ru.trafficmarkering.repository.UserRepository;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.auth.JwtTokenService;
@@ -24,6 +25,7 @@ import ru.trafficmarkering.service.user.AccountProvisioningService;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -59,7 +61,7 @@ class AuthServiceImplTest {
         partnerService = mock(PartnerService.class);
         authService = new AuthServiceImpl(userRepository, loginCodeStore, emailService, jwtTokenService,
                 currentUserService, accountProvisioningService, partnerService,
-                mock(ru.trafficmarkering.service.storage.FileStorage.class));
+                mock(ru.trafficmarkering.service.storage.FileStorage.class), mock(TrafficRegistrationStore.class));
         when(partnerService.findByCode(any())).thenReturn(Optional.empty());
         when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
         when(loginCodeStore.save(any(LoginCode.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -120,7 +122,7 @@ class AuthServiceImplTest {
     void verifyReturnsTokenAndMarksCodeUsed() {
         LoginCode code = freshCode("123456");
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(code));
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(verifiedUser(Role.CREATOR)));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.of(verifiedUser(Role.CREATOR)));
         when(jwtTokenService.createToken(EMAIL, Role.CREATOR, "Аня")).thenReturn("jwt");
 
         AuthResponseDTO response = authService.verify(EMAIL, " 123456 ");
@@ -164,7 +166,7 @@ class AuthServiceImplTest {
     void verifyMarksFreshlyRegisteredUserAsVerified() {
         User user = User.builder().id(1L).username(EMAIL).name("Аня").role(Role.CUSTOMER).build();
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(freshCode("123456")));
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(user));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.of(user));
         when(jwtTokenService.createToken(EMAIL, Role.CUSTOMER, "Аня")).thenReturn("jwt");
 
         authService.verify(EMAIL, "123456");
@@ -175,7 +177,7 @@ class AuthServiceImplTest {
 
     @Test
     void registerCreatesUserWithProfileAndSendsCode() {
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.empty());
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
         authService.register(RegisterRequestDTO.builder().email(EMAIL).name(" Аня ").role(Role.CREATOR).build());
@@ -193,22 +195,25 @@ class AuthServiceImplTest {
     void registerRemembersPartnerWhoInvitedCustomer() {
         Partner partner = Partner.builder().id(5L).code("K7Q2M9XA").build();
         when(partnerService.findByCode(" k7q2m9xa ")).thenReturn(Optional.of(partner));
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.empty());
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
+        UUID eventId = UUID.randomUUID();
         authService.register(RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CUSTOMER)
-                .referralCode(" k7q2m9xa ").build());
+                .referralCode(" k7q2m9xa ").trafficEventId(eventId.toString()).build());
 
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(saved.capture());
         assertThat(saved.getValue().getReferredBy()).isSameAs(partner);
+        assertThat(saved.getValue().getReferredRole()).isEqualTo(Role.CUSTOMER);
+        assertThat(saved.getValue().getPendingTrafficEventId()).isEqualTo(eventId);
     }
 
     @Test
-    void registerIgnoresInvitationForCreator() {
-        when(partnerService.findByCode("K7Q2M9XA"))
-                .thenReturn(Optional.of(Partner.builder().id(5L).code("K7Q2M9XA").build()));
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
+    void registerRemembersPartnerWhoInvitedCreator() {
+        Partner partner = Partner.builder().id(5L).code("K7Q2M9XA").build();
+        when(partnerService.findByCode("K7Q2M9XA")).thenReturn(Optional.of(partner));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.empty());
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
         authService.register(RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CREATOR)
@@ -216,12 +221,13 @@ class AuthServiceImplTest {
 
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(saved.capture());
-        assertThat(saved.getValue().getReferredBy()).isNull();
+        assertThat(saved.getValue().getReferredBy()).isSameAs(partner);
+        assertThat(saved.getValue().getReferredRole()).isEqualTo(Role.CREATOR);
     }
 
     @Test
     void registerWithUnknownInvitationStillCreatesCustomer() {
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.empty());
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
         authService.register(RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CUSTOMER)
@@ -230,13 +236,14 @@ class AuthServiceImplTest {
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(saved.capture());
         assertThat(saved.getValue().getReferredBy()).isNull();
+        assertThat(saved.getValue().getReferredRole()).isNull();
         verify(emailService).sendEmail(eq(EMAIL), anyString(), anyString());
     }
 
     @Test
     void registerRejectsStaffEmailEvenIfUnverified() {
         User staff = User.builder().id(7L).username(EMAIL).name("Финансист").role(Role.FINANCE_MANAGER).build();
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(staff));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.of(staff));
 
         assertThatThrownBy(() -> authService.register(
                 RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CUSTOMER).build()))
@@ -249,7 +256,7 @@ class AuthServiceImplTest {
 
     @Test
     void registerRejectsVerifiedEmail() {
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(verifiedUser(Role.CUSTOMER)));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.of(verifiedUser(Role.CUSTOMER)));
 
         assertThatThrownBy(() -> authService.register(
                 RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CREATOR).build()))
@@ -262,7 +269,7 @@ class AuthServiceImplTest {
     @Test
     void registerOverwritesUnverifiedUser() {
         User stale = User.builder().id(1L).username(EMAIL).name("Кто-то").role(Role.CUSTOMER).build();
-        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(stale));
+        when(userRepository.findForRegistration(EMAIL)).thenReturn(Optional.of(stale));
         when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
 
         authService.register(RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CREATOR).build());
@@ -280,7 +287,7 @@ class AuthServiceImplTest {
 
         assertThat(me.role()).isEqualTo("CUSTOMER");
         assertThat(me.tabs()).extracting(CabinetTabDTO::key)
-                .containsExactly("OVERVIEW", "CAMPAIGNS", "WALLET", "RATING", "PROFILE");
+                .containsExactly("OVERVIEW", "CAMPAIGNS", "WALLET", "REFERRAL", "RATING", "PROFILE");
         assertThat(me.tabs().get(0).path()).isEqualTo("/app");
         assertThat(me.tabs().get(0).exact()).isTrue();
         assertThat(me.tabs().get(1).label()).isEqualTo("Мои кампании");
@@ -289,16 +296,24 @@ class AuthServiceImplTest {
     }
 
     @Test
-    void meAddsReferralTabForPartnerFirst() {
-        User partner = verifiedUser(Role.CUSTOMER);
-        when(currentUserService.require()).thenReturn(partner);
-        when(partnerService.isPartner(partner)).thenReturn(true);
-
+    void creatorCanFindPartnerProgramBeforeActivation() {
+        when(currentUserService.require()).thenReturn(verifiedUser(Role.CREATOR));
         CurrentUserDTO me = authService.me();
-
         assertThat(me.tabs()).extracting(CabinetTabDTO::key)
-                .containsExactly("REFERRAL", "OVERVIEW", "CAMPAIGNS", "WALLET", "RATING", "PROFILE");
-        assertThat(me.tabs().get(0).path()).isEqualTo("/app/referral");
+                .containsExactly("OVERVIEW", "BOARD", "APPLICATIONS", "EARNINGS", "REFERRAL", "STUDIO", "RATING", "PROFILE");
+        assertThat(me.tabs().get(4).path()).isEqualTo("/app/referral");
+        assertThat(me.tabs().get(4).label()).isEqualTo("Партнёрская программа");
+    }
+
+    @Test
+    void staffSeePartnerTabBeforeActivationWithoutMovingTheirQuickLinks() {
+        for (Role role : new Role[]{Role.ADMIN, Role.SUPER_ADMIN}) {
+            when(currentUserService.require()).thenReturn(verifiedUser(role));
+            assertThat(authService.me().tabs()).extracting(CabinetTabDTO::key)
+                    .containsOnlyOnce("REFERRAL")
+                    .startsWith("OVERVIEW", "DASHBOARD", role == Role.ADMIN ? "BOARD" : "CAMPAIGNS",
+                            role == Role.ADMIN ? "CAMPAIGNS" : "CUSTOMER_WALLETS");
+        }
     }
 
     @Test

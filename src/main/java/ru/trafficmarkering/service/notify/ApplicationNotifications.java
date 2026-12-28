@@ -16,7 +16,9 @@ public class ApplicationNotifications {
     /** Креатор приложил ролик — рекламодателю пора его посмотреть */
     public void submitted(Application application) {
         Campaign campaign = application.getCampaign();
-        String body = campaign.paysBySnapshot()
+        String body = application.isBrandSubmission()
+                ? application.getCreator().getName() + " подал ролик бренд-аккаунта. Проверьте публикацию и замер просмотров."
+                : campaign.paysBySnapshot()
                 ? application.getCreator().getName() + " подал работу. Просмотры уже зафиксированы на момент подачи — "
                         + "проверьте ролик и выбранные надбавки за ссылку и промокод."
                 : application.getCreator().getName() + " прислал ролик. Посмотрите и одобрите — "
@@ -48,9 +50,19 @@ public class ApplicationNotifications {
     public void decided(Application application) {
         String campaign = "«" + application.getCampaign().getTitle() + "»";
         switch (application.getStatus()) {
-            case APPROVED -> notifier.notify(application.getCreator(), "✅ Ролик одобрен",
-                    "Ваш ролик по кампании " + campaign + " одобрили. Просмотры теперь учитываются "
-                            + "и начисляются в заработок.", "Мои работы", "/app/applications");
+            case APPROVED -> {
+                String details = application.getPayoutReductionPercent() == null
+                        ? (application.isBrandSubmission() ? "Выплата за зафиксированные просмотры поступила в холд."
+                        : "Просмотры теперь учитываются и начисляются в заработок.")
+                        : "Выплату снизили на " + application.getPayoutReductionPercent()
+                                + "%.\nПричина: " + application.getPayoutReductionReason();
+                if (application.getBrandBonusKopecks() != null) {
+                    details += "\nБонус за серию — "
+                            + ru.trafficmarkering.util.MoneyUtil.formatRubles(application.getBrandBonusKopecks()) + ".";
+                }
+                notifier.notify(application.getCreator(), "✅ Ролик одобрен",
+                        "Ваш ролик по кампании " + campaign + " одобрили. " + details, "Мои работы", "/app/applications");
+            }
             case REJECTED -> notifier.notify(application.getCreator(), "Ролик отклонён",
                     "Ролик по кампании " + campaign + " не приняли."
                             + (application.getRejectionReason() != null

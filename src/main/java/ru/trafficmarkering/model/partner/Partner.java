@@ -17,6 +17,9 @@ import lombok.Setter;
 import lombok.ToString;
 import org.hibernate.annotations.CreationTimestamp;
 import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.Role;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.EnumType;
 
 import java.time.Instant;
 import java.util.Locale;
@@ -41,6 +44,14 @@ public class Partner {
     @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "user_id", nullable = false, unique = true)
     private User user;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "owner_role", updatable = false, nullable = false, length = 32)
+    private Role ownerRole = Role.CUSTOMER;
+
+    @Column(name = "legacy_customer_rate", updatable = false, nullable = false)
+    private boolean legacyCustomerRate;
 
     @Column(nullable = false, unique = true, length = CODE_MAX_LENGTH, updatable = false)
     private String code;

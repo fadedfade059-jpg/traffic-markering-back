@@ -1,12 +1,16 @@
 package ru.trafficmarkering.service.studio.telegram;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.google.common.hash.Hashing;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
+import ru.trafficmarkering.brand.bot.BrandBot;
 import ru.trafficmarkering.service.auth.telegram.TelegramIdentity;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import ru.trafficmarkering.config.StudioProperties;
 import ru.trafficmarkering.dto.studio.StudioJobDTO;
 import ru.trafficmarkering.model.User;
@@ -20,6 +24,7 @@ import ru.trafficmarkering.repository.StudioChatDraftRepository;
 import ru.trafficmarkering.repository.StudioJobRepository;
 import ru.trafficmarkering.repository.StudioProfileRepository;
 import ru.trafficmarkering.repository.UserRepository;
+import ru.trafficmarkering.service.admin.TrafficLinkService;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService;
 import ru.trafficmarkering.service.studio.StudioException;
 import ru.trafficmarkering.service.studio.StudioService;
@@ -27,6 +32,8 @@ import ru.trafficmarkering.service.studio.StudioSettings;
 import ru.trafficmarkering.service.studio.StudioStorage;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -57,6 +64,7 @@ import static ru.trafficmarkering.service.studio.telegram.TelegramClient.urlButt
 @Slf4j
 @Component
 public class StudioBot {
+    @Autowired private DeliveryGuard guard = DeliveryGuard.standard();
 
     /** Быстрые режимы для видео из чата — как в исходном боте */
     static final Map<String, QuickMode> QUICK_MODES = quickModes();
@@ -104,6 +112,8 @@ public class StudioBot {
     private final String studioUrl;
     private final String appUrl;
     private final TelegramAuthBot authBot;
+    private final TrafficLinkService traffic;
+    private final BrandBot brands;
     private final Map<Long, Boolean> seenUpdates = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, false) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Long, Boolean> eldest) {
@@ -120,8 +130,10 @@ public class StudioBot {
     public StudioBot(TelegramClient client, StudioService studio, StudioNotifier notifier, StudioStorage storage,
                      StudioProfileRepository profiles, StudioChatDraftRepository drafts, StudioJobRepository jobs,
                      UserRepository users, StudioProperties properties, @Value("${studio.site-url}") String frontUrl,
-                     TelegramAuthBot authBot) {
+                     TelegramAuthBot authBot, TrafficLinkService traffic, BrandBot brands) {
+        this.brands = brands;
         this.authBot = authBot;
+        this.traffic = traffic;
         this.client = client;
         this.studio = studio;
         this.notifier = notifier;
@@ -149,25 +161,27 @@ public class StudioBot {
         try {
             executor.execute(() -> handle(update));
         } catch (RejectedExecutionException e) {
-            log.warn("Видео-студия: очередь бота переполнена, обновление {} пропущено", updateId);
+            if (guard.restricted()) log.warn("Видео-студия: очередь тестового бота переполнена");
+            else log.warn("Видео-студия: очередь бота переполнена, обновление {} пропущено", updateId);
         }
     }
 
     void handle(JsonNode update) {
         try {
             if (update.has("message")) {
-                onMessage(update.get("message"));
+                onMessage(update.get("message"), update.path("update_id").asLong(-1));
             } else if (update.has("callback_query")) {
                 onCallback(update.get("callback_query"));
             }
         } catch (RuntimeException e) {
-            log.error("Видео-студия: ошибка обработки обновления Telegram", e);
+            if (guard.restricted()) log.error("Видео-студия: ошибка обработки тестового обновления Telegram");
+            else log.error("Видео-студия: ошибка обработки обновления Telegram", e);
         }
     }
 
     // ───────────────────────── сообщения ─────────────────────────
 
-    private void onMessage(JsonNode message) {
+    private void onMessage(JsonNode message, long updateId) {
         JsonNode chat = message.path("chat");
         if (!"private".equals(chat.path("type").asText())) {
             return;
@@ -203,6 +217,14 @@ public class StudioBot {
             return;
         }
         Optional<User> user = userOf(telegramId);
+        if ("/start".equals(command) && argument.matches("src_[a-zA-Z0-9_-]{16}")
+                && telegramId > 0 && telegramId == chatId) {
+            UUID eventId = recordSource(argument.substring(4), updateId, message.path("date").asLong());
+            if (user.isEmpty() && eventId != null) {
+                authBot.askSourceConsent(chatId, eventId);
+                return;
+            }
+        }
         if (user.isEmpty()) {
             // Незнакомый Telegram: предлагаем войти в аккаунт с почтой или завести новый.
             // Ссылка ?start=creator|customer сразу предлагает учётку этой роли со своим приветствием
@@ -211,8 +233,11 @@ public class StudioBot {
             return;
         }
         User owner = user.get();
+        if (telegramId == chatId && chatId > 0 && brands.message(owner, chatId, command, argument, message)) {
+            return;
+        }
         if (!StudioService.allowed(owner)) {
-            // Рекламодателю бот — только уведомления и вход; монтаж видео — у креаторов
+            // Монтаж видео — у креаторов
             if ("/account".equals(command)) {
                 reply(chatId, accountText(owner), null);
             } else {
@@ -236,6 +261,28 @@ public class StudioBot {
             default -> reply(chatId, "Пришлите видео до " + properties.telegramIncomingLabel() + " — бот смонтирует его по шаблону или предложит режимы. "
                     + "Команды: /jobs, /latest, /history, /templates, /help.", null);
         }
+    }
+
+    private UUID recordSource(String code, long updateId, long sentAt) {
+        try {
+            UUID eventId = sourceEventId(code, updateId, sentAt);
+            return traffic.recordVisit(code, eventId) ? eventId : null;
+        } catch (RuntimeException e) {
+            log.warn("Не удалось учесть запуск бота. Продолжаем без аналитики ({})", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private UUID sourceEventId(String code, long updateId, long sentAt) {
+        // Один непрозрачный ключ на обновление даже после перезапуска. В нём нет id пользователя или чата.
+        if (updateId < 0 || !properties.getTelegram().enabled()) {
+            return UUID.randomUUID();
+        }
+        byte[] key = properties.getTelegram().getBotToken().getBytes(StandardCharsets.UTF_8);
+        ByteBuffer bytes = ByteBuffer.wrap(Hashing.hmacSha256(key)
+                .hashString("offer-studio-visit:v1:" + code + ":" + updateId + ":" + sentAt, StandardCharsets.UTF_8)
+                .asBytes());
+        return new UUID(bytes.getLong(), bytes.getLong());
     }
 
     private void link(long chatId, long telegramId, String tgUsername, String code) {
@@ -270,6 +317,7 @@ public class StudioBot {
                 + "Кабинет открывается кнопкой ниже — вход уже выполнен.",
                 keyboard(List.of(
                         List.of(appButton("📱 Открыть Offer", appUrl)),
+                        List.of(BrandBot.menuButton()),
                         List.of(button("🔐 Войти в браузере", TelegramAuthBot.LOGIN_CALLBACK)))));
     }
 
@@ -289,6 +337,7 @@ public class StudioBot {
                 + "Сегодня осталось задач: " + remainingText(owner) + ". Большие исходники, баннеры и фоны — на сайте.",
                 keyboard(List.of(
                         List.of(appButton("📱 Открыть Offer", appUrl)),
+                        List.of(BrandBot.menuButton()),
                         List.of(button("🔐 Войти в браузере", TelegramAuthBot.LOGIN_CALLBACK),
                                 appButton("🎬 Видео-студия", studioUrl)))));
     }
@@ -423,7 +472,8 @@ public class StudioBot {
             }
         } catch (IOException e) {
             storage.delete(key);
-            log.error("Видео-студия: импорт из Telegram", e);
+            if (guard.restricted()) log.error("Видео-студия: сбой тестового импорта из Telegram");
+            else log.error("Видео-студия: импорт из Telegram", e);
             reply(chatId, "Не удалось сохранить видео. Попробуйте ещё раз.", null, replyTo);
         } finally {
             if (temp != null) {
@@ -605,6 +655,10 @@ public class StudioBot {
         JsonNode message = callback.path("message");
         long chatId = message.path("chat").path("id").asLong(telegramId);
         Long messageId = message.has("message_id") ? message.get("message_id").asLong() : null;
+        if (data.startsWith(TelegramAuthBot.SOURCE_CALLBACK)) {
+            authBot.onSourceCallback(callbackId, data, callback.path("from"), message);
+            return;
+        }
         if (authBot.onCallback(callbackId, data, callback.path("from"), chatId, messageId)) {
             return;
         }
@@ -614,6 +668,10 @@ public class StudioBot {
             return;
         }
         User owner = user.get();
+        if (data.startsWith(BrandBot.PREFIX)) {
+            brands.callback(owner, callback);
+            return;
+        }
         if (!StudioService.allowed(owner)) {
             client.answerCallback(callbackId, "Монтаж видео доступен креаторам");
             return;
@@ -719,7 +777,8 @@ public class StudioBot {
         try {
             client.sendMessage(chatId, html, markup, replyTo);
         } catch (TelegramClient.TelegramException e) {
-            log.warn("Видео-студия: сообщение в чат {} не отправлено: {}", chatId, e.getMessage());
+            if (guard.restricted()) log.warn("Видео-студия: доставка тестового сообщения не подтверждена");
+            else log.warn("Видео-студия: сообщение в чат {} не отправлено: {}", chatId, e.getMessage());
         }
     }
 

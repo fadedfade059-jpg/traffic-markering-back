@@ -18,6 +18,7 @@ import static ru.trafficmarkering.model.CabinetTab.OVERVIEW;
 import static ru.trafficmarkering.model.CabinetTab.PAYOUTS;
 import static ru.trafficmarkering.model.CabinetTab.PROFILE;
 import static ru.trafficmarkering.model.CabinetTab.RATING;
+import static ru.trafficmarkering.model.CabinetTab.REFERRAL;
 import static ru.trafficmarkering.model.CabinetTab.STUDIO;
 import static ru.trafficmarkering.model.CabinetTab.TOP_UPS;
 import static ru.trafficmarkering.model.CabinetTab.USERS;
@@ -56,15 +57,20 @@ public enum Role {
 
     public Set<CabinetTab> tabs() {
         return switch (this) {
-            case CUSTOMER -> EnumSet.of(OVERVIEW, RATING, CAMPAIGNS, WALLET, PROFILE);
-            case CREATOR -> EnumSet.of(OVERVIEW, BOARD, RATING, APPLICATIONS, EARNINGS, STUDIO, PROFILE);
+            case CUSTOMER -> EnumSet.of(OVERVIEW, CAMPAIGNS, WALLET, REFERRAL, RATING, PROFILE);
+            case CREATOR -> EnumSet.of(OVERVIEW, BOARD, APPLICATIONS, EARNINGS, REFERRAL, STUDIO, RATING, PROFILE);
             case FINANCE_MANAGER -> EnumSet.of(OVERVIEW, RATING, CUSTOMER_WALLETS, TOP_UPS, PAYOUTS, OPERATIONS);
-            case ADMIN -> EnumSet.of(OVERVIEW, BOARD, RATING, CAMPAIGNS, APPLICATIONS, WALLET, EARNINGS,
-                    MODERATION, FRAUD, CREATOR_TRUST, STUDIO, PROFILE);
-            case SUPER_ADMIN -> EnumSet.of(OVERVIEW, DASHBOARD, RATING, CAMPAIGNS, CUSTOMER_WALLETS, TOP_UPS, PAYOUTS,
+            case ADMIN -> EnumSet.of(OVERVIEW, DASHBOARD, BOARD, RATING, CAMPAIGNS, APPLICATIONS, WALLET, EARNINGS, REFERRAL,
+                    PAYOUTS, MODERATION, FRAUD, CREATOR_TRUST, STUDIO, PROFILE);
+            case SUPER_ADMIN -> EnumSet.of(OVERVIEW, DASHBOARD, RATING, CAMPAIGNS, CUSTOMER_WALLETS, REFERRAL, TOP_UPS, PAYOUTS,
                     OPERATIONS, MODERATION, FRAUD, CREATOR_TRUST, USERS, BROADCASTS, STUDIO);
             case SERVICE -> EnumSet.noneOf(CabinetTab.class);
         };
+    }
+
+    /** Управление выплатами креаторов не даёт прав на прочие финансовые операции. */
+    public boolean canManagePayouts() {
+        return isAdmin() || this == FINANCE_MANAGER;
     }
 
     public boolean isAdmin() {

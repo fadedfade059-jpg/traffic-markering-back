@@ -20,12 +20,14 @@ import ru.trafficmarkering.model.fraud.FraudStatus;
 import ru.trafficmarkering.model.fraud.TrustLevel;
 import ru.trafficmarkering.repository.GetterViewSnapshot;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
+import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import org.springframework.test.util.ReflectionTestUtils;
 import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.PlacementState;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.PaymentModel;
+import ru.trafficmarkering.model.wallet.PayoutNetwork;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.Wallet;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
@@ -40,6 +42,7 @@ import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.repository.SaverWallet;
 import ru.trafficmarkering.repository.SaverWalletTransaction;
 import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.storage.FileStorage;
 import ru.trafficmarkering.service.wallet.WalletLedger;
 import ru.trafficmarkering.service.wallet.impl.WalletLedgerTestSupport;
@@ -79,12 +82,15 @@ class EarningsServiceImplTest {
     private final CreatorTrustService creatorTrustService = mock(CreatorTrustService.class);
     private final FraudProperties fraudProperties = new FraudProperties();
     private final UsdtRateService usdtRateService = mock(UsdtRateService.class);
+    private final ReferralRewardService referrals = mock(ReferralRewardService.class);
 
     private final WalletLedger ledger = WalletLedgerTestSupport.ledger(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction);
     private final EarningsServiceImpl service = new EarningsServiceImpl(ledger,
             WalletLedgerTestSupport.reader(getterTransfer, fileStorage), getterWalletTransaction,
             getterTransfer, saverTransfer, getterApplication, saverApplication, currentUserService,
-            getterViewSnapshot, creatorTrustService, fraudProperties, usdtRateService, new CommissionProperties());
+            getterViewSnapshot, creatorTrustService, fraudProperties, usdtRateService, new CommissionProperties(),
+            mock(CampaignAccrualService.class), mock(PayoutFunding.class),
+            mock(ru.trafficmarkering.repository.GetterCampaign.class), referrals);
 
     private final User creator = User.builder().id(1L).username("anna@traffic.ru").name("Аня").role(Role.CREATOR).build();
     private final Wallet wallet = Wallet.builder().id(10L).user(creator).balanceKopecks(7_000_00L).build();
@@ -117,6 +123,11 @@ class EarningsServiceImplTest {
         ReflectionTestUtils.setField(service, "minPayoutUsd", 10L);
     }
 
+    private static PayoutCreateRequestDTO tronRequest(long amount, String address) {
+        return PayoutCreateRequestDTO.builder().amountKopecks(amount).network(PayoutNetwork.TRC20)
+                .walletAddress(address).expectedTransferKopecks(amount - (amount + 5) / 10 - 550).build();
+    }
+
     private WalletTransaction payout(long amount, WalletTransactionStatus status) {
         return WalletTransaction.builder().id(100L).publicId("PO000100").wallet(wallet).type(WalletTransactionType.PAYOUT)
                 .amountKopecks(-amount).balanceAfterKopecks(wallet.balance()).status(status)
@@ -126,7 +137,7 @@ class EarningsServiceImplTest {
     @Test
     void requestPayoutReservesMoneyAndCreatesPendingRequest() {
         OperationDetailDTO detail = service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(5_000_00L).tronAddress(" " + TRON + " ").build());
+                tronRequest(5_000_00L, " " + TRON + " "));
 
         assertThat(wallet.balance()).isEqualTo(2_000_00L);
         assertThat(detail.transaction().type()).isEqualTo("PAYOUT");
@@ -135,7 +146,9 @@ class EarningsServiceImplTest {
         assertThat(detail.transfer().tronAddress()).isEqualTo(TRON);
         assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("1");
         assertThat(detail.transfer().commissionKopecks()).isEqualTo(500_00L);
-        assertThat(detail.transfer().transferKopecks()).isEqualTo(4_500_00L);
+        assertThat(detail.transfer().transferKopecks()).isEqualTo(4_494_50L);
+        assertThat(detail.transfer().networkFeeKopecks()).isEqualTo(550L);
+        assertThat(detail.transfer().network()).isEqualTo(PayoutNetwork.TRC20);
         assertThat(detail.transaction().source().label()).isEqualTo("Кошелёк креатора · Аня");
         assertThat(detail.transaction().destination().label()).isEqualTo("TRON · " + TRON);
         ArgumentCaptor<Transfer> saved = ArgumentCaptor.forClass(Transfer.class);
@@ -146,16 +159,28 @@ class EarningsServiceImplTest {
     @Test
     void requestPayoutAcceptsExactlyTheMinimum() {
         OperationDetailDTO detail = service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(10_00L).tronAddress(TRON).build());
+                tronRequest(10_00L, TRON));
 
         assertThat(detail.transaction().amountKopecks()).isEqualTo(-10_00L);
         assertThat(wallet.balance()).isEqualTo(6_990_00L);
     }
 
     @Test
+    void requestPayoutRefusesZeroOrNegativeNetEvenIfTheMinimumIsLowered() {
+        ReflectionTestUtils.setField(service, "minPayoutUsd", 1L);
+        for (long amount : List.of(611L, 610L)) {
+            assertThatThrownBy(() -> service.requestPayout(tronRequest(amount, TRON)))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .hasMessageContaining("после комиссий");
+        }
+        verify(saverTransfer, never()).save(any());
+        assertThat(wallet.balance()).isEqualTo(7_000_00L);
+    }
+
+    @Test
     void requestPayoutRejectsAmountBelowMinimum() {
         assertThatThrownBy(() -> service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(9_99L).tronAddress(TRON).build()))
+                tronRequest(9_99L, TRON)))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("Минимальная сумма вывода — 10\u00A0$")
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
@@ -167,7 +192,7 @@ class EarningsServiceImplTest {
     @Test
     void requestPayoutRejectsNonTronAddress() {
         assertThatThrownBy(() -> service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(5_000_00L).tronAddress("0x1234").build()))
+                tronRequest(5_000_00L, "0x1234")))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("TRON");
         verify(saverWalletTransaction, never()).save(any());
@@ -176,7 +201,7 @@ class EarningsServiceImplTest {
     @Test
     void requestPayoutRejectsMoreThanAvailable() {
         assertThatThrownBy(() -> service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(7_000_01L).tronAddress(TRON).build()))
+                tronRequest(7_000_01L, TRON)))
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
@@ -212,6 +237,7 @@ class EarningsServiceImplTest {
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
 
+        verify(referrals, never()).reward(any(), any());
         pending.setStatus(WalletTransactionStatus.SENT);
         Transfer transfer = Transfer.builder().transaction(pending).tronAddress(TRON).build();
         when(getterTransfer.getByTransactionId(100L)).thenReturn(Optional.of(transfer));
@@ -219,6 +245,7 @@ class EarningsServiceImplTest {
         OperationDetailDTO detail = service.confirmPayout("PO000100");
 
         assertThat(detail.transaction().status()).isEqualTo("CONFIRMED");
+        verify(referrals).reward(pending, transfer);
         assertThat(transfer.getConfirmedAt()).isNotNull();
         assertThat(transfer.getClosedAt()).isNotNull();
     }
@@ -279,6 +306,15 @@ class EarningsServiceImplTest {
     }
 
     @Test
+    void reducedMinimumStillRequiresAPositiveNetOnAtLeastOneNetwork() {
+        ReflectionTestUtils.setField(service, "minPayoutUsd", 1L);
+        wallet.setBalanceKopecks(333L);
+        assertThat(service.myWallet().payoutAvailable()).isFalse();
+        wallet.setBalanceKopecks(334L);
+        assertThat(service.myWallet().payoutAvailable()).isTrue();
+    }
+
+    @Test
     void myWalletSkipsFrozenAndRejectedApplicationsInPending() {
         Campaign campaign = campaign();
         Application clean = application(campaign, 1_000_00L, 0L);
@@ -311,7 +347,7 @@ class EarningsServiceImplTest {
         when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.BLOCKED);
 
         assertThatThrownBy(() -> service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(1_000_00L).tronAddress(TRON).build()))
+                tronRequest(1_000_00L, TRON)))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("заблокирован");
         assertThat(wallet.balance()).isEqualTo(7_000_00L);
@@ -447,6 +483,81 @@ class EarningsServiceImplTest {
     }
 
     @Test
+    void creditAccrued_reducesOnlyMaturedViewsAndNeverReducesTheBudgetCapTwice() {
+        ReflectionTestUtils.setField(service, "holdDays", 7);
+        Campaign campaign = campaign();
+        campaign.setRatePerThousandKopecks(100L);
+        // Бюджет ограничил начисление до 200 центов, модератор снизил его на 25% до 150.
+        Application work = application(campaign, 150L, 0L);
+        work.setPayoutReductionPercent(25);
+        Instant now = Instant.now();
+        when(getterViewSnapshot.getByApplicationId(work.getId()))
+                .thenReturn(List.of(snapshot(work, now, 3_000), snapshot(work, now.minus(Duration.ofDays(8)), 1_000)))
+                .thenReturn(List.of(snapshot(work, now.minus(Duration.ofDays(8)), 3_000)));
+        when(getterApplication.getCreditable()).thenReturn(List.of(work));
+
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(work.getCreditedKopecks()).isEqualTo(75L);
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(work.getCreditedKopecks()).isEqualTo(150L);
+        assertThat(service.creditAccrued()).isZero();
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 150L);
+    }
+
+    @Test
+    void brandHoldRejectsMissingSnapshotOrStalePositiveBalanceAfterRejection() {
+        Application work = application(campaign(), 950L, 0L);
+        work.setBrandTaskId(UUID.randomUUID());
+        Instant ago = Instant.now().minus(Duration.ofDays(10));
+        work.setModeratedAt(ago);
+        when(getterApplication.getCreditable()).thenReturn(List.of(work));
+        assertThat(service.creditAccrued()).isZero();
+        submitted(work, snapshot(work, ago, 1_249L), 1_249L);
+        work.setStatus(ApplicationStatus.REJECTED);
+        assertThat(service.creditAccrued()).isZero();
+        assertThat(work.getCreditedKopecks()).isZero();
+    }
+
+    @Test
+    void brandHoldStartsAtModerationAndCreditsTheSeriesExactlyOnce() {
+        ReflectionTestUtils.setField(service, "holdDays", 7);
+        Application work = application(campaign(), 950L, 0L);
+        work.setBrandTaskId(UUID.randomUUID());
+        work.setBrandBonusKopecks(500L);
+        Instant now = Instant.now();
+        submitted(work, snapshot(work, now.minus(Duration.ofDays(10)), 1_249L), 1_249L);
+        work.setModeratedAt(now.minus(Duration.ofDays(5)));
+        when(getterApplication.getCreditable()).thenReturn(List.of(work));
+        assertThat(service.creditAccrued()).isZero();
+        work.setModeratedAt(now.minus(Duration.ofDays(8)));
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(service.creditAccrued()).isZero();
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 950L);
+        verify(getterViewSnapshot, never()).getByApplicationId(work.getId());
+    }
+
+    @Test
+    void creditAccrued_reducesSnapshotBaseAndOnlyEarnedBonuses() {
+        ReflectionTestUtils.setField(service, "holdDays", 7);
+        Campaign campaign = campaign();
+        campaign.setPaymentModel(PaymentModel.SNAPSHOT);
+        Application work = application(campaign, 640_00L, 0L);
+        work.setPayoutReductionPercent(20);
+        ApplicationViewSnapshot billing = snapshot(work, Instant.now().minus(Duration.ofDays(8)), 10_000L);
+        submitted(work, billing, 10_000L);
+        work.link().setState(PlacementState.VERIFIED);
+        when(getterViewSnapshot.getByApplicationId(work.getId())).thenReturn(List.of(billing));
+        when(getterApplication.getCreditable()).thenReturn(List.of(work));
+
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(work.getCreditedKopecks()).isEqualTo(400_00L);
+        work.link().setState(PlacementState.EARNED);
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(work.getCreditedKopecks()).isEqualTo(640_00L);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 640_00L);
+    }
+
+    @Test
     void creditAccruedPaysOnlyViewsOlderThanHoldWindow() {
         // Ставка 100 $ за тысячу: неделю назад было 10 000 просмотров, сейчас 30 000 —
         // созрело только 1 000 $, остальное подождёт
@@ -505,13 +616,33 @@ class EarningsServiceImplTest {
     }
 
     @Test
-    void creditAccruedCapsMaturedViewsForNewCreator() {
+    void creditAccruedPaysAllMaturedViewsForNewCreator() {
         ReflectionTestUtils.setField(service, "holdDays", 7);
         fraudProperties.setNewCreatorMaxPayableViews(5_000L);
         when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.NEW);
         Campaign campaign = campaign();
         campaign.setRatePerThousandKopecks(100_00L);
-        Application application = application(campaign, 500_00L, 0L);
+        Application application = application(campaign, 2_000_00L, 0L);
+        Instant now = Instant.now();
+        when(getterViewSnapshot.getByApplicationId(application.getId())).thenReturn(List.of(
+                snapshot(application, now.minus(Duration.ofHours(1)), 40_000L),
+                snapshot(application, now.minus(Duration.ofDays(8)), 20_000L)));
+        when(getterApplication.getCreditable()).thenReturn(List.of(application));
+        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(application));
+
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 2_000_00L);
+    }
+
+    @Test
+    void creditAccruedCapsMaturedViewsForRestrictedCreator() {
+        ReflectionTestUtils.setField(service, "holdDays", 7);
+        fraudProperties.setNewCreatorMaxPayableViews(5_000L);
+        when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.RESTRICTED);
+        Campaign campaign = campaign();
+        campaign.setRatePerThousandKopecks(100_00L);
+        Application application = application(campaign, 2_000_00L, 0L);
+        application.setFraudStatus(FraudStatus.VERIFIED);
         Instant now = Instant.now();
         when(getterViewSnapshot.getByApplicationId(application.getId())).thenReturn(List.of(
                 snapshot(application, now.minus(Duration.ofHours(1)), 40_000L),

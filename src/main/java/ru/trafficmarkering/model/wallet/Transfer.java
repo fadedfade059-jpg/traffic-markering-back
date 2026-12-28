@@ -4,6 +4,8 @@ import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -45,11 +47,23 @@ public class Transfer {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @jakarta.persistence.Transient
+    private boolean trial;
+
     @ToString.Exclude
     @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "transaction_id", nullable = false, unique = true)
     private WalletTransaction transaction;
 
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "network", nullable = false, length = 8, updatable = false)
+    private PayoutNetwork network = PayoutNetwork.TRC20;
+
+    @Column(name = "network_fee_kopecks", nullable = false, updatable = false)
+    private long networkFeeKopecks;
+
+    /** Историческое имя колонки. Адрес назначения нужно читать вместе с network. */
     @Column(name = "tron_address", length = 64)
     private String tronAddress;
 
@@ -63,6 +77,26 @@ public class Transfer {
 
     @Column(name = "tx_id", length = 255)
     private String txId;
+
+    @ToString.Exclude
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "claimed_by")
+    private User claimedBy;
+
+    @Column(name = "claimed_at")
+    private Instant claimedAt;
+
+    /** Самая ранняя проверка среди роликов, из которых собрана сумма этой выплаты. */
+    @Column(name = "payout_approved_at", updatable = false)
+    private Instant payoutApprovedAt;
+
+    public Instant payoutDueAt() {
+        if (transaction == null || transaction.getType() != WalletTransactionType.PAYOUT) {
+            return null;
+        }
+        Instant start = payoutApprovedAt != null ? payoutApprovedAt : transaction.getCreatedAt();
+        return start == null ? null : start.plusSeconds(7 * 86400L);
+    }
 
     @Column(name = "finance_comment", columnDefinition = "TEXT")
     private String financeComment;
@@ -113,7 +147,14 @@ public class Transfer {
 
     public long transferKopecks() {
         long amount = Math.abs(transaction.amount());
+        if (transaction.getType() == WalletTransactionType.PAYOUT) {
+            return payoutNetKopecks(amount, commission(), networkFeeKopecks);
+        }
         return transaction.getType().chargesCommissionOnTop() ? amount + commission() : amount - commission();
+    }
+
+    public static long payoutNetKopecks(long amount, long commission, long networkFee) {
+        return amount - commission - networkFee;
     }
 
     public void send(User actor, String txId, List<String> proofKeys, String comment) {

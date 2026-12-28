@@ -49,11 +49,19 @@ public interface GetterApplication {
      */
     Optional<Application> getActiveByVideoKey(String videoKey);
 
+    /** В том числе ссылки, зарегистрированные на других площадках этой же выдачи. */
+    boolean isBrandPost(String videoKey);
+
+    Optional<String> brandOriginalKey(UUID taskId, UUID applicationId);
+
     /** Взятый в работу оффер без ролика: повторное «взять в работу» возвращает его, а не плодит новые. */
     Optional<Application> getInProgress(UUID campaignId, Long creatorId);
 
     /** Проверка занятости публичного номера для {@link ru.trafficmarkering.util.PublicIdGenerator}. */
     boolean existsByPublicId(String publicId);
+
+    /** Все ролики кампаний, где уже выданное больше начисления и есть ещё заявки к оплате. */
+    List<Application> getForCreditReconciliation();
 
     List<Application> getCreditable();
 

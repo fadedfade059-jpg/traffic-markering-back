@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import ru.trafficmarkering.dto.notify.BroadcastPayload;
 import ru.trafficmarkering.dto.notify.NotificationPayload;
 import ru.trafficmarkering.model.task.Task;
@@ -23,6 +24,9 @@ import ru.trafficmarkering.service.studio.telegram.TelegramClient;
 @Slf4j
 @Component
 public class NotificationTaskRunner {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeliveryGuard guard = DeliveryGuard.standard();
 
     private static final int MAX_COMMENT = 1000;
 
@@ -49,6 +53,7 @@ public class NotificationTaskRunner {
 
     @Scheduled(fixedDelayString = "${notifications.delay-ms:2000}", initialDelayString = "${notifications.initial-delay-ms:15000}")
     public void run() {
+        if (guard.studioOnly()) return;
         try {
             for (Task task : taskQueue.getByTaskTypeAndStatus(TaskType.BROADCAST, TaskStatus.NEW, 1)) {
                 expand(task);
@@ -57,7 +62,8 @@ public class NotificationTaskRunner {
                 send(task);
             }
         } catch (RuntimeException e) {
-            log.error("Уведомления: сбой очереди", e);
+            if (guard.restricted()) log.error("Уведомления: сбой тестовой очереди");
+            else log.error("Уведомления: сбой очереди", e);
         }
     }
 
@@ -67,8 +73,12 @@ public class NotificationTaskRunner {
             broadcastService.expand(payload.getBroadcastId());
             finish(task, TaskStatus.DONE, null);
         } catch (Exception e) {
-            log.error("Рассылка: не удалось разложить таску {}", task.getId(), e);
-            finish(task, TaskStatus.FAILED, e.getMessage());
+            if (guard.restricted()) {
+                finish(task, TaskStatus.FAILED, "Ошибка тестовой рассылки");
+            } else {
+                log.error("Рассылка: не удалось разложить таску {}", task.getId(), e);
+                finish(task, TaskStatus.FAILED, e.getMessage());
+            }
         }
     }
 
@@ -76,13 +86,15 @@ public class NotificationTaskRunner {
         NotificationPayload payload;
         try {
             payload = json.readValue(task.getPayload(), NotificationPayload.class);
+            if (payload == null) throw new IllegalArgumentException("Пустое сообщение");
         } catch (Exception e) {
-            finish(task, TaskStatus.FAILED, "Некорректная таска: " + e.getMessage());
+            finish(task, TaskStatus.FAILED, guard.restricted() ? "Некорректная таска" : "Некорректная таска: " + e.getMessage());
             return;
         }
         boolean ok;
         String error = null;
         try {
+            if (!NotificationSender.allowed(guard, payload)) throw new DeliveryGuard.Blocked();
             sender.send(payload);
             ok = true;
         } catch (TelegramClient.TelegramException e) {
@@ -97,6 +109,11 @@ public class NotificationTaskRunner {
         } catch (Exception e) {
             ok = false;
             error = e.getMessage();
+        }
+        if (!ok && guard.restricted()) {
+            error = NotificationSender.allowed(guard, payload)
+                    ? "Доставка тестового уведомления не подтверждена"
+                    : "Получатель вне тестового списка";
         }
         finish(task, ok ? TaskStatus.DONE : TaskStatus.FAILED, error);
         if (payload.getBroadcastId() != null) {

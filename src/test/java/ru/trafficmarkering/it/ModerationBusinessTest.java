@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.service.moderation.ModerationQueue;
 import ru.trafficmarkering.service.moderation.ModeratorRoster;
 
@@ -36,6 +37,30 @@ class ModerationBusinessTest extends BusinessTest {
 
     @Autowired
     private ModeratorRoster roster;
+
+    @Autowired
+    private ModerationAssignmentRepository assignments;
+
+    @Test
+    void creatorHistoryCountsDecisionsOnceAndOmitsCurrentVideo() {
+        UUID current = pendingApplication("История автора");
+        long creator = jdbc.queryForObject("select creator_id from application where id = ?", Long.class, current);
+        jdbc.update("update application set status = 'APPROVED' where id = ?", current);
+        for (String status : List.of("APPROVED", "COMPLETED", "REJECTED", "PENDING", "IN_PROGRESS", "REDUCED")) {
+            boolean reduced = status.equals("REDUCED");
+            jdbc.update("""
+                    insert into application (id, public_id, campaign_id, creator_id, status, created_at, updated_at,
+                                             payout_reduction_percent, payout_reduction_reason, platform, video_url, video_key)
+                    select ?, ?, campaign_id, creator_id, ?, now(), now(), ?, ?, platform, video_url, gen_random_uuid()::text
+                    from application where id = ?
+                    """, UUID.randomUUID(), publicId(), reduced ? "COMPLETED" : status,
+                    reduced ? 20 : null, reduced ? "Без звука" : null, current);
+        }
+        var counts = assignments.creatorHistory(creator, current);
+        assertThat(counts.getApproved()).isEqualTo(2);
+        assertThat(counts.getRejected()).isOne();
+        assertThat(counts.getReduced()).isOne();
+    }
 
     // ── данные ──────────────────────────────────────────────────────────────────
 
@@ -186,12 +211,17 @@ class ModerationBusinessTest extends BusinessTest {
         UUID application = pendingApplication("Кампания для отказа");
         long assignment = activeAssignment(application, moderatorId, telegramId);
 
-        // «Своя причина»: следующее сообщение менеджера станет причиной
+        assertThat(assignments.deliveryCancelled(assignment, telegramId)).isFalse();
+        assertThat(assignments.deliveryCancelled(assignment, uniqueTelegramId())).isTrue();
+        // «Своя причина»: принимается только ответ на последний запрос бота.
         assertThat(queue.ownsActive(assignment, telegramId)).isTrue();
-        assertThat(queue.awaitReason(assignment, telegramId, true)).isTrue();
+        assertThat(queue.beginRejection(assignment, telegramId, 50L)).isTrue();
+        assertThat(queue.beginRejection(assignment, telegramId, 51L)).isTrue();
+        assertThat(queue.rejectReply(assignment, telegramId, 50L, "Старый ответ").done()).isFalse();
         assertThat(queue.awaitingReason(telegramId)).contains(assignment);
 
-        ModerationQueue.Outcome outcome = queue.decide(assignment, telegramId, ApplicationStatus.REJECTED, "Нет интеграции");
+        ModerationQueue.Outcome outcome = queue.rejectReply(assignment, telegramId, 51L, "Нет интеграции");
+        assertThat(assignments.deliveryCancelled(assignment, telegramId)).isTrue();
 
         assertThat(outcome).isEqualTo(new ModerationQueue.Outcome(true, "Отклонено"));
         Map<String, Object> row = jdbc.queryForMap(
@@ -247,6 +277,141 @@ class ModerationBusinessTest extends BusinessTest {
                 .isEqualTo("APPROVED");
         assertThat(assignmentStatus(assignment)).isEqualTo("DECIDED");
         assertThat(roster.stats(moderatorId)).containsExactly(1, 0, 0, 1);
+    }
+
+    @Test
+    void reducedApprovalShowsRemainingMoneyAndTwoRoundsOfCreditsStayWithinBudget() {
+        long telegramId = uniqueTelegramId();
+        long manager = linkedModerator(uniqueUsername(), telegramId);
+        UUID early = pendingApplication("Остаток бюджета");
+        UUID campaign = jdbc.queryForObject("select campaign_id from application where id = ?", UUID.class, early);
+        jdbc.update("update campaign set budget_kopecks = 20001 where id = ?", campaign);
+        UUID late = UUID.randomUUID();
+        jdbc.update("""
+                insert into application (id, public_id, campaign_id, creator_id, platform, video_url, video_key,
+                                         status, created_at, updated_at, submitted_at)
+                select ?, ?, campaign_id, creator_id, platform, video_url, gen_random_uuid()::text,
+                       'APPROVED', created_at + interval '1 second', now(), now()
+                from application where id = ?
+                """, late, publicId(), early);
+
+        String views = "/api/tech/applications/{id}/views";
+        String credit = "/api/tech/earnings/credit";
+        String age = "update application_view_snapshot set captured_at = captured_at - interval '8 days' "
+                + "where application_id = ?";
+        patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, early).andExpect(status().isOk());
+        patchAs(SERVICE_TOKEN, Map.of("views", 1_000L), views, late).andExpect(status().isOk());
+        jdbc.update(age, late);
+        postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
+
+        long assignment = activeAssignment(early, manager, telegramId);
+        assertThat(queue.beginReduction(assignment, telegramId, 31)).isTrue();
+        var draft = queue.previewReduction(telegramId, 31, 32, 25, "Нет звука").orElseThrow();
+        assertThat(draft.original()).isEqualTo(5_001L);
+        assertThat(draft.reduced()).isEqualTo(3_750L);
+        assertThat(queue.confirmReduction(assignment, telegramId, 32).done()).isTrue();
+        assertThat(jdbc.queryForMap("""
+                select accrued_kopecks, payout_reduction_prior_credits_kopecks from application where id = ?
+                """, early)).containsEntry("accrued_kopecks", draft.reduced())
+                .containsEntry("payout_reduction_prior_credits_kopecks", 15_000L);
+
+        // Второй ролик вырос уже после того, как первый получил свой резерв.
+        patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, late).andExpect(status().isOk());
+        // Дозревшую сумму по второму ролику выдали до первого. Пересчёт не снижает первый повторно.
+        jdbc.update(age, late);
+        postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("select credited_kopecks from application where id = ?", Long.class, late))
+                .isEqualTo(16_251L);
+        patchAs(SERVICE_TOKEN, Map.of("views", 2_000L), views, early).andExpect(status().isOk());
+        jdbc.update(age, early);
+        postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
+        postAs(SERVICE_TOKEN, null, credit).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("select credited_kopecks from application where id = ?", Long.class, early))
+                .isEqualTo(draft.reduced());
+        assertThat(jdbc.queryForObject("select sum(credited_kopecks) from application where campaign_id = ?",
+                Long.class, campaign)).isEqualTo(20_001L);
+    }
+
+    @Test
+    void reducedApprovalIsExplicitAuditedAndChargedOnlyOnce() {
+        String username = uniqueUsername();
+        long telegramId = uniqueTelegramId();
+        long manager = linkedModerator(username, telegramId);
+        UUID id = pendingApplication("Снижение");
+        jdbc.update("update application set views = 1000, views_synced_at = now() where id = ?", id);
+        long assignment = activeAssignment(id, manager, telegramId);
+        assertThat(queue.beginReduction(assignment, uniqueTelegramId(), 31)).isFalse();
+        assertThat(queue.beginReduction(assignment, telegramId, 31)).isTrue();
+        assertThat(queue.previewReduction(telegramId, 30, 32, 20, "Причина")).isEmpty();
+        assertThat(queue.previewReduction(telegramId, 31, 32, 20, "  ")).isEmpty();
+        var draft = queue.previewReduction(telegramId, 31, 32, 20, "Нет звука").orElseThrow();
+        assertThat(draft.original()).isEqualTo(15000);
+        assertThat(draft.reduced()).isEqualTo(12000);
+        assertThat(jdbc.queryForObject("select status from application where id = ?", String.class, id))
+                .isEqualTo("PENDING");
+        assertThat(queue.cancelReduction(assignment, telegramId, 32)).isTrue();
+        assertThat(queue.confirmReduction(assignment, telegramId, 32).done()).isFalse();
+        assertThat(queue.beginReduction(assignment, telegramId, 33)).isTrue();
+        assertThat(queue.previewReduction(telegramId, 33, 34, 20, "Нет звука")).isPresent();
+        assertThat(queue.confirmReduction(assignment, uniqueTelegramId(), 34).done()).isFalse();
+        assertThat(queue.confirmReduction(assignment, telegramId, 32).done()).isFalse();
+        assertThat(queue.confirmReduction(assignment, telegramId, 34).done()).isTrue();
+        assertThat(queue.confirmReduction(assignment, telegramId, 34).done()).isFalse();
+        Map<String, Object> row = jdbc.queryForMap("""
+                select a.status, a.views, a.accrued_kopecks, a.payout_reduction_percent, a.payout_reduction_reason,
+                       a.rejection_reason, c.spent_kopecks
+                from application a join campaign c on c.id = a.campaign_id where a.id = ?
+                """, id);
+        assertThat(row).containsEntry("status", "APPROVED").containsEntry("views", 1000L)
+                .containsEntry("accrued_kopecks", 12000L).containsEntry("spent_kopecks", 12000L)
+                .containsEntry("payout_reduction_percent", 20).containsEntry("payout_reduction_reason", "Нет звука")
+                .containsEntry("rejection_reason", null);
+        JsonNode log = read(getAs(superAdmin(), MODERATORS + "/decisions?username=" + username)
+                .andExpect(status().isOk())).get(0);
+        assertThat(log.path("payoutReductionPercent").asInt()).isEqualTo(20);
+        assertThat(log.path("reason").asText()).isEqualTo("Нет звука");
+    }
+
+    @Test
+    void manualSkipGivesTheNextVideoToTheManagerAndReturnsTheFirstToOtherManagers() throws Exception {
+        long chat = uniqueTelegramId();
+        String username = uniqueUsername();
+        long manager = linkedModerator(username, chat);
+        long other = jdbc.queryForObject("insert into moderator (username) values (?) returning id",
+                Long.class, uniqueUsername());
+        UUID first = pendingApplication("Уступить коллеге");
+        UUID next = pendingApplication("Проверить сейчас");
+        // Ставим свои ролики первыми, не меняя существующие заявки общей тестовой базы.
+        jdbc.update("update application set submitted_at = '2000-01-01' where id = ?", first);
+        jdbc.update("update application set submitted_at = '2000-01-02' where id = ?", next);
+        long id = activeAssignment(first, manager, chat);
+        jdbc.update("update moderation_assignment set message_id = 42 where id = ?", id);
+        assertThat(queue.beginRejection(id, chat, 43)).isTrue();
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<Boolean> skip = () -> {
+                start.await();
+                return queue.skip(id, chat, 42, null).done();
+            };
+            var one = executor.submit(skip);
+            var two = executor.submit(skip);
+            start.countDown();
+            assertThat(List.of(one.get(), two.get())).containsExactlyInAnyOrder(true, false);
+        }
+        assertThat(assignmentStatus(id)).isEqualTo("SKIPPED");
+        assertThat(queue.awaitingReason(chat)).isEmpty();
+        assertThat(queue.rejectReply(id, chat, 43, "Старый ответ").done()).isFalse();
+        assertThat(queue.decide(id, chat, ApplicationStatus.APPROVED, null).done()).isFalse();
+        assertThat(roster.stats(manager)).containsExactly(0, 0, 0, 0);
+        assertThat(jdbc.queryForMap("select status, rejection_reason, moderated_by_moderator from application where id = ?", first))
+                .containsEntry("status", "PENDING").containsEntry("rejection_reason", null)
+                .containsEntry("moderated_by_moderator", null);
+        Instant cutoff = Instant.now().minus(Duration.ofMinutes(30));
+        assertThat(assignments.lockNextApplication(manager, cutoff)).contains(next);
+        assertThat(assignments.lockNextApplication(other, cutoff)).contains(first);
+        // Когда есть альтернатива, она важнее пропущенного даже после паузы.
+        assertThat(assignments.lockNextApplication(manager, Instant.now().plusSeconds(1))).contains(next);
+        jdbc.update("update application set status = 'APPROVED' where id in (?,?)", first, next);
     }
 
     @Test

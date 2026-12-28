@@ -7,6 +7,8 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -17,7 +19,14 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.http.HttpStatus;
+import ru.trafficmarkering.dto.transfer.PayoutBotDTO;
+import ru.trafficmarkering.dto.transfer.PayoutReleaseRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferRejectRequestDTO;
+import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.moderation.PayoutDesk;
+import ru.trafficmarkering.service.moderation.PayoutTelegramLinks;
+import ru.trafficmarkering.service.moderation.PayoutTrials;
+import ru.trafficmarkering.dto.transfer.PayoutTrialRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.dto.wallet.OperationRowDTO;
@@ -40,6 +49,10 @@ public class FinanceController {
 
     private final WalletService walletService;
     private final TransferService transferService;
+    private final CurrentUserService currentUser;
+    private final PayoutDesk payoutDesk;
+    private final PayoutTelegramLinks payoutLinks;
+    private final PayoutTrials trials;
 
     @Operation(summary = "Кошельки заказчиков",
             description = "Все заказчики с кошельком: свободный остаток, сумма бюджетов объявлений и начислено креаторам",
@@ -71,7 +84,7 @@ public class FinanceController {
 
     @Operation(summary = "Операция целиком",
             description = "Любая проводка любого кошелька; для пополнения, вывода и выплаты — ещё перевод: "
-                    + "адрес TRON, номер транзакции, скриншоты и комментарии",
+                    + "сеть и адрес, номер транзакции, скриншоты и комментарии",
             security = @SecurityRequirement(name = "Bearer"))
     @GetMapping("/operations/{publicId}")
     public ResponseEntity<OperationDetailDTO> financeOperation(@PathVariable("publicId") String publicId) {
@@ -121,11 +134,88 @@ public class FinanceController {
             security = @SecurityRequirement(name = "Bearer"))
     @GetMapping("/payouts")
     public ResponseEntity<List<OperationRowDTO>> financePayouts() {
-        return ResponseEntity.ok(transferService.payouts());
+        return ResponseEntity.ok(trials.includeOwn(currentUser.requirePayoutManager(), transferService.payouts()));
+    }
+
+    @Operation(summary = "Выплата креатору", security = @SecurityRequirement(name = "Bearer"))
+    @GetMapping("/payouts/{publicId}")
+    public OperationDetailDTO financePayout(@PathVariable String publicId) {
+        if (PayoutTrials.matches(publicId)) return trials.detail(currentUser.requirePayoutManager(), publicId);
+        return transferService.payout(publicId);
+    }
+
+    @Operation(summary = "Отклонить свободную заявку на выплату", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/reject")
+    public OperationDetailDTO rejectPayout(@PathVariable String publicId, @Valid @RequestBody TransferRejectRequestDTO body) {
+        if (PayoutTrials.matches(publicId)) return trials.reject(currentUser.requirePayoutManager(), publicId, body.getReason());
+        return transferService.rejectPayout(publicId, body);
+    }
+
+    @Operation(summary = "Пробная выплата без движения денег на тестовом сервере", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/trial")
+    public OperationDetailDTO trialPayout(@Valid @RequestBody PayoutTrialRequestDTO body) {
+        return trials.create(currentUser.requirePayoutManager(), body.network());
+    }
+
+    @Operation(summary = "Имитировать отправку тестовой выплаты", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/trial-sent")
+    public OperationDetailDTO trialPayoutSent(@PathVariable String publicId, @Valid @RequestBody PayoutReleaseRequestDTO body) {
+        return trials.sent(currentUser.requirePayoutManager(), publicId, body.claimedAt());
+    }
+
+    @Operation(summary = "Завершить тестовую выплату от лица креатора", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/trial-confirm")
+    public OperationDetailDTO confirmTrialPayout(@PathVariable String publicId) {
+        return trials.finish(currentUser.requirePayoutManager(), publicId);
+    }
+
+    @Operation(summary = "Привязка Telegram для выплат", security = @SecurityRequirement(name = "Bearer"))
+    @GetMapping("/payout-bot")
+    public PayoutBotDTO payoutBot() {
+        return payoutDesk.bot(currentUser.requirePayoutManager());
+    }
+
+    @PostMapping("/payout-bot/link")
+    public PayoutTelegramLinks.Invite connectPayoutChat() {
+        return payoutLinks.start(currentUser.requirePayoutManager());
+    }
+
+    @PostMapping("/payout-bot/confirm")
+    public PayoutBotDTO confirmPayoutChat(@RequestBody PayoutTelegramLinks.Confirmation body) {
+        var user = currentUser.requirePayoutManager();
+        try {
+            if (!payoutLinks.confirm(user, body.code())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Неверный код. Проверьте сообщение бота");
+            }
+        } catch (DuplicateKeyException conflict) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Этот чат уже подключён к другому сотруднику");
+        }
+        return payoutDesk.bot(user);
+    }
+
+    @DeleteMapping("/payout-bot/link")
+    public PayoutBotDTO disconnectPayoutChat() {
+        var user = currentUser.requirePayoutManager();
+        payoutLinks.disconnect(user);
+        return payoutDesk.bot(user);
+    }
+
+    @Operation(summary = "Взять выплату в работу", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/claim")
+    public OperationDetailDTO claimPayout(@PathVariable String publicId) {
+        if (PayoutTrials.matches(publicId)) return trials.claim(currentUser.requirePayoutManager(), publicId);
+        return transferService.claimPayout(currentUser.requirePayoutManager(), publicId);
+    }
+
+    @Operation(summary = "Вернуть заявку в очередь до перевода", security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/release")
+    public OperationDetailDTO releasePayout(@PathVariable String publicId, @Valid @RequestBody PayoutReleaseRequestDTO body) {
+        if (PayoutTrials.matches(publicId)) return trials.release(currentUser.requirePayoutManager(), publicId, body.claimedAt());
+        return transferService.releasePayout(currentUser.requirePayoutManager(), publicId, body.claimedAt());
     }
 
     @Operation(summary = "Отметить выплату отправленной",
-            description = "Только из PENDING. Номер транзакции и скриншоты обязательны; "
+            description = "Только из PENDING для исполнителя. Номер транзакции и скриншоты обязательны; "
                     + "заявка переходит в SENT и ждёт подтверждения креатора",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/sent")

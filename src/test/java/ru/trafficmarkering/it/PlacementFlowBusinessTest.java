@@ -3,10 +3,16 @@ package ru.trafficmarkering.it;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import ru.trafficmarkering.model.Role;
+import ru.trafficmarkering.model.application.Platform;
+import ru.trafficmarkering.model.application.ViewSource;
 import ru.trafficmarkering.service.task.PlacementRetentionTask;
+import ru.trafficmarkering.service.views.ViewCount;
+import ru.trafficmarkering.service.views.ViewCountProvider;
 
 import java.time.Duration;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +20,9 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.startsWith;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -29,6 +38,9 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
 
     @Autowired
     private PlacementRetentionTask placementRetentionTask;
+
+    @MockBean(name = "quotedShortsProvider")
+    private ViewCountProvider quotedShortsProvider;
 
     @Test
     void linkAndPromoWorkIsPaidBaseFirstThenBonusesAfterRetention() {
@@ -63,13 +75,12 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
         connectAccount(creator, "YOUTUBE_SHORTS", 5_000L);
         postAs(creator.token(), Map.of("videoUrl", shortsUrl()), "/api/applications/{id}/quote", id)
                 .andExpect(status().isServiceUnavailable());
-        // Ролик и свежий снимок — как после расчёта: снимок шлёт анализатор
+        // Пока нет расчёта с условиями оффера, одного ролика недостаточно.
         putVideo(id, "IN_PROGRESS");
         postAs(creator.token(), submitBody(-1L, true, true), "/api/applications/{id}/submit", id)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(startsWith("Расчёт устарел")));
-        postViews(id, 20_050L, null).andExpect(status().isOk());
-        long snapshotId = latestSnapshotId(id);
+        long snapshotId = quote(creator, id, 20_050L, null);
 
         postAs(creator.token(), submitBody(snapshotId, false, true), "/api/applications/{id}/submit", id)
                 .andExpect(status().isConflict())
@@ -193,9 +204,8 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
                 .andExpect(status().isBadRequest());
         postAs(creator.token(), null, "/api/applications/{id}/placements/link/check", id)
                 .andExpect(status().isConflict());
-        putVideo(id, "IN_PROGRESS");
-        postViews(id, 9_999L, null).andExpect(status().isOk());
-        Map<String, Object> body = submitBody(latestSnapshotId(id), false, true);
+        connectAccount(creator, "YOUTUBE_SHORTS", null);
+        Map<String, Object> body = submitBody(quote(creator, id, 9_999L, null), false, true);
         body.remove("linkProofKey");
         postAs(creator.token(), body, "/api/applications/{id}/submit", id).andExpect(status().isOk())
                 .andExpect(jsonPath("$.placement.billingViews").value(9_900));
@@ -258,13 +268,13 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value("Выберите тематику ролика и рассчитайте работу ещё раз"));
 
-        jdbc.update("update application set content_topic = 'Обзор', base_rate_kopecks = 20000 where id = ?", id);
+        quote(creator, id, 3_000L, "Обзор");
         // Расчёт живёт 15 минут
         ageSnapshots(id, Duration.ofMinutes(20));
         postAs(creator.token(), submitBody(latestSnapshotId(id), false, false), "/api/applications/{id}/submit", id)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(startsWith("Расчёт старше 15 минут")));
-        postViews(id, 3_000L, null).andExpect(status().isOk());
+        quote(creator, id, 3_000L, "Обзор");
         // Ролик старше недели не принимается
         jdbc.update("update application set video_published_at = ? where id = ?", ago(Duration.ofDays(8)), id);
         postAs(creator.token(), submitBody(latestSnapshotId(id), false, false), "/api/applications/{id}/submit", id)
@@ -297,6 +307,24 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
                 .andExpect(status().isOk());
         postAs(creator.token(), Map.of("videoUrl", shortsUrl()), "/api/applications/{id}/quote", paused)
                 .andExpect(status().isBadRequest());
+    }
+
+    // Подменяем только внешнюю площадку. Условия и идентификатор снимка формирует настоящий расчёт.
+    private long quote(Actor creator, UUID id, long views, String topic) {
+        when(quotedShortsProvider.platform()).thenReturn(Platform.YOUTUBE_SHORTS);
+        when(quotedShortsProvider.source()).thenReturn(ViewSource.YOUTUBE_API);
+        when(quotedShortsProvider.isConfigured()).thenReturn(true);
+        when(quotedShortsProvider.fetchViews(eq(creator.id()), anyCollection())).thenAnswer(invocation -> {
+            Collection<String> urls = invocation.getArgument(1);
+            return Map.of(urls.iterator().next(), ViewCount.total(views));
+        });
+        Map<String, Object> body = new HashMap<>();
+        body.put("videoUrl", shortsUrl());
+        if (topic != null) {
+            body.put("contentTopic", topic);
+        }
+        return postAs(creator.token(), body, "/api/applications/{id}/quote", id)
+                .andExpect(status().isOk()).json().get("snapshotId").asLong();
     }
 
     private Map<String, Object> submitBody(long snapshotId, boolean withLink, boolean withPromo) {

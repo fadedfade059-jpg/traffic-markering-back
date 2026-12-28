@@ -58,7 +58,7 @@ public class ModerationVideoFetcher {
         }
         long limit = properties.uploadLimit();
         Optional<Path> file = ytDlp(videoUrl, dir, limit);
-        if (file.isEmpty() && platform != null && scrape.isConfigured()) {
+        if (file.isEmpty() && !Thread.currentThread().isInterrupted() && platform != null && scrape.isConfigured()) {
             file = direct(platform, videoUrl, dir, limit);
         }
         if (file.isEmpty()) {
@@ -122,9 +122,8 @@ public class ModerationVideoFetcher {
                 videoUrl));
         Process process;
         try {
-            process = new ProcessBuilder(command).redirectErrorStream(true)
-                    .redirectOutput(dir.resolve("yt-dlp.log").toFile())
-                    .start();
+            process = startDownload(new ProcessBuilder(command).redirectErrorStream(true)
+                    .redirectOutput(dir.resolve("yt-dlp.log").toFile()));
         } catch (IOException e) {
             ytDlpMissing = true;
             log.warn("Модерация: yt-dlp не запускается ({}), дальше без него", e.getMessage());
@@ -132,12 +131,12 @@ public class ModerationVideoFetcher {
         }
         try {
             if (!process.waitFor(properties.getDownloadTimeoutSeconds(), TimeUnit.SECONDS)) {
-                process.destroyForcibly();
+                terminateDownload(process);
                 log.warn("Модерация: yt-dlp не уложился в {} с: {}", properties.getDownloadTimeoutSeconds(), videoUrl);
                 return Optional.empty();
             }
         } catch (InterruptedException e) {
-            process.destroyForcibly();
+            terminateDownload(process);
             Thread.currentThread().interrupt();
             return Optional.empty();
         }
@@ -146,6 +145,38 @@ public class ModerationVideoFetcher {
             log.info("Модерация: yt-dlp не скачал {} (код {}): {}", videoUrl, process.exitValue(), tail(dir.resolve("yt-dlp.log")));
         }
         return file;
+    }
+
+    Process startDownload(ProcessBuilder builder) throws IOException {
+        return builder.start();
+    }
+
+    private static void terminateDownload(Process process) {
+        // Snapshot only this download before the parent exits. Its ffmpeg can still own the log and output.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        var descendants = process.descendants().toList();
+        for (var child : descendants.reversed()) {
+            if (child.isAlive()) child.destroyForcibly();
+        }
+        process.destroyForcibly();
+        boolean interrupted = false;
+        try {
+            // One shared limit for the entire tree. A second interrupt must not leave the files locked.
+            while (process.isAlive() || descendants.stream().anyMatch(ProcessHandle::isAlive)) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    log.warn("Модерация: процесс загрузки или его дочерний процесс ещё завершается");
+                    break;
+                }
+                try {
+                    TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(10)));
+                } catch (InterruptedException ignored) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     private Optional<Path> direct(Platform platform, String videoUrl, Path dir, long limit) {
@@ -233,20 +264,48 @@ public class ModerationVideoFetcher {
     }
 
     public void cleanup(Path fileOrDir) {
-        if (fileOrDir == null) {
+        if (fileOrDir == null) return;
+        Path root=Path.of(properties.getWorkDir()).toAbsolutePath().normalize();
+        Path input=fileOrDir.toAbsolutePath().normalize();
+        // A second cleanup of an already removed directory must never target its parent.
+        Path dir=root.equals(input.getParent()) ? input : input.getParent();
+        if (dir==null || !root.equals(dir.getParent()) || Files.isSymbolicLink(dir)) return;
+        try {
+            if (!UUID.fromString(dir.getFileName().toString()).toString().equals(dir.getFileName().toString())) return;
+        } catch (IllegalArgumentException ignored) {
             return;
         }
-        Path dir = Files.isDirectory(fileOrDir) ? fileOrDir : fileOrDir.getParent();
-        try (Stream<Path> files = Files.walk(dir)) {
-            files.sorted((a, b) -> b.getNameCount() - a.getNameCount()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException ignored) {
-                    // временный файл — подчистит перезапуск контейнера
-                }
-            });
-        } catch (IOException ignored) {
-            // папки уже нет
+        // Preserve cancellation without aborting bounded Windows handle-release retries.
+        boolean interrupted = Thread.interrupted();
+        try {
+            cleanupPrivateDir(dir);
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
+    }
+
+    private static void cleanupPrivateDir(Path dir) {
+        for (int i=0;i<6;i++) {
+            if (i>0) {
+                try {
+                    TimeUnit.MILLISECONDS.sleep(20L << (i-1));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            if (Files.notExists(dir) || Files.isSymbolicLink(dir)) return;
+            try {
+                List<Path> paths;
+                try (Stream<Path> files=Files.walk(dir)) {
+                    paths=files.sorted((a,b)->Integer.compare(b.getNameCount(),a.getNameCount())).toList();
+                }
+                for (Path path:paths) Files.deleteIfExists(path);
+                if (Files.notExists(dir)) return;
+            } catch (IOException | java.io.UncheckedIOException ignored) {
+                // A transient sharing violation is retried above.
+            }
+        }
+        log.warn("Модерация: не удалось удалить временную папку загрузки");
     }
 }

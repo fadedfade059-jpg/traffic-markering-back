@@ -16,6 +16,49 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** Модерация роликов админом на сайте: очередь, одобрение и отказ вместо заказчика */
 class AdminModerationBusinessTest extends CreatorFlowSupport {
 
+    private static final String MEMO = "/api/admin/moderation/campaigns/{id}/memo";
+
+    @Test
+    void memoIsPrivatePerCampaignAndCanBeCleared() {
+        Actor customer = fundedCustomer(FUNDS);
+        UUID campaignId = launchCampaign(customer);
+        UUID other = launchCampaign(customer);
+        String admin = staff(Role.ADMIN);
+        String rules = "Первые 15 секунд\nПроверить звук и ссылку";
+
+        putAs(admin, Map.of("memo", "  " + rules + "  "), MEMO, campaignId)
+                .andExpect(status().isOk(), jsonPath("$.memo").value(rules));
+        getAs(superAdmin(), MEMO, campaignId).andExpect(status().isOk(), jsonPath("$.memo").value(rules));
+        getAs(admin, MEMO, other).andExpect(status().isOk(), jsonPath("$.memo").isEmpty());
+
+        JsonNode campaign = getAs(customer.token(), "/api/campaigns/{id}", campaignId)
+                .andExpect(status().isOk(), jsonPath("$.description").value("Снять обзор приложения")).json();
+        assertThat(campaign.toString()).doesNotContain("moderationMemo", "Первые 15 секунд");
+        String publicId = campaign.get("publicId").asText();
+        assertThat(getAs(null, "/api/public/campaigns/{id}", publicId).andExpect(status().isOk()).body())
+                .doesNotContain("moderationMemo", "Первые 15 секунд");
+
+        putAs(superAdmin(), Map.of("memo", ""), MEMO, campaignId).andExpect(status().isOk());
+        getAs(admin, MEMO, campaignId).andExpect(status().isOk(), jsonPath("$.memo").isEmpty());
+    }
+
+    @Test
+    void memoRequiresAdminAndAnExplicitValueOfAtMost500Characters() {
+        Actor customer = fundedCustomer(FUNDS);
+        UUID id = launchCampaign(customer);
+        String admin = staff(Role.ADMIN);
+        for (String token : List.of(customer.token(), creator(), staff(Role.FINANCE_MANAGER))) {
+            getAs(token, MEMO, id).andExpect(status().isForbidden());
+            putAs(token, Map.of("memo", "Нельзя"), MEMO, id).andExpect(status().isForbidden());
+        }
+        getAs(null, MEMO, id).andExpect(status().is4xxClientError());
+        getAs(admin, MEMO, UUID.randomUUID()).andExpect(status().isNotFound());
+        putAs(admin, Map.of("memo", "x".repeat(500)), MEMO, id).andExpect(status().isOk());
+        putAs(admin, Map.of("memo", "x".repeat(501)), MEMO, id).andExpect(status().isBadRequest());
+        putAs(admin, Map.of(), MEMO, id).andExpect(status().isBadRequest());
+        getAs(admin, MEMO, id).andExpect(status().isOk(), jsonPath("$.memo").value("x".repeat(500)));
+    }
+
     @Test
     void adminModeratesQueueOnceAndCustomerDoesNotSeeWho() {
         Actor customer = fundedCustomer(FUNDS);

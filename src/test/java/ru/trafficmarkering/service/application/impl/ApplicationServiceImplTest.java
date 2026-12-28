@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.application.impl;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.dto.application.ApplicationCreateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
@@ -11,6 +12,8 @@ import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
+import ru.trafficmarkering.model.moderation.Moderator;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.CampaignStatus;
@@ -32,6 +35,8 @@ import ru.trafficmarkering.service.http.ShortLinkResolver;
 import ru.trafficmarkering.service.application.video.VideoValidationChain;
 import ru.trafficmarkering.service.scrape.ScrapeCreatorsApi;
 import ru.trafficmarkering.service.social.SocialIntegration;
+import ru.trafficmarkering.service.topgift.TopgiftRegistry;
+import ru.trafficmarkering.service.views.CapturedViews;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -41,14 +46,19 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ApplicationServiceImplTest {
@@ -75,6 +85,7 @@ class ApplicationServiceImplTest {
 
     private final ru.trafficmarkering.service.views.ViewsSyncService viewsSyncService =
             mock(ru.trafficmarkering.service.views.ViewsSyncService.class);
+    private final TopgiftRegistry topgiftRegistry = mock(TopgiftRegistry.class);
 
     private final ApplicationServiceImpl service = new ApplicationServiceImpl(
             getterApplication, saverApplication, applicationDeleter, getterCampaign, getterCreatorProfile,
@@ -83,10 +94,23 @@ class ApplicationServiceImplTest {
             new VideoValidationChain(getterApplication, getterSocialAccount, shortLinkResolver, scrapeCreatorsApi,
                     new SocialIntegration(false)),
             notifications, new PlacementDtos(mock(ru.trafficmarkering.service.storage.FileStorage.class)),
-            viewsSyncService);
+            viewsSyncService, topgiftRegistry, new FraudProperties(), mock(ru.trafficmarkering.brand.BrandBilling.class));
 
     {
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.NEW);
+        when(viewsSyncService.captureNow(any())).thenReturn(captured(5_000L));
+    }
+
+    @Test
+    void cannotCreateOrdinaryDraftForBrandCampaign() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setBrandAccounts(true);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
+        ApplicationCreateRequestDTO request = new ApplicationCreateRequestDTO();
+        request.setCampaignId(campaign.getId());
+        org.junit.jupiter.api.Assertions.assertThrows(ResponseStatusException.class, () -> service.apply(request));
+        org.mockito.Mockito.verifyNoInteractions(saverApplication);
     }
 
     @Test
@@ -136,13 +160,22 @@ class ApplicationServiceImplTest {
         when(getterApplication.getActiveByVideoKey(anyString())).thenReturn(Optional.empty());
         when(getterApplication.existsByPublicId(anyString())).thenReturn(false);
         when(getterCreatorProfile.getByUserId(creator.getId())).thenReturn(Optional.empty());
-        when(saverApplication.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        UUID applicationId = UUID.randomUUID();
+        when(saverApplication.save(any())).thenAnswer(invocation -> {
+            Application application = invocation.getArgument(0);
+            application.setId(applicationId);
+            return application;
+        });
 
         ApplicationDTO saved = service.apply(request(campaign, YOUTUBE_URL));
 
         assertEquals("YOUTUBE_SHORTS", saved.platform());
         assertEquals(campaign.getId(), saved.campaignId());
         verify(saverApplication).save(any());
+        var order = inOrder(viewsSyncService, topgiftRegistry, notifications);
+        order.verify(viewsSyncService).captureNow(applicationId);
+        order.verify(topgiftRegistry).claim(campaign.getId(), applicationId, YOUTUBE_URL, null);
+        order.verify(notifications).submitted(any());
     }
 
     @Test
@@ -234,6 +267,7 @@ class ApplicationServiceImplTest {
         assertNull(saved.videoUrl());
         assertNull(saved.platform());
         verify(getterSocialAccount, never()).getActiveByUserIdAndPlatform(any(), any());
+        verifyNoInteractions(topgiftRegistry);
     }
 
     @Test
@@ -253,8 +287,77 @@ class ApplicationServiceImplTest {
     }
 
     @Test
+    void apply_oauthChecksActualCaptureBeforeRegistryOrNotifications() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setMinPaidViews(5_000L);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        UUID id = UUID.randomUUID();
+        when(saverApplication.save(any())).thenAnswer(invocation -> {
+            Application application = invocation.getArgument(0);
+            application.setId(id);
+            return application;
+        });
+        when(viewsSyncService.captureNow(id)).thenReturn(captured(3_820L));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.apply(request(campaign, YOUTUBE_URL)));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertTrue(error.getReason().contains("3820"));
+        assertTrue(error.getReason().contains("5000"));
+        verifyNoInteractions(topgiftRegistry, notifications);
+    }
+
+    @Test
+    void attachVideo_oldViewsCannotOverrideLowerFinalCapture() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setMinPaidViews(5_000L);
+        Application application = inProgress(campaign);
+        application.setViews(8_000L);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        when(viewsSyncService.captureNow(application.getId())).thenReturn(captured(4_999L));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.attachVideo(application.getId(), ApplicationVideoRequestDTO.builder()
+                        .videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).build()));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertTrue(error.getReason().contains("4999"));
+        verify(getterCampaign).getByIdForShare(campaign.getId());
+        verifyNoInteractions(topgiftRegistry, notifications);
+    }
+
+    @Test
+    void attachVideo_restrictedAccountCannotSubmitAboveItsPayableCap() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setMinPaidViews(60_000L);
+        Application application = inProgress(campaign);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(creatorTrustService.levelOf(creator.getId())).thenReturn(TrustLevel.RESTRICTED);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        when(viewsSyncService.captureNow(application.getId())).thenReturn(captured(70_000L));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.attachVideo(application.getId(), ApplicationVideoRequestDTO.builder()
+                        .videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).build()));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertTrue(error.getReason().contains("лимит"));
+        verifyNoInteractions(topgiftRegistry, notifications);
+    }
+
+    @Test
     void attachVideo_sendsWorkToReview() {
         Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setMinPaidViews(5_000L);
         Application application = inProgress(campaign);
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
@@ -270,10 +373,37 @@ class ApplicationServiceImplTest {
         assertEquals("YOUTUBE_SHORTS", result.platform());
         assertEquals(YOUTUBE_URL, result.videoUrl());
         assertEquals("Готово", result.comment());
+        assertNotNull(application.getSubmittedAt());
+        assertFalse(application.submittedBySnapshot());
         assertEquals(STATS_KEY, application.getStatsRecordingKey());
         verify(saverApplication).save(application);
         // просмотры фиксируются один раз — при подаче
         verify(viewsSyncService).captureNow(application.getId());
+        verify(topgiftRegistry).claim(campaign.getId(), application.getId(), YOUTUBE_URL, null);
+    }
+
+    @Test
+    void attachVideo_conflictWithBotStopsSubmissionBeforeNotifications() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = inProgress(campaign);
+        Instant publishedAt = Instant.now().minus(1, ChronoUnit.HOURS);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        when(viewsSyncService.captureNow(application.getId())).thenAnswer(invocation -> {
+            application.setVideoPublishedAt(publishedAt);
+            return captured(5_000L);
+        });
+        doThrow(new ResponseStatusException(HttpStatus.CONFLICT)).when(topgiftRegistry)
+                .claim(campaign.getId(), application.getId(), YOUTUBE_URL, publishedAt);
+
+        ResponseStatusException conflict = assertThrows(ResponseStatusException.class,
+                () -> service.attachVideo(application.getId(), ApplicationVideoRequestDTO.builder()
+                        .videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).build()));
+
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatusCode());
+        verifyNoInteractions(notifications);
     }
 
     @Test
@@ -292,6 +422,7 @@ class ApplicationServiceImplTest {
                 ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).statsRecordingKey(STATS_KEY).build()));
 
         verify(notifications, never()).submitted(any());
+        verifyNoInteractions(topgiftRegistry);
     }
 
     @Test
@@ -373,6 +504,32 @@ class ApplicationServiceImplTest {
     }
 
     @Test
+    void reducedApprovalRequiresValidTermsAndSurvivesDtoCopies() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = pending(campaign);
+        UUID id = application.getId();
+        Moderator moderator = Moderator.builder().username("tester").build();
+        when(getterApplication.getById(id)).thenReturn(Optional.of(application));
+        assertThrows(ResponseStatusException.class, () -> service.approveWithReduction(id, 0, "test", moderator));
+        assertThrows(ResponseStatusException.class, () -> service.approveWithReduction(id, 100, "test", moderator));
+        assertThrows(ResponseStatusException.class, () -> service.approveWithReduction(id, 20, " ", moderator));
+        assertThrows(ResponseStatusException.class, () -> service.approveWithReduction(id, 20, "a".repeat(501), moderator));
+        verify(saverApplication, never()).save(any());
+        service.approveWithReduction(id, 20, "  Короткая вставка ", moderator);
+        ApplicationDTO dto = ApplicationDTO.from(application, null).withPlacement(null)
+                .withStatsRecording("link").forCreator();
+        assertEquals("APPROVED", dto.status());
+        assertEquals(20, dto.payoutReductionPercent());
+        assertEquals("Короткая вставка", dto.payoutReductionReason());
+        assertNull(dto.rejectionReason());
+        assertNull(dto.moderatedByName());
+        assertEquals(moderator, application.getModeratedByModerator());
+        verify(campaignAccrualService).recalculate(campaign);
+        assertThrows(ResponseStatusException.class, () -> service.approveWithReduction(id, 30, "test", moderator));
+        assertEquals(20, application.getPayoutReductionPercent());
+    }
+
+    @Test
     void moderate_requiresRejectionReason() {
         Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
         Application application = pending(campaign);
@@ -441,7 +598,12 @@ class ApplicationServiceImplTest {
         return application;
     }
 
+    private static CapturedViews captured(long views) {
+        return new CapturedViews(ApplicationViewSnapshot.builder().views(views).build());
+    }
+
     private Application inProgress(Campaign campaign) {
+        when(getterCampaign.getByIdForShare(campaign.getId())).thenReturn(Optional.of(campaign));
         return Application.builder()
                 .id(UUID.randomUUID())
                 .publicId("APP00001")

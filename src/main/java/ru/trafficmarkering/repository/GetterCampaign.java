@@ -3,12 +3,17 @@ package ru.trafficmarkering.repository;
 import ru.trafficmarkering.model.campaign.Campaign;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.UUID;
 
 public interface GetterCampaign {
 
     Optional<Campaign> getById(UUID id);
+
+    /** Имена только запрошенных папок материалов внутри объявления. */
+    Map<UUID, String> materialFolders(UUID campaignId, Set<UUID> characterIds, boolean includeHidden);
 
     /**
      * Объявление под эксклюзивной блокировкой строки (SELECT … FOR UPDATE) до конца транзакции: ждёт, пока

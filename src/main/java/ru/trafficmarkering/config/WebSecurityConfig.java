@@ -33,7 +33,8 @@ public class WebSecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, ModerationTrialAccess trials) throws Exception {
+        String trialRole = trials.requiredRole().name();
         http
             .csrf(csrf -> csrf.disable())
             .cors(cors -> cors.configurationSource(corsConfigurationSource()))
@@ -49,16 +50,31 @@ public class WebSecurityConfig {
                     .requestMatchers("/api/actuator/**").hasRole("SERVICE")
                     .requestMatchers("/api/tech/**").hasAnyRole("SERVICE", "ADMIN")
                     .requestMatchers("/api/social/callback/**").permitAll()
+                    .requestMatchers(HttpMethod.GET, ModerationTrialAccess.PATH).hasRole(trialRole)
+                    .requestMatchers(HttpMethod.POST, ModerationTrialAccess.PATH).hasRole(trialRole)
+                    .requestMatchers(HttpMethod.DELETE, ModerationTrialAccess.PATH + "/{id}").hasRole(trialRole)
                     .requestMatchers("/api/superadmin/**").hasRole("SUPER_ADMIN")
                     .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                    // ADMIN управляет только выплатами креаторов. Остальные операции доступны финансистам.
+                    .requestMatchers(HttpMethod.GET, "/api/finance/payouts", "/api/finance/payouts/{publicId}",
+                            "/api/finance/payout-bot").hasAnyRole("ADMIN", "FINANCE_MANAGER")
+                    .requestMatchers(HttpMethod.POST, "/api/finance/payout-bot/link",
+                            "/api/finance/payout-bot/confirm").hasAnyRole("ADMIN", "FINANCE_MANAGER")
+                    .requestMatchers(HttpMethod.DELETE, "/api/finance/payout-bot/link")
+                            .hasAnyRole("ADMIN", "FINANCE_MANAGER")
+                    .requestMatchers(HttpMethod.POST, "/api/finance/payouts/{publicId}/claim",
+                            "/api/finance/payouts/{publicId}/release", "/api/finance/payouts/{publicId}/sent",
+                            "/api/finance/payouts/{publicId}/reject", "/api/finance/payouts/trial",
+                            "/api/finance/payouts/{publicId}/trial-sent", "/api/finance/payouts/{publicId}/trial-confirm")
+                            .hasAnyRole("ADMIN", "FINANCE_MANAGER")
                     .requestMatchers("/api/finance/**").hasRole("FINANCE_MANAGER")
-                    .requestMatchers("/api/files/transfer-proof/**").hasAnyRole("FINANCE_MANAGER", "CUSTOMER")
+                    .requestMatchers("/api/files/transfer-proof/**").hasAnyRole("FINANCE_MANAGER", "CUSTOMER", "ADMIN")
                     .requestMatchers("/api/files/placement-proof/**").hasRole("CREATOR")
                     .requestMatchers("/api/files/stats-recording/**").hasRole("CREATOR")
                     .requestMatchers("/api/wallet/**").hasRole("CUSTOMER")
                     .requestMatchers("/api/earnings/**").hasRole("CREATOR")
                     .requestMatchers("/api/rating/**").authenticated()
-                    .requestMatchers("/api/partner/**").hasRole("CUSTOMER")
+                    .requestMatchers("/api/partner/**").hasAnyRole("CREATOR", "CUSTOMER")
                     // ── Пользовательские роли ──
                     .requestMatchers("/api/campaigns/**").hasAnyRole("CUSTOMER", "ADMIN")
                     .requestMatchers("/api/files/**").hasAnyRole("CUSTOMER", "ADMIN")
@@ -67,6 +83,7 @@ public class WebSecurityConfig {
                     .requestMatchers("/api/social/**").hasAnyRole("CREATOR", "ADMIN")
                     .requestMatchers("/api/auth/me", "/api/auth/telegram/attach", "/api/auth/email").authenticated()
                     // ── Видео-студия: любой вошедший пользователь; вебхук Telegram проверяет свой секрет сам ──
+                    .requestMatchers("/api/brand", "/api/brand/**").authenticated()
                     .requestMatchers("/api/studio/**").authenticated()
                     .requestMatchers(HttpMethod.POST, "/api/telegram/webhook", "/api/telegram/moderation/webhook").permitAll()
                     .anyRequest().permitAll()

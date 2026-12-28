@@ -2,7 +2,12 @@ package ru.trafficmarkering.service.moderation;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
+import ru.trafficmarkering.model.application.Platform;
+import ru.trafficmarkering.model.application.ViewSource;
+import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.fraud.FraudStatus;
 import ru.trafficmarkering.model.moderation.Moderator;
 
@@ -55,7 +60,11 @@ class ModerationQueueRulesTest {
                 .utcOffset("+00:00").workFrom(0).workTo(0).paused(true).build();
         assertFalse(paused.available(now));
         paused.setPaused(false);
+        assertFalse(paused.available(now));
+        paused.setTelegramId(1L);
         assertTrue(paused.available(now));
+        paused.setChatId(-100L);
+        assertFalse(paused.available(now));
         assertEquals("круглосуточно (UTC)", paused.scheduleLabel());
     }
 
@@ -79,20 +88,115 @@ class ModerationQueueRulesTest {
     void captionFitsTelegramLimit() {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания ".repeat(20), "Требование ".repeat(300),
                 "Креатор", "TikTok", "https://www.tiktok.com/@user/video/1234567890123456789", "Юмор", 15_000L,
-                FraudStatus.SUSPICIOUS, 40, "stats-recordings/s.mp4");
-        String text = ModerationCard.text(data, Instant.parse("2026-11-26T11:35:00Z"), ZoneOffset.ofHours(3), true);
+                FraudStatus.SUSPICIOUS, 40, "stats-recordings/s.mp4", 12500L, 750L, false, new ModerationCard.History(10, 4, 2),
+                false, "https://storage.example/original?sig=1&x=2", null, false);
+        String text = ModerationCard.text(data, Instant.parse("2026-11-26T11:35:00Z"), ZoneOffset.ofHours(3), ModerationCard.Media.BOTH, null);
         String visible = text.replaceAll("<[^>]+>", "").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
         assertTrue(visible.length() <= ModerationCard.CAPTION_LIMIT, "длина подписи " + visible.length());
         assertTrue(text.contains("14:35"), "срок показан во времени менеджера");
         assertTrue(text.contains("Подозрение на накрутку"));
+        assertTrue(text.contains("Сверить с оригиналом") && text.contains("sig=1&amp;x=2"));
+        assertFalse(ModerationCard.closed(data, ModerationCard.Media.BOTH, "Принято").contains("storage.example"));
+        assertTrue(text.contains("10 одобрено · 4 отклонено · 2 со снижением"));
+    }
+
+    @Test
+    void recordingFallbackEscapesSignedUrlAndKeepsCaptionWithinLimit() {
+        var data = new ModerationCard.Data("A1B2C3D4", "A".repeat(150), "🎼 & <гео>".repeat(100),
+                "К".repeat(100), "TikTok", "https://www.tiktok.com/@user/video/1", "Т".repeat(200), 350L,
+                FraudStatus.SUSPICIOUS, 45, "stats-recordings/s.mp4", 10000L, 3500L, false,
+                new ModerationCard.History(10, 4, 2), true, null, null,false);
+        String url = "https://storage.example/stats?sig=1&name=\"clip\"";
+        String text = ModerationCard.text(data, Instant.now(), ZoneOffset.UTC, ModerationCard.Media.LINKS, url);
+        assertTrue(text.contains("sig=1&amp;name=&quot;clip&quot;"));
+        assertTrue(text.contains("Открыть ролик") && text.contains("Открыть запись экрана"));
+        assertFalse(text.contains("выше"));
+        String visible = text.replaceAll("<[^>]+>", "").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
+        assertTrue(visible.length() <= ModerationCard.CAPTION_LIMIT);
+        assertFalse(ModerationCard.closed(data, ModerationCard.Media.LINKS, "Отклонено").contains("storage.example"));
+    }
+
+    @Test
+    void recordingRejectionReasonDoesNotShiftExistingCallbacks() {
+        assertEquals("Запрещённый контент", ModerationCard.REASONS.get(5));
+        assertEquals("На записи не видны профиль и статистика ролика", ModerationCard.REASONS.get(6));
+        assertTrue(ModerationCard.reasonsKeyboard(27).toString().contains("rj:27:6"));
+    }
+
+    @Test
+    void cardUsesPrivateMemoAndSnapshotViewsAndDistinguishesUnmeasuredVideos() {
+        var campaign = ru.trafficmarkering.model.campaign.Campaign.builder()
+                .title("Ghost VPN").description("Лишний текст из брифа").ratePerThousandKopecks(60L).build();
+        var application = ru.trafficmarkering.model.application.Application.builder()
+                .publicId("NGX11C41").campaign(campaign)
+                .creator(ru.trafficmarkering.model.User.builder().name("Алексей").build()).build();
+        String empty = ModerationCard.text(ModerationCard.Data.of(application, 0, null), Instant.now(), ZoneOffset.UTC, ModerationCard.Media.LINKS, null);
+        assertTrue(empty.contains("нет замера"));
+        assertFalse(empty.contains("Памятка") || empty.contains("Требования") || empty.contains("из брифа"));
+        campaign.setModerationMemo("Проверить <гео> & звук\nПервые 15 секунд");
+        application.setViews(90000L);
+        application.setSubmittedAt(Instant.now());
+        application.setBillingSnapshot(ru.trafficmarkering.model.application.ApplicationViewSnapshot.builder()
+                .views(12534L).build());
+        application.setBillingViews(12500L);
+        application.setBaseRateKopecks(60L);
+        String card = ModerationCard.text(ModerationCard.Data.of(application, 750, null), Instant.now(), ZoneOffset.UTC, ModerationCard.Media.VIDEO, null);
+        assertTrue(card.contains("12\u00a0534"));
+        assertTrue(card.contains("7,50\u00a0$"));
+        assertTrue(card.contains("Проверить &lt;гео&gt; &amp; звук\nПервые 15 секунд"));
+        assertFalse(card.contains("из брифа"));
+    }
+
+    @Test
+    void manualBrandProofUsesFrozenViewsAndBothTimeZonesEvenAfterMidnight() {
+        var captured = Instant.parse("2026-12-31T22:35:45Z");
+        var published = Instant.parse("2026-12-28T15:00:11Z");
+        var app = Application.builder().publicId("NGX11C41").brandTaskId(java.util.UUID.randomUUID())
+                .campaign(Campaign.builder().title("Кампания ".repeat(20)).moderationMemo("Важно ".repeat(400)).build())
+                .creator(ru.trafficmarkering.model.User.builder().name("Креатор").build())
+                .platform(Platform.TIKTOK).videoUrl("https://example.test/clip").videoKey("TIKTOK:123<4>&")
+                .videoPublishedAt(published).statsRecordingKey("proof/private.mp4")
+                .submittedAt(captured).viewsSyncedAt(captured.plusSeconds(600)).views(88_888L)
+                .billingSnapshot(ApplicationViewSnapshot.builder().capturedAt(captured)
+                        .source(ViewSource.MANUAL).views(12_345L).build())
+                .billingViews(8_000L).baseRateKopecks(400L).build();
+        assertNull(ModerationCard.Data.of(app, 1000, null).statsRecordingKey());
+        var item = new ru.trafficmarkering.brand.BrandBilling.ModerationItem(0, "source", false,
+                "proof/frozen.mp4", java.util.UUID.randomUUID(), false, null);
+        var data = ModerationCard.Data.of(app, 1000, null, "https://example.test/original", item);
+        assertEquals(item.effectiveProofKey(), data.statsRecordingKey());
+        assertEquals(item.proofVersion(), data.proof().proofVersion());
+        for (var media : ModerationCard.Media.values()) {
+            String text = ModerationCard.text(data, captured.plusSeconds(1800), ZoneOffset.ofHours(-5), media,
+                    "https://example.test/proof");
+            assertTrue(text.contains("Ручной замер") && text.contains("12\u00a0345"));
+            assertFalse(text.contains("88\u00a0888") || text.contains("proof/private.mp4"));
+            assertTrue(text.contains("28.12.2026 15:00:11 UTC / 28.12.2026 18:00:11 МСК"));
+            assertTrue(text.contains("31.12.2026 22:35:45 UTC / 01.01.2027 01:35:45 МСК"));
+            assertTrue(text.contains("TIKTOK:123&lt;4&gt;&amp;") && text.contains("Ответьте до 18:05"));
+            assertTrue(text.contains("В кабинете сверьте по записи время фиксации, число просмотров"));
+            assertTrue(text.contains("первичный архив с ID и временем до секунды"));
+            assertTrue(text.contains("Одних минут мало") && text.contains("задним числом"));
+            assertTrue(text.contains("Более поздние показания не принимаются"));
+            assertTrue(text.replaceAll("<[^>]+>", "").replace("&amp;", "&").replace("&lt;", "<")
+                    .replace("&gt;", ">").length() <= ModerationCard.CAPTION_LIMIT);
+            assertFalse(ModerationCard.closed(data, media, "Отклонено").contains("Ручной замер"));
+        }
+        app.getBillingSnapshot().setSource(ViewSource.SCRAPE_CREATORS);
+        assertNull(ModerationCard.Data.of(app, 1000, null).proof());
+        app.getBillingSnapshot().setSource(ViewSource.MANUAL);
+        app.setStatsRecordingKey(null);
+        assertNull(ModerationCard.Data.of(app, 1000, null).proof());
+        app.setStatsRecordingKey("proof/private.mp4");
+        app.setBrandTaskId(null);
+        assertNull(ModerationCard.Data.of(app, 1000, null).proof());
     }
 
     @Test
     void closedCardDropsDeadlineAndShowsVerdict() {
         ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания", null, "Креатор", "TikTok",
-                "https://www.tiktok.com/@user/video/1", null, null, FraudStatus.CLEAN, 0, null);
-        String text = ModerationCard.text(data, Instant.now(), ZoneOffset.UTC, true);
-        String closed = ModerationCard.closed(text, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>"));
+                "https://www.tiktok.com/@user/video/1", null, null, FraudStatus.CLEAN, 0, null, null, 0L, false, null, false, null, null, false);
+        String closed = ModerationCard.closed(data, ModerationCard.Media.VIDEO, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>", null));
         assertFalse(closed.contains("Ответьте до"));
         assertTrue(closed.endsWith("❌ <b>Отклонено</b>: Нет &lt;интеграции&gt;"));
     }

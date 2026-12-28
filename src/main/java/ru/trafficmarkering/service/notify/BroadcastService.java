@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import ru.trafficmarkering.dto.notify.BroadcastDTO;
 import ru.trafficmarkering.dto.notify.BroadcastPayload;
 import ru.trafficmarkering.dto.notify.BroadcastRequestDTO;
@@ -35,6 +36,9 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class BroadcastService {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeliveryGuard guard = DeliveryGuard.standard();
 
     private final BroadcastRepository broadcasts;
     private final StudioProfileRepository profiles;
@@ -96,6 +100,9 @@ public class BroadcastService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, request.channel() == BroadcastChannel.EMAIL
                     ? "У вашей учётки нет почты" : "Привяжите Telegram к своей учётке, чтобы получить пробное сообщение");
         }
+        if (!NotificationSender.allowed(guard, message)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Получатель вне тестового списка");
+        }
         tasks.addTask(message);
         return null;
     }
@@ -110,17 +117,23 @@ public class BroadcastService {
         List<Recipient> recipients = broadcasts.recipients(
                 broadcast.getAudience().roles().stream().map(Enum::name).toList());
         int total = 0;
+        int blocked = 0;
         for (Recipient r : recipients) {
             NotificationPayload message = message(broadcast.getChannel(), r.getTelegramId(), emailOf(r.getUsername()),
                     broadcast.getTitle(), broadcast.getText(), broadcast.getButtonText(), broadcast.getButtonUrl(),
                     broadcast.getId());
             if (message != null) {
-                tasks.addTask(message);
                 total++;
+                if (NotificationSender.allowed(guard, message)) {
+                    tasks.addTask(message);
+                } else {
+                    blocked++;
+                }
             }
         }
         broadcast.setTotal(total);
-        if (total == 0) {
+        if (blocked > 0) broadcast.setFailed(blocked);
+        if (total == blocked) {
             broadcast.setStatus(BroadcastStatus.DONE);
             broadcast.setFinishedAt(Instant.now());
         } else {

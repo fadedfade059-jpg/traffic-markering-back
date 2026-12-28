@@ -46,8 +46,10 @@ public record ApplicationPlacementDTO(
                 billing != null && billing.getSource() != null ? billing.getSource().getDescription() : null,
                 application.getSubmittedAt() != null ? application.getSubmittedAt().toString() : null,
                 application.getPlacementRetainUntil() != null ? application.getPlacementRetainUntil().toString() : null,
-                campaign.retentionDays(),
-                campaign.getMaxRewardPerVideoKopecks(),
+                application.getSubmittedAt() != null && application.getPlacementRetainUntil() != null
+                        ? Math.toIntExact(java.time.Duration.between(application.getSubmittedAt(),
+                                application.getPlacementRetainUntil()).toDays()) : campaign.retentionDays(),
+                application.maximumReward(campaign),
                 campaign.getPromoUrl(),
                 campaign.getPromoCode(),
                 campaign.getPromoBenefit(),

@@ -24,6 +24,16 @@ class RoleTest {
     }
 
     @Test
+    void adminGetsPayoutsWithoutOtherFinanceSections() {
+        for (Role role : Role.values()) {
+            boolean allowed = role == Role.SUPER_ADMIN || role == Role.ADMIN || role == Role.FINANCE_MANAGER;
+            assertThat(role.canManagePayouts()).isEqualTo(allowed);
+            assertThat(role.tabs().contains(CabinetTab.PAYOUTS)).isEqualTo(allowed);
+        }
+        assertThat(Role.ADMIN.tabs()).doesNotContain(CabinetTab.CUSTOMER_WALLETS, CabinetTab.TOP_UPS, CabinetTab.OPERATIONS);
+    }
+
+    @Test
     void plainRolesImplyOnlyThemselves() {
         assertThat(Role.FINANCE_MANAGER.implied()).containsExactly(Role.FINANCE_MANAGER);
         assertThat(Role.CUSTOMER.implies(Role.CREATOR)).isFalse();
@@ -38,6 +48,7 @@ class RoleTest {
                 CabinetTab.DASHBOARD,
                 CabinetTab.CAMPAIGNS,
                 CabinetTab.CUSTOMER_WALLETS,
+                CabinetTab.REFERRAL,
                 CabinetTab.TOP_UPS,
                 CabinetTab.PAYOUTS,
                 CabinetTab.OPERATIONS,
@@ -58,9 +69,9 @@ class RoleTest {
     }
 
     @Test
-    void dashboardTabBelongsOnlyToSuperAdmin() {
+    void dashboardTabBelongsToAdministrators() {
         for (Role role : Role.values()) {
-            assertThat(role.tabs().contains(CabinetTab.DASHBOARD)).isEqualTo(role == Role.SUPER_ADMIN);
+            assertThat(role.tabs().contains(CabinetTab.DASHBOARD)).isEqualTo(role.isAdmin());
         }
     }
 
@@ -78,10 +89,19 @@ class RoleTest {
     @Test
     void customerAndCreatorSeeOnlyTheirOwnCabinet() {
         assertThat(Role.CUSTOMER.tabs()).containsExactly(
-                CabinetTab.OVERVIEW, CabinetTab.CAMPAIGNS, CabinetTab.WALLET, CabinetTab.RATING, CabinetTab.PROFILE);
+                CabinetTab.OVERVIEW, CabinetTab.CAMPAIGNS, CabinetTab.WALLET, CabinetTab.REFERRAL,
+                CabinetTab.RATING, CabinetTab.PROFILE);
         assertThat(Role.CREATOR.tabs()).containsExactly(
                 CabinetTab.OVERVIEW, CabinetTab.BOARD, CabinetTab.APPLICATIONS, CabinetTab.EARNINGS,
-                CabinetTab.STUDIO, CabinetTab.RATING, CabinetTab.PROFILE);
+                CabinetTab.REFERRAL, CabinetTab.STUDIO, CabinetTab.RATING, CabinetTab.PROFILE);
+    }
+
+    @Test
+    void partnerTabIsAvailableBeforeJoiningOnlyForEligibleRoles() {
+        for (Role role : Role.values()) {
+            boolean eligible = role == Role.CREATOR || role == Role.CUSTOMER || role.isAdmin();
+            assertThat(role.tabs().contains(CabinetTab.REFERRAL)).isEqualTo(eligible);
+        }
     }
 
     @Test

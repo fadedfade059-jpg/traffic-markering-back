@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
@@ -34,8 +35,19 @@ public class CampaignCreateUpdateRequestDTO {
     @Schema(description = "Заголовок объявления; обязателен для запуска", example = "Обзор приложения для доставки еды")
     private String title;
 
+    private Boolean brandAccounts;
+
+    @Size(max = 100, message = "Название организации не длиннее 100 символов")
+    @Schema(description = "Публичное название организации для этого оффера. При обновлении null сохраняет название, пустая строка сбрасывает его")
+    private String organizationName;
+
     @Schema(description = "Что нужно снять: формат, хронометраж, требования; обязательно для запуска")
     private String description;
+
+    @Schema(description = "Правила для креаторов по порядку. При обновлении null сохраняет список, [] очищает")
+    @Size(max = 20, message = "Добавьте не больше 20 правил")
+    private List<@NotBlank(message = "Заполните или удалите пустое правило")
+            @Size(max = 300, message = "Сократите каждый пункт до 300 символов") String> creatorRules;
 
     @Size(max = 512, message = "Ключ фотографии не длиннее 512 символов")
     @Schema(description = "Ключ загруженной фотографии из /api/files/campaign-photo/presign; обязателен для запуска")

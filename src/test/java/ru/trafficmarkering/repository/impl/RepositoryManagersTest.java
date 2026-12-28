@@ -83,6 +83,9 @@ class RepositoryManagersTest {
         assertThat(campaigns.getByPublicId("  ")).isEmpty();
         assertThat(campaigns.getByIdForUpdate(null)).isEmpty();
         assertThat(campaigns.getByIdForShare(null)).isEmpty();
+        assertThat(campaigns.materialFolders(null, Set.of(UUID.randomUUID()), false)).isEmpty();
+        assertThat(campaigns.materialFolders(UUID.randomUUID(), Set.of(), true)).isEmpty();
+        assertThat(campaigns.materialFolders(UUID.randomUUID(), null, true)).isEmpty();
 
         CampaignTopicManager topics = withBrokenDatabase(CampaignTopicManager.class);
         assertThat(topics.getAverageRates(null, "X")).isEmpty();

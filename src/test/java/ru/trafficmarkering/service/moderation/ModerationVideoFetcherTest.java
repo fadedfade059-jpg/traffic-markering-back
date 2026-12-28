@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -66,6 +67,29 @@ class ModerationVideoFetcherTest {
 
     /** Заглушка yt-dlp: тело скрипта получает $dir — папку из аргумента -o */
     private void fakeYtDlp(String body) throws IOException {
+        if (java.io.File.separatorChar == '\\') {
+            Path script = temp.resolve("yt-dlp.cmd");
+            // Mirror the same four fixtures without a POSIX shell or network access.
+            String command = switch (body) {
+                case "printf 'fake-mp4' > \"$dir/video.mp4\"" -> ">\"%~dp2video.mp4\" <nul set /p \"=fake-mp4\"";
+                case "printf '0123456789' > \"$dir/video.mp4\"" -> ">\"%~dp2video.mp4\" <nul set /p \"=0123456789\"";
+                case "printf 'x' > \"$dir/video.mp4.part\"; echo 'ERROR: Unsupported URL'; exit 1" ->
+                        ">\"%~dp2video.mp4.part\" echo x\r\necho ERROR: Unsupported URL\r\nexit /b 1";
+                case "exec sleep 30" -> "for /l %%i in (1,1,100000) do @rem busy";
+                default -> throw new IllegalArgumentException("Unknown test fixture");
+            };
+            Files.writeString(script, """
+                    @echo off
+                    :scan
+                    if "%~1"=="" exit /b 2
+                    if "%~1"=="-o" goto output
+                    shift
+                    goto scan
+                    :output
+                    """ + command + "\r\nexit /b 0\r\n");
+            properties.setYtDlp(script.toString());
+            return;
+        }
         Path script = temp.resolve("yt-dlp");
         Files.writeString(script, """
                 #!/bin/sh
@@ -155,8 +179,82 @@ class ModerationVideoFetcherTest {
         properties.setDownloadTimeoutSeconds(0);
         fakeYtDlp("exec sleep 30");
 
-        assertThat(fetcher.fetch(Platform.TIKTOK, VIDEO)).isEmpty();
-        assertThat(leftovers()).isZero();
+        for (int attempt=0;attempt<5;attempt++) {
+            assertThat(fetcher.fetch(Platform.TIKTOK, VIDEO)).isEmpty();
+            assertThat(leftovers()).isZero();
+        }
+    }
+
+    /** Two local JVMs stand in for yt-dlp and ffmpeg. Never invoke a downloader or look up a process by name. */
+    public static final class DownloadFixture {
+        static List<String> command(String role, Path marker) {
+            var executable = Path.of(System.getProperty("java.home"),"bin",
+                    java.io.File.separatorChar == '\\' ? "java.exe" : "java");
+            var classes = Path.of(java.net.URI.create(DownloadFixture.class.getProtectionDomain()
+                    .getCodeSource().getLocation().toExternalForm()));
+            return List.of(executable.toString(),"-cp",classes.toString(),DownloadFixture.class.getName(),role,marker.toString());
+        }
+
+        public static void main(String[] args) throws Exception {
+            Path marker=Path.of(args[1]);
+            if ("parent".equals(args[0])) {
+                new ProcessBuilder(command("ffmpeg",marker)).inheritIO().start().waitFor();
+            } else {
+                try (var stream=Files.newOutputStream(marker)) {
+                    stream.write(1);
+                    stream.flush();
+                    Thread.sleep(30_000);
+                }
+            }
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void timeoutOrInterruptionStopsOnlyTheSpawnedDownloadAndItsEncoder(boolean interrupt) throws Exception {
+        properties.setYtDlp("test-only");
+        properties.setDownloadTimeoutSeconds(1);
+        class FixtureFetcher extends ModerationVideoFetcher {
+            Process parent;
+            ProcessHandle encoder;
+
+            FixtureFetcher() {
+                super(ModerationVideoFetcherTest.this.properties, ModerationVideoFetcherTest.this.scrape);
+            }
+
+            @Override Process startDownload(ProcessBuilder builder) throws IOException {
+                Path marker = builder.redirectOutput().file().toPath().resolveSibling("ffmpeg.ready");
+                parent = builder.command(DownloadFixture.command("parent",marker)).start();
+                long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                while (parent.isAlive() && (!Files.exists(marker) || Files.size(marker)==0)
+                        && System.nanoTime()<until) {
+                    java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+                }
+                assertThat(marker).hasSize(1);
+                encoder=parent.children().findFirst().orElseThrow();
+                assertThat(encoder.isAlive()).isTrue();
+                if (interrupt) Thread.currentThread().interrupt();
+                return parent;
+            }
+        }
+        var fixture = new FixtureFetcher();
+        try {
+            var result = fixture.fetch(Platform.TIKTOK,"synthetic-only");
+            assertThat(Thread.interrupted()).isEqualTo(interrupt);
+            assertThat(result).isEmpty();
+            assertThat(fixture.parent.isAlive()).isFalse();
+            assertThat(fixture.encoder.isAlive()).isFalse();
+            assertThat(leftovers()).isZero();
+            verify(scrape,never()).videoFileUrl(any(),anyString());
+            if (interrupt) verify(scrape,never()).isConfigured();
+        } finally {
+            Thread.interrupted();
+            if (fixture.encoder != null && fixture.encoder.isAlive()) fixture.encoder.destroyForcibly();
+            if (fixture.parent != null && fixture.parent.isAlive()) {
+                fixture.parent.descendants().forEach(ProcessHandle::destroyForcibly);
+                fixture.parent.destroyForcibly().waitFor(2,java.util.concurrent.TimeUnit.SECONDS);
+            }
+        }
     }
 
     @Test
@@ -272,7 +370,14 @@ class ModerationVideoFetcherTest {
 
     @Test
     @DisplayName("cleanup терпит null и уже удалённую папку")
-    void cleanupTolerant() {
+    void cleanupTolerant() throws IOException {
+        Files.createDirectories(workDir);
+        Path sentinel=Files.writeString(workDir.resolve("other-job.txt"),"other");
+        Path finished=Files.createDirectory(workDir.resolve(java.util.UUID.randomUUID().toString()));
+        fetcher.cleanup(finished);
+        fetcher.cleanup(finished);
+        assertThat(finished).doesNotExist();
+        assertThat(sentinel).hasContent("other");
         fetcher.cleanup(null);
         fetcher.cleanup(temp.resolve("missing").resolve("gone"));
         assertThat(temp).exists();

@@ -23,7 +23,7 @@ interface ApplicationRepo extends JpaRepository<Application, UUID> {
      * и имя креатора, а обе связи ленивые: без него получаем запрос на каждую строку.
      */
     @Query("select a from Application a join fetch a.campaign join fetch a.creator "
-            + "where a.campaign.id = :campaignId order by a.createdAt asc")
+            + "where a.campaign.id = :campaignId order by a.createdAt asc, a.id asc")
     List<Application> findByCampaignIdOrderByCreatedAtAsc(@Param("campaignId") UUID campaignId);
 
     @Query("select a from Application a join fetch a.campaign join fetch a.creator "
@@ -73,6 +73,17 @@ interface ApplicationRepo extends JpaRepository<Application, UUID> {
     List<Application> findPlacementsDue(@Param("now") Instant now,
                                         @Param("working") Collection<ApplicationStatus> working,
                                         @Param("verified") PlacementState verified);
+
+    @Query("""
+            select a from Application a join fetch a.campaign join fetch a.creator
+            where a.campaign.id in (
+                select p.campaign.id from Application p where p.creditedKopecks > p.accruedKopecks
+            ) and a.campaign.id in (
+                select d.campaign.id from Application d where d.accruedKopecks > d.creditedKopecks
+            )
+            order by a.campaign.id, a.createdAt, a.id
+            """)
+    List<Application> findForCreditReconciliation();
 
     @Query("select a from Application a join fetch a.campaign join fetch a.creator "
             + "where a.accruedKopecks > a.creditedKopecks order by a.creator.id asc, a.createdAt asc")

@@ -29,6 +29,7 @@ import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.fraud.TrustLevel;
 import ru.trafficmarkering.repository.GetterApplication;
+import ru.trafficmarkering.repository.GetterCampaign;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterViewSnapshot;
 import ru.trafficmarkering.repository.SaverApplication;
@@ -39,6 +40,7 @@ import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.notify.ApplicationNotifications;
+import ru.trafficmarkering.service.topgift.TopgiftRegistry;
 import ru.trafficmarkering.service.views.ViewsSyncService;
 import ru.trafficmarkering.util.SnapshotPayout;
 
@@ -86,6 +88,8 @@ class PlacementServiceImpl implements PlacementService {
     private final CampaignAccrualService campaignAccrualService;
     private final ApplicationNotifications notifications;
     private final PlacementFinalizer placementFinalizer;
+    private final TopgiftRegistry topgiftRegistry;
+    private final GetterCampaign getterCampaign;
 
     @Override
     @Transactional
@@ -110,6 +114,11 @@ class PlacementServiceImpl implements PlacementService {
         requireNotBlocked(creator);
 
         // Тематика ролика задаёт базовую ставку: выбор можно менять, пока работа не подана
+        if (!campaign.hasContentRates() && application.getContentTopic() != null) {
+            // Между расчётами заказчик отключил тематики. Старая ставка темы больше не применима.
+            application.setContentTopic(null);
+            application.setBaseRateKopecks(campaign.getRatePerThousandKopecks());
+        }
         ContentTopics.choose(application, campaign, request.getContentTopic());
         String previousKey = application.getVideoKey();
         videoValidator.check(new VideoSubmission(campaign, creator, application, request.getVideoUrl().trim()))
@@ -126,11 +135,15 @@ class PlacementServiceImpl implements PlacementService {
         ApplicationViewSnapshot snapshot = viewsSyncService.captureNow(application.getId()).snapshot();
         requirePublishedAfterTaking(application);
         requireNotOlderThanMaxAge(application, Instant.now());
+        // Предупреждаем до загрузки доказательств, но расчёт не занимает ролик в боте.
+        topgiftRegistry.check(campaign.getId(), application.getVideoUrl(), application.getVideoPublishedAt());
         if (application.link().state().selected()) {
             profileLinkChecker.check(application);
         }
+        SnapshotQuoteDTO quote = quoteOf(application, campaign, snapshot);
+        application.setQuoteTermsKey(quoteTermsKey(application, campaign, snapshot, quote.billableViews()));
         saverApplication.save(application);
-        return quoteOf(application, campaign, snapshot);
+        return quote;
     }
 
     @Override
@@ -138,7 +151,11 @@ class PlacementServiceImpl implements PlacementService {
     public ApplicationDTO submit(UUID applicationId, SnapshotSubmitRequestDTO request) {
         User creator = currentUserService.require(Role.CREATOR);
         Application application = requireOwn(applicationId, creator);
-        Campaign campaign = requireSnapshotCampaign(application);
+        Campaign campaign = getterCampaign.getByIdForShare(application.getCampaign().getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Объявление не найдено"));
+        if (!campaign.paysBySnapshot()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Способ оплаты изменился. Откройте оффер заново.");
+        }
         requireInProgress(application);
         requireAcceptingWork(campaign);
         requireNotBlocked(creator);
@@ -159,6 +176,17 @@ class PlacementServiceImpl implements PlacementService {
                     "Вариант участия изменился после расчёта — рассчитайте работу ещё раз");
         }
 
+        long billable = billableViews(application, snapshot);
+        if (!campaign.paysViews(billable)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Для подачи нужно не меньше " + campaign.getMinPaidViews()
+                            + " оплачиваемых просмотров. В расчёте " + billable + ". Рассчитайте работу ещё раз.");
+        }
+        if (!quoteTermsKey(application, campaign, snapshot, billable).equals(application.getQuoteTermsKey())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Условия расчёта изменились. Рассчитайте работу ещё раз перед подачей.");
+        }
+
         Instant now = Instant.now();
         // Расчёт живёт 15 минут: ролик мог «состариться» между расчётом и подачей
         requireNotOlderThanMaxAge(application, now);
@@ -175,9 +203,14 @@ class PlacementServiceImpl implements PlacementService {
             application.promo().resubmit(proofKey, Placements.proofUrl(request.getPromoCommentUrl()));
         }
 
+        // После расчёта креатор мог подать ролик через бота. Фиксируем право на публикацию вместе с заявкой.
+        topgiftRegistry.claim(campaign.getId(), application.getId(), application.getVideoUrl(),
+                application.getVideoPublishedAt());
         application.setStatsRecordingKey(statsRecordingKey);
         application.setBillingSnapshot(snapshot);
-        application.setBillingViews(billableViews(application, snapshot));
+        application.setBillingViews(billable);
+        application.freezeTerms(campaign);
+        application.setQuoteTermsKey(null);
         application.setSubmittedAt(now);
         application.setPlacementRetainUntil(now.plus(Duration.ofDays(campaign.retentionDays())));
         String comment = Placements.trimToNull(request.getComment());
@@ -394,6 +427,22 @@ class PlacementServiceImpl implements PlacementService {
                 Instant.now().plus(Duration.ofDays(campaign.retentionDays())).toString());
     }
 
+    // Сверяем условия именно показанного расчёта. Остаток общего бюджета меняется от чужих
+    // начислений и не резервируется до модерации, поэтому версия всей кампании здесь не подходит.
+    private static String quoteTermsKey(Application application, Campaign campaign,
+                                        ApplicationViewSnapshot snapshot, long billable) {
+        RateParts rates = application.rateParts();
+        Long topicRate = campaign.contentRate(application.getContentTopic())
+                .map(rate -> rate.getRatePerThousandKopecks()).orElse(null);
+        return "v1|" + snapshot.getId() + "|" + billable
+                + "|" + campaign.getMinPaidViews() + "|" + campaign.getMaxPaidViews()
+                + "|" + campaign.getMaxRewardPerVideoKopecks() + "|" + campaign.retentionDays()
+                + "|" + rates.base() + "|" + rates.link() + "|" + rates.promo()
+                + "|" + topicRate + "|" + campaign.getRatePerThousandKopecks()
+                + "|" + (application.link().state().selected() ? campaign.linkBonus() : null)
+                + "|" + (application.promo().state().selected() ? campaign.promoBonus() : null);
+    }
+
     private long billableViews(Application application, ApplicationViewSnapshot snapshot) {
         TrustLevel trust = creatorTrustService.levelOf(application.getCreator().getId());
         Long cap = trust.capsPayableViews() ? fraudProperties.getNewCreatorMaxPayableViews() : null;
@@ -446,7 +495,7 @@ class PlacementServiceImpl implements PlacementService {
 
     /**
      * Ролик старше недели не принимаем: ровно 7 дней — ещё можно, позже — нет.
-     * Дату не отдала площадка — проверить нечем, подачу не блокируем (ролик всё равно смотрит модерация).
+     * Если дата неизвестна, решение о допустимости подачи принимает проверка конкретного оффера.
      */
     static void requireNotOlderThanMaxAge(Application application, Instant now) {
         Instant published = application.getVideoPublishedAt();

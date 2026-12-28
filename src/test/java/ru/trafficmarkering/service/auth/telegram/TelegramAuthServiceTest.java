@@ -1,6 +1,7 @@
 package ru.trafficmarkering.service.auth.telegram;
 
 import org.junit.jupiter.api.BeforeEach;
+import ru.trafficmarkering.service.delivery.DeliveryGuard;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -12,6 +13,7 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.auth.TelegramAuth;
+import ru.trafficmarkering.model.partner.Partner;
 import ru.trafficmarkering.model.studio.StudioProfile;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterCustomerProfile;
@@ -19,6 +21,7 @@ import ru.trafficmarkering.repository.SaverCreatorProfile;
 import ru.trafficmarkering.repository.SaverCustomerProfile;
 import ru.trafficmarkering.repository.StudioProfileRepository;
 import ru.trafficmarkering.repository.TelegramAuthRepository;
+import ru.trafficmarkering.repository.TrafficRegistrationStore;
 import ru.trafficmarkering.repository.UserRepository;
 import ru.trafficmarkering.service.auth.JwtTokenService;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService.Step;
@@ -30,6 +33,7 @@ import ru.trafficmarkering.service.user.AccountProvisioningService;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -38,6 +42,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -55,6 +60,7 @@ class TelegramAuthServiceTest {
     @Mock private GetterCustomerProfile customerProfiles;
     @Mock private SaverCustomerProfile customerProfileSaver;
     @Mock private StudioBotInfo botInfo;
+    @Mock private TrafficRegistrationStore registrations;
     @Mock private org.springframework.context.ApplicationEventPublisher events;
 
     private final Map<String, TelegramAuth> authStore = new HashMap<>();
@@ -102,8 +108,30 @@ class TelegramAuthServiceTest {
 
         identity = new TelegramIdentity(profiles, users);
         service = new TelegramAuthService(auths, users, identity, jwt, provisioning, partners, creatorProfiles,
-                creatorProfileSaver, customerProfiles, customerProfileSaver, botInfo, events);
+                creatorProfileSaver, customerProfiles, customerProfileSaver, botInfo, events, registrations);
         ReflectionTestUtils.setField(service, "siteUrl", "https://site.example/");
+    }
+
+    @Test
+    void privateChatDoesNotAcceptAnonymousStartsOtherMiniAppsOrAnOldSiteConfirmation() {
+        emailUser();
+        var start=service.start(null,null,"qa",null);
+        var opened=service.openFromSite(idOf(start.url()),tg);
+        service.decide(opened.authId(),"ok",tg);
+        DeliveryGuard privateGuard=org.mockito.Mockito.mock(DeliveryGuard.class);
+        when(privateGuard.studioOnly()).thenReturn(true);
+        when(botInfo.enabled()).thenReturn(true);
+        ReflectionTestUtils.setField(service,"guard",privateGuard);
+        assertThatThrownBy(()->service.start(null,null,"qa",null)).isInstanceOf(ResponseStatusException.class);
+        assertThat(service.poll(start.secret()).status()).isEqualTo("EXPIRED");
+        assertThat(service.openFromBot(tg,null).step()).isEqualTo(Step.EXPIRED);
+        var launch=new TelegramInitData.Launch(tg,null);
+        assertThatThrownBy(()->service.webApp(launch,"cu",null,null)).isInstanceOf(ResponseStatusException.class);
+        when(privateGuard.allowsStudioChat(tg.id())).thenReturn(true);
+        assertThat(service.webApp(launch,null,null,null).status()).isEqualTo("DONE");
+        var other=new TelegramInitData.Launch(new TgUser(994L,"guest","Guest",null),null);
+        assertThatThrownBy(()->service.webApp(other,"cu",null,null)).isInstanceOf(ResponseStatusException.class);
+        assertThat(userStore).hasSize(1);
     }
 
     private User emailUser() {
@@ -119,7 +147,7 @@ class TelegramAuthServiceTest {
     @Test
     void siteLoginNeedsConfirmationAndIssuesTokenOnce() {
         emailUser();
-        var start = service.start(null, null, "Chrome, macOS");
+        var start = service.start(null, null, "Chrome, macOS", UUID.randomUUID().toString());
         assertThat(start.url()).startsWith("https://t.me/offer_bot?start=auth_");
         assertThat(service.poll(start.secret()).status()).isEqualTo("PENDING");
 
@@ -132,13 +160,14 @@ class TelegramAuthServiceTest {
         var done = service.poll(start.secret());
         assertThat(done.status()).isEqualTo("DONE");
         assertThat(done.auth().token()).isEqualTo("jwt-anya@example.com");
+        verifyNoInteractions(registrations);
         assertThat(service.poll(start.secret()).status()).isEqualTo("EXPIRED");
     }
 
     @Test
     void anotherTelegramCannotConfirmOrReuseTheLink() {
         emailUser();
-        var start = service.start(null, null, null);
+        var start = service.start(null, null, null, null);
         var opened = service.openFromSite(idOf(start.url()), tg);
         TgUser stranger = new TgUser(777L, "evil", "Злодей", null);
         assertThat(service.decide(opened.authId(), "ok", stranger).step()).isEqualTo(Step.FOREIGN);
@@ -149,7 +178,7 @@ class TelegramAuthServiceTest {
     @Test
     void cancelInBotStopsSiteLogin() {
         emailUser();
-        var start = service.start(null, null, null);
+        var start = service.start(null, null, null, null);
         var opened = service.openFromSite(idOf(start.url()), tg);
         assertThat(service.decide(opened.authId(), "no", tg).step()).isEqualTo(Step.CANCELLED);
         assertThat(service.poll(start.secret()).status()).isEqualTo("CANCELLED");
@@ -158,10 +187,12 @@ class TelegramAuthServiceTest {
 
     @Test
     void registrationFromSiteCreatesTelegramAccountWithChosenRole() {
-        var start = service.start(Role.CUSTOMER, null, null);
+        UUID eventId = UUID.randomUUID();
+        var start = service.start(Role.CUSTOMER, null, null, eventId.toString());
         var opened = service.openFromSite(idOf(start.url()), tg);
         assertThat(opened.step()).isEqualTo(Step.CHOOSE_ACCOUNT);
         assertThat(opened.presetRole()).isEqualTo(Role.CUSTOMER);
+        verifyNoInteractions(registrations);
 
         assertThat(service.decide(opened.authId(), "cu", tg).step()).isEqualTo(Step.SITE_LOGGED_IN);
         var done = service.poll(start.secret());
@@ -173,12 +204,49 @@ class TelegramAuthServiceTest {
         assertThat(created.getVerifiedAt()).isNotNull();
         assertThat(identity.userOf(555L)).contains(created);
         verify(provisioning).provision(created);
+        verify(registrations).record(created, eventId);
+    }
+
+    @Test
+    void siteReferralKeepsFinalTelegramRoleAndSourceWithoutReassigningOnLaterLogin() {
+        UUID eventId = UUID.randomUUID();
+        Partner partner = Partner.builder().id(1L).code("FIRST001").build();
+        when(partners.findByCode("FIRST001")).thenReturn(Optional.of(partner));
+        var start = service.start(Role.CREATOR, partner.getCode(), null, eventId.toString());
+        var opened = service.openFromSite(idOf(start.url()), tg);
+        assertThat(service.decide(opened.authId(), "cr", tg).step()).isEqualTo(Step.SITE_LOGGED_IN);
+        User created = users.findByUsername("tg:555").orElseThrow();
+        assertThat(created.getReferredBy()).isSameAs(partner);
+        assertThat(created.getReferredRole()).isEqualTo(Role.CREATOR);
+        verify(registrations).record(created, eventId);
+
+        Partner other = Partner.builder().id(2L).code("SECOND02").build();
+        when(partners.findByCode("SECOND02")).thenReturn(Optional.of(other));
+        var launch = new TelegramInitData.Launch(tg, null);
+        assertThat(service.webApp(launch, "cu", other.getCode(), null).status()).isEqualTo("DONE");
+        assertThat(created.getReferredBy()).isSameAs(partner);
+        assertThat(created.getReferredRole()).isEqualTo(Role.CREATOR);
+    }
+
+    @Test
+    void bothMiniAppRolesReceiveTheSameInviter() {
+        Partner partner = Partner.builder().id(1L).code("FIRST001").build();
+        when(partners.findByCode(partner.getCode())).thenReturn(Optional.of(partner));
+        var other = new TgUser(777L, "dima", "Дима", null);
+        service.webApp(new TelegramInitData.Launch(tg, null), "cu", partner.getCode(), null);
+        service.webApp(new TelegramInitData.Launch(other, null), "cr", partner.getCode(), null);
+        User customer = users.findByUsername("tg:555").orElseThrow();
+        User creator = users.findByUsername("tg:777").orElseThrow();
+        assertThat(customer.getReferredBy()).isSameAs(partner);
+        assertThat(customer.getReferredRole()).isEqualTo(Role.CUSTOMER);
+        assertThat(creator.getReferredBy()).isSameAs(partner);
+        assertThat(creator.getReferredRole()).isEqualTo(Role.CREATOR);
     }
 
     @Test
     void existingAccountByEmailGetsTelegramAttachedInsteadOfDuplicate() {
         User owner = users.save(User.builder().username("anya@example.com").name("Аня").role(Role.CREATOR).build());
-        var start = service.start(null, null, null);
+        var start = service.start(null, null, null, null);
         var opened = service.openFromSite(idOf(start.url()), tg);
         assertThat(service.decide(opened.authId(), "have", tg).step()).isEqualTo(Step.SITE_USE_EMAIL);
 
@@ -187,6 +255,7 @@ class TelegramAuthServiceTest {
         assertThat(poll.telegram()).isEqualTo("@anya");
 
         assertThat(service.attach(start.secret(), owner)).isEqualTo("@anya");
+        verifyNoInteractions(registrations);
         org.mockito.Mockito.verify(events).publishEvent(new TelegramLinkedEvent(555L, owner.getName(), owner.getUsername(), true));
         assertThat(identity.userOf(555L)).contains(owner);
         assertThat(users.findByUsername("tg:555")).isEmpty();
@@ -262,7 +331,7 @@ class TelegramAuthServiceTest {
     @Test
     void miniAppLogsInLinkedTelegramRightAway() {
         User owner = emailUser();
-        var result = service.webApp(new TelegramInitData.Launch(tg, "studio"), null, null);
+        var result = service.webApp(new TelegramInitData.Launch(tg, "studio"), null, null, null);
         assertThat(result.status()).isEqualTo("DONE");
         assertThat(result.auth().token()).isEqualTo("jwt-" + owner.getUsername());
         assertThat(result.startParam()).isEqualTo("studio");
@@ -271,21 +340,21 @@ class TelegramAuthServiceTest {
     @Test
     void miniAppAsksUnlinkedTelegramAndCreatesOneAccount() {
         var launch = new TelegramInitData.Launch(tg, null);
-        assertThat(service.webApp(launch, null, null).status()).isEqualTo("NEED_ACCOUNT");
+        assertThat(service.webApp(launch, null, null, null).status()).isEqualTo("NEED_ACCOUNT");
         assertThat(users.findByUsername("tg:555")).isEmpty();
 
-        assertThat(service.webApp(launch, "cu", null).status()).isEqualTo("DONE");
+        assertThat(service.webApp(launch, "cu", null, null).status()).isEqualTo("DONE");
         User created = users.findByUsername("tg:555").orElseThrow();
         assertThat(created.getRole()).isEqualTo(Role.CUSTOMER);
         // Повторное открытие — та же учётка, вторую не заводим
-        assertThat(service.webApp(launch, "cr", null).auth().token()).isEqualTo("jwt-tg:555");
+        assertThat(service.webApp(launch, "cr", null, null).auth().token()).isEqualTo("jwt-tg:555");
         assertThat(identity.userOf(555L)).contains(created);
     }
 
     @Test
     void miniAppHaveAccountAttachesAfterEmailLogin() {
         User owner = users.save(User.builder().username("boss@example.com").name("Босс").role(Role.CUSTOMER).build());
-        var result = service.webApp(new TelegramInitData.Launch(tg, null), "have", null);
+        var result = service.webApp(new TelegramInitData.Launch(tg, null), "have", null, null);
         assertThat(result.status()).isEqualTo("NEED_EMAIL");
         assertThat(service.attach(result.secret(), owner)).isEqualTo("@anya");
         assertThat(identity.userOf(555L)).contains(owner);
@@ -293,22 +362,22 @@ class TelegramAuthServiceTest {
 
     @Test
     void startFailsWithoutBotOrWithStaffRole() {
-        assertThatThrownBy(() -> service.start(Role.ADMIN, null, null))
+        assertThatThrownBy(() -> service.start(Role.ADMIN, null, null, null))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode().value()).isEqualTo(400));
         when(botInfo.username()).thenReturn(null);
-        assertThatThrownBy(() -> service.start(null, null, null))
+        assertThatThrownBy(() -> service.start(null, null, null, null))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode().value()).isEqualTo(503));
     }
 
     @Test
     void startTrimsClientInfoAndBlankReferral() {
-        var start = service.start(Role.CUSTOMER, "  ", "x".repeat(300));
+        var start = service.start(Role.CUSTOMER, "  ", "x".repeat(300), null);
         TelegramAuth auth = authStore.get(idOf(start.url()));
         assertThat(auth.getClientInfo()).hasSize(255);
         assertThat(auth.getReferralCode()).isNull();
-        assertThat(service.start(Role.CUSTOMER, " PARTNER1 ", null).url()).isNotBlank();
+        assertThat(service.start(Role.CUSTOMER, " PARTNER1 ", null, null).url()).isNotBlank();
         assertThat(authStore.values()).extracting(TelegramAuth::getReferralCode).contains("PARTNER1");
     }
 
@@ -320,7 +389,7 @@ class TelegramAuthServiceTest {
     @Test
     void confirmedLoginExpiresIfTelegramWasUnlinkedMeanwhile() {
         User owner = emailUser();
-        var start = service.start(null, null, null);
+        var start = service.start(null, null, null, null);
         var opened = service.openFromSite(idOf(start.url()), tg);
         service.decide(opened.authId(), "ok", tg);
         identity.detach(owner);
@@ -333,7 +402,7 @@ class TelegramAuthServiceTest {
     @Test
     void expiredOrUnknownSiteLinkIsExpiredInBot() {
         assertThat(service.openFromSite("missing", tg).step()).isEqualTo(Step.EXPIRED);
-        var start = service.start(null, null, null);
+        var start = service.start(null, null, null, null);
         authStore.get(idOf(start.url())).setExpiresAt(java.time.Instant.now().minusSeconds(1));
         assertThat(service.openFromSite(idOf(start.url()), tg).step()).isEqualTo(Step.EXPIRED);
         assertThat(service.decide(idOf(start.url()), "ok", tg).step()).isEqualTo(Step.EXPIRED);
@@ -343,7 +412,7 @@ class TelegramAuthServiceTest {
     @Test
     void haveAccountWithLinkedTelegramJustLogsIn() {
         User owner = emailUser();
-        var start = service.start(null, null, null);
+        var start = service.start(null, null, null, null);
         var opened = service.openFromSite(idOf(start.url()), tg);
 
         var step = service.decide(opened.authId(), "have", tg);

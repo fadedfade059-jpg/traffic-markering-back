@@ -13,6 +13,12 @@ import java.util.Optional;
 public interface UserRepository extends JpaRepository<User, Long> {
     Optional<User> findByUsername(String username);
 
+    // Сериализуем повторную регистрацию с подтверждением этого же email.
+    // Остальные чтения профиля, включая проверку JWT, не захватывают блокировку.
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select u from User u where u.username = ?1")
+    Optional<User> findForRegistration(String username);
+
     boolean existsByUsername(String username);
 
     List<User> findAllByRole(Role role);
