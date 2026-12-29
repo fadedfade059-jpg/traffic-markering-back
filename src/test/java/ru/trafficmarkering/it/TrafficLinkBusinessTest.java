@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class TrafficLinkBusinessTest extends BusinessTest {
@@ -94,6 +95,29 @@ class TrafficLinkBusinessTest extends BusinessTest {
         call(post(VISIT, code).header("User-Agent", "Mozilla/5.0 Telegram-Android"), null,
                 Map.of("eventId", UUID.randomUUID())).andExpect(status().isNoContent());
         assertThat(find(admin, code, "").required("totalVisits").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    void visitReceiptOnlyConfirmsPersistedClicks() {
+        String admin = superAdmin();
+        String code = create(admin, "Подтверждение " + UUID.randomUUID());
+        var body = Map.of("eventId", UUID.randomUUID());
+        call(post(VISIT, code).header("Purpose", "preview"), null, body)
+                .andExpect(status().isNoContent(), header().string("X-Offer-Visit", "ignored"));
+        postAs(null, body, VISIT, code)
+                .andExpect(status().isNoContent(), header().string("X-Offer-Visit", "accepted"));
+        postAs(null, body, VISIT, code)
+                .andExpect(status().isNoContent(), header().string("X-Offer-Visit", "accepted"));
+        String other = create(admin, "Другая ссылка " + UUID.randomUUID());
+        postAs(null, body, VISIT, other)
+                .andExpect(status().isNoContent(), header().string("X-Offer-Visit", "ignored"));
+        assertThat(find(admin, other, "").required("totalVisits").asLong()).isZero();
+        patchAs(admin, Map.of("enabled", false), LINKS + "/" + code).andExpect(status().isNoContent());
+        for (String skipped : List.of(code, "unknown", "0000000000000000")) {
+            postAs(null, Map.of("eventId", UUID.randomUUID()), VISIT, skipped)
+                    .andExpect(status().isNoContent(), header().string("X-Offer-Visit", "ignored"));
+        }
+        assertThat(find(admin, code, "").required("totalVisits").asLong()).isOne();
     }
 
     @Test

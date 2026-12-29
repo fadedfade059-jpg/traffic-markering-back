@@ -71,17 +71,18 @@ public class TrafficLinkController {
         links.setEnabled(code, request.enabled());
     }
 
-    @Operation(summary = "Отметить открытие страницы, один случайный eventId на открытие")
+    @Operation(summary = "Отметить открытие страницы, один случайный eventId на открытие",
+            description = "X-Offer-Visit: accepted — переход сохранён, ignored — сохранить прежний выбор")
     @PostMapping(value = "/api/public/traffic-links/{code}/visit", consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void recordTrafficVisit(@PathVariable String code, @Valid @RequestBody TrafficVisitRequest request,
-                                   HttpServletRequest http) {
-        // Превью и предзагрузка не считаются переходами. Публичный ответ не раскрывает состояние ссылки.
+    public ResponseEntity<Void> recordTrafficVisit(@PathVariable String code, @Valid @RequestBody TrafficVisitRequest request,
+                                                   HttpServletRequest http) {
+        // Клиенту важно только подтверждение записи. Причины пропуска не различаем.
         String agent = http.getHeader(HttpHeaders.USER_AGENT);
-        if (http.getHeader("Sec-Purpose") == null && http.getHeader("Purpose") == null
-                && (agent == null || !PREVIEW.matcher(agent).find())) {
-            links.recordVisit(code, request.eventId());
-        }
+        boolean accepted = http.getHeader("Sec-Purpose") == null && http.getHeader("Purpose") == null
+                && (agent == null || !PREVIEW.matcher(agent).find())
+                && links.acceptBrowserVisit(code, request.eventId());
+        return ResponseEntity.noContent().header("X-Offer-Visit", accepted ? "accepted" : "ignored").build();
     }
 
     @ExceptionHandler(ResponseStatusException.class)

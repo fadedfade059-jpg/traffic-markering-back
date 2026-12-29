@@ -132,6 +132,15 @@ class TrafficLinkManager implements GetterTrafficLinks, SaverTrafficLinks {
     }
 
     @Override
+    public boolean hasRecentVisit(String code, UUID eventId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM traffic_visit
+                    WHERE code = ? AND event_id = ? AND NOT registration_consumed
+                      AND visited_at BETWEEN now() - interval '30 days' AND now())
+                """, Boolean.class, code, eventId));
+    }
+
+    @Override
     public long countVisits(Instant fromInclusive, Instant toExclusive) {
         return jdbc.queryForObject("""
                 SELECT count(*) FROM traffic_visit WHERE visited_at >= ? AND visited_at < ?

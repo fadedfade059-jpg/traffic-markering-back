@@ -79,18 +79,32 @@ public class TrafficRegistrationStore {
         }
     }
 
-    /** Только при первом подтверждении. Учитываем клик до паузы ссылки, даже если на момент регистрации она выключена. */
+    /** Предварительная проверка при смене метки. При подтверждении проверяем ещё раз под блокировкой. */
+    public boolean isEligible(UUID eventId, Instant at) {
+        return eventId != null && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM traffic_visit
+                               WHERE event_id = ? AND NOT registration_consumed AND visited_at BETWEEN ? AND ?)
+                """, Boolean.class, eventId, Timestamp.from(at.minus(WINDOW)), Timestamp.from(at)));
+    }
+
     public void record(User user, UUID eventId) {
+        record(user, eventId, null);
+    }
+
+    /** При первом подтверждении предпочитаем новый допустимый клик. Пауза ссылки не отменяет прошлые переходы. */
+    public void record(User user, UUID preferred, UUID fallback) {
         Instant verifiedAt = user.getVerifiedAt();
-        if (eventId == null || verifiedAt == null || !Role.selfRegistrable().contains(user.getRole())) {
+        if ((preferred == null && fallback == null) || verifiedAt == null || !Role.selfRegistrable().contains(user.getRole())) {
             return;
         }
-        // Блокируем только указанный клик. Две одновременные попытки не могут зачесть его дважды.
+        // Выбор, блокировка и запись одного перехода выполняются в одном запросе.
         // Способ входа фиксируется при создании: пользователь Telegram может добавить почту позже.
         jdbc.update("""
                 WITH eligible AS (
                     SELECT event_id FROM traffic_visit
-                    WHERE event_id = ? AND NOT registration_consumed AND visited_at BETWEEN ? AND ?
+                    WHERE event_id IN (?, ?) AND NOT registration_consumed AND visited_at BETWEEN ? AND ?
+                    ORDER BY (event_id = ?) DESC
+                    LIMIT 1
                     FOR UPDATE
                 ), recorded AS (
                     INSERT INTO traffic_registration (event_id, user_id, role, registered_at, via_telegram)
@@ -99,7 +113,7 @@ public class TrafficRegistrationStore {
                 )
                 UPDATE traffic_visit v SET registration_consumed = TRUE
                 FROM recorded r WHERE r.event_id = v.event_id
-                """, eventId, Timestamp.from(verifiedAt.minus(WINDOW)), Timestamp.from(verifiedAt),
+                """, preferred, fallback, Timestamp.from(verifiedAt.minus(WINDOW)), Timestamp.from(verifiedAt), preferred,
                 user.getId(), user.getRole().name(), Timestamp.from(verifiedAt), TelegramIdentity.telegramOnly(user));
     }
 }

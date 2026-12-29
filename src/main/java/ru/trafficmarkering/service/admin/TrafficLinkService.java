@@ -16,6 +16,9 @@ public interface TrafficLinkService {
 
     boolean recordVisit(String code, UUID eventId);
 
+    /** Повтор одного запроса браузера после перезагрузки должен получить ту же квитанцию. */
+    boolean acceptBrowserVisit(String code, UUID eventId);
+
     /** Для ежедневной сводки. Левая граница включена, правая исключена. */
     long countVisits(Instant fromInclusive, Instant toExclusive);
 }

@@ -28,6 +28,7 @@ import ru.trafficmarkering.service.auth.telegram.TelegramAuthService;
 import ru.trafficmarkering.service.auth.telegram.TelegramInitData;
 import ru.trafficmarkering.dto.auth.EmailCodeDTO;
 import ru.trafficmarkering.dto.auth.TelegramAuthPollDTO;
+import ru.trafficmarkering.dto.auth.TelegramAuthPollRequestDTO;
 import ru.trafficmarkering.dto.auth.TelegramAuthSecretDTO;
 import ru.trafficmarkering.dto.auth.TelegramAuthStartDTO;
 import ru.trafficmarkering.dto.auth.TelegramAuthStartRequestDTO;
@@ -77,7 +78,8 @@ public class AuthController {
                     + "Ответ: token (Bearer), role, email, name")
     @PostMapping("/verify")
     public ResponseEntity<AuthResponseDTO> verify(@Valid @RequestBody VerifyCodeDTO request) {
-        return ResponseEntity.ok(authService.verify(request.getEmail(), request.getCode()));
+        return ResponseEntity.ok(authService.verify(request.getEmail(), request.getCode(),
+                request.getTrafficEventId(), request.isTrafficDeclined()));
     }
 
     @Operation(summary = "Текущий пользователь",
@@ -115,8 +117,9 @@ public class AuthController {
             description = "PENDING — ждём бота, DONE — в ответе токен (выдаётся один раз), "
                     + "NEED_EMAIL — войдите по почте и вызовите /telegram/attach, CANCELLED, EXPIRED")
     @PostMapping("/telegram/poll")
-    public ResponseEntity<TelegramAuthPollDTO> telegramPoll(@Valid @RequestBody TelegramAuthSecretDTO request) {
-        return ResponseEntity.ok(telegramAuthService.poll(request.secret()));
+    public ResponseEntity<TelegramAuthPollDTO> telegramPoll(@Valid @RequestBody TelegramAuthPollRequestDTO request) {
+        return ResponseEntity.ok(telegramAuthService.poll(request.secret(), request.trafficEventId(),
+                Boolean.TRUE.equals(request.trafficDeclined())));
     }
 
     @Operation(summary = "Привязать Telegram после входа по почте",
