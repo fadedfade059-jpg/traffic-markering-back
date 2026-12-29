@@ -148,6 +148,11 @@ public class TelegramAuthService {
     /** Браузер спрашивает результат; токен выдаётся ровно один раз */
     @Transactional
     public TelegramAuthPollDTO poll(String secret) {
+        return poll(secret, null, false);
+    }
+
+    @Transactional
+    public TelegramAuthPollDTO poll(String secret, String trafficEventId, boolean trafficDeclined) {
         Optional<TelegramAuth> found = auths.lockBySecretHash(hash(secret));
         if (found.isEmpty()) {
             return TelegramAuthPollDTO.of("EXPIRED");
@@ -160,6 +165,17 @@ public class TelegramAuthService {
             return TelegramAuthPollDTO.of("EXPIRED");
         }
         if (auth.getStatus() == TelegramAuthStatus.PENDING) {
+            // Ссылка уже открыта. Обновляем ту же попытку под общей с decide() блокировкой.
+            // Выбор в браузере не должен изменять согласие, данное в самом боте.
+            if (auth.getOrigin() == TelegramAuthOrigin.SITE) {
+                UUID event = TrafficRegistrationStore.parseEvent(trafficEventId);
+                if (trafficDeclined) {
+                    auth.setTrafficEventId(null);
+                } else if (event != null && !event.equals(auth.getTrafficEventId())
+                        && registrations.isEligible(event, Instant.now())) {
+                    auth.setTrafficEventId(event);
+                }
+            }
             return TelegramAuthPollDTO.of("PENDING");
         }
         if (auth.getUserId() == null) {

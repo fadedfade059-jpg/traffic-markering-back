@@ -25,4 +25,10 @@ public class VerifyCodeDTO {
     @Schema(description = "Шестизначный код из письма", requiredMode = Schema.RequiredMode.REQUIRED,
             example = "123456")
     private String code;
+
+    @Schema(description = "UUID разрешённого перехода, в том числе при согласии после отправки письма. Только для первой регистрации")
+    private String trafficEventId;
+
+    @Schema(description = "Явный отказ от аналитики при регистрации. Имеет приоритет над обеими метками перехода")
+    private boolean trafficDeclined;
 }

@@ -12,6 +12,8 @@ public interface AuthService {
 
     AuthResponseDTO verify(String email, String code);
 
+    AuthResponseDTO verify(String email, String code, String trafficEventId, boolean trafficDeclined);
+
     CurrentUserDTO me();
 
     /** Код на почту, которую добавляют к учётке, заведённой через Telegram */

@@ -43,4 +43,7 @@ public class RegisterRequestDTO {
 
     @Schema(description = "UUID перехода по ссылке источника. Учитывается только для новой учётки в течение 30 дней")
     private String trafficEventId;
+
+    @Schema(description = "Явный отказ от аналитики. Удаляет метку незавершённой регистрации, сохраняя приглашение партнёра")
+    private boolean trafficDeclined;
 }

@@ -73,9 +73,17 @@ class AuthServiceImpl implements AuthService {
         }
         user.setName(name);
         user.setRole(role);
-        user.setPendingTrafficEventId(TrafficRegistrationStore.parseEvent(request.getTrafficEventId()));
-        // Только до подтверждения почты. Повторная отправка формы может изменить выбранную роль.
-        user.setReferredBy(partnerService.findByCode(request.getReferralCode()).orElse(null));
+        // Пока письмо не подтверждено, форму можно открыть заново, в том числе в другом браузере.
+        // Первый клик может ещё записываться. Заменяем уже сохранённую метку только действующей.
+        var event = TrafficRegistrationStore.parseEvent(request.getTrafficEventId());
+        var pending = user.getPendingTrafficEventId();
+        if (request.isTrafficDeclined()) {
+            user.setPendingTrafficEventId(null);
+        } else if (event != null && !event.equals(pending)
+                && (pending == null || registrations.isEligible(event, Instant.now()))) {
+            user.setPendingTrafficEventId(event);
+        }
+        partnerService.findByCode(request.getReferralCode()).ifPresent(user::setReferredBy);
         user.setReferredRole(user.getReferredBy() == null ? null : role);
         User saved = userRepository.save(user);
         accountProvisioningService.provision(saved);
@@ -97,6 +105,12 @@ class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponseDTO verify(String rawEmail, String rawCode) {
+        return verify(rawEmail, rawCode, null, false);
+    }
+
+    @Override
+    @Transactional
+    public AuthResponseDTO verify(String rawEmail, String rawCode, String trafficEventId, boolean trafficDeclined) {
         String email = User.normalizeEmail(rawEmail);
         String code = rawCode == null ? "" : rawCode.trim();
 
@@ -109,7 +123,10 @@ class AuthServiceImpl implements AuthService {
                         "Аккаунт с этой почтой не найден. Зарегистрируйтесь."));
         if (user.getVerifiedAt() == null) {
             user.setVerifiedAt(Instant.now());
-            registrations.record(user, user.getPendingTrafficEventId());
+            if (!trafficDeclined) {
+                registrations.record(user, TrafficRegistrationStore.parseEvent(trafficEventId),
+                        user.getPendingTrafficEventId());
+            }
             user.setPendingTrafficEventId(null);
             user = userRepository.save(user);
         }

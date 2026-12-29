@@ -76,6 +76,12 @@ class TrafficLinkServiceImpl implements TrafficLinkService {
     }
 
     @Override
+    public boolean acceptBrowserVisit(String code, UUID eventId) {
+        // Если ответ потерялся, проверяем ровно ту же пару. Для бота по-прежнему важен факт новой записи.
+        return CODE.matcher(code).matches() && (writer.recordVisit(code, eventId) || links.hasRecentVisit(code, eventId));
+    }
+
+    @Override
     public long countVisits(Instant fromInclusive, Instant toExclusive) {
         return links.countVisits(fromInclusive, toExclusive);
     }
